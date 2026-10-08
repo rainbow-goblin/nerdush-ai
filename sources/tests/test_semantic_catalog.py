@@ -184,11 +184,11 @@ def test_generated_catalog_omits_schema_defaults(tmp_path) -> None:
 # Regression case: bootstrap accepts explicit export path.
 def test_bootstrap_accepts_explicit_export_path() -> None:
     args = _parser().parse_args(
-        ["bootstrap", "--write", "--output", "/tmp/semantic-fields.yml"]
+        ["bootstrap", "--write", "--output", "/tmp/YAML/semantic-fields.yml"]
     )
 
     assert args.write is True
-    assert args.output == "/tmp/semantic-fields.yml"
+    assert args.output == "/tmp/YAML/semantic-fields.yml"
 
 
 # Regression case: bootstrap exports without modifying configured catalog.
@@ -196,7 +196,7 @@ def test_bootstrap_accepts_explicit_export_path() -> None:
 async def test_bootstrap_exports_without_modifying_configured_catalog(
     tmp_path, monkeypatch, capsys
 ) -> None:
-    configured = tmp_path / "semantic-fields.yml"
+    configured = tmp_path / "YAML/semantic-fields.yml"
     shutil.copy2(SemanticFieldCatalog.default_path(), configured)
     original = configured.read_bytes()
     config = tmp_path / "config.yml"
@@ -204,10 +204,10 @@ async def test_bootstrap_exports_without_modifying_configured_catalog(
         "agent:\n"
         "  context_broker:\n"
         "    semantic_catalog:\n"
-        "      file: semantic-fields.yml\n",
+        "      file: YAML/semantic-fields.yml\n",
         encoding="utf-8",
     )
-    exported = tmp_path / "export" / "semantic-fields.yml"
+    exported = tmp_path / "export" / "YAML/semantic-fields.yml"
 
     # Set up the test scenario for census environment.
     async def census_environment(*args, **kwargs):
@@ -249,3 +249,4 @@ async def test_bootstrap_exports_without_modifying_configured_catalog(
 )
 def test_semantic_name_normalization(raw: str, normalized: str) -> None:
     assert normalize_semantic_name(raw) == normalized
+

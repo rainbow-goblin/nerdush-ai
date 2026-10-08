@@ -4,9 +4,9 @@ The active display catalogues are separate UTF-8 YAML files:
 
 | File | Responsibility | Selected by |
 | --- | --- | --- |
-| `presentation/telegram.yml` | Monitoring blockquotes, state icons, field order, durations, HTML wrappers, table/card/list/code templates, separators, paging controls, commands and persona menus | `telegram.formats_catalog_file` in `config.yml` |
-| `presentation/answers.yml` | Semantic column captions and translations of data values | `agent.e0.presentation.catalog_file` |
-| `presentation/progress.yml` | Progress row/counter/number templates, separators, stages, icons, translations and diagnostic field captions | `telegram.activity.progress_catalog_file` |
+| `YAML/presentation/telegram.yml` | Monitoring blockquotes, state icons, field order, durations, HTML wrappers, table/card/list/code templates, separators, paging controls, commands and persona menus | `telegram.formats_catalog_file` in `config.yml` |
+| `YAML/presentation/answers.yml` | Semantic column captions and translations of data values | `agent.e0.presentation.catalog_file` |
+| `YAML/presentation/progress.yml` | Progress row/counter/number templates, separators, stages, icons, translations and diagnostic field captions | `telegram.activity.progress_catalog_file` |
 
 The model writes explanations with paragraphs, lists and emphasis. Infrastructure tables select retained results through `finish_answer`; scalar numerical conclusions can use `content.facts` references. The renderer resolves original values and supplies table/fact forms. Intermediate tool results are never automatically appended to a complete plain-text or structured explanation. The shared delivery boundary also normalizes recognized legacy Markdown data tables. Arbitrary prose is not reinterpreted as structured rows. Legacy administrative wording, help text, tool descriptions, the command menu and persona labels also live in the Telegram YAML catalogue. Command messages use the same HTML projection as ordinary replies; long results use the shared table/paging transport. If Telegram rejects the HTML, `TELEGRAM_FORMAT_FALLBACK` records the reason before the existing plain-text delivery fallback.
 
@@ -124,3 +124,4 @@ Restart the bot after YAML changes using the existing manual deployment procedur
 ## Interrupting delivery
 
 `/chat_end`, `/chat_new` and a new non-paging question interrupt an active retained send, including a Telegram rate-limit sleep. Session commands signal interruption before acquiring the conversation lock; queued requests from the previous session are discarded. The current model result is withheld if a session change occurs while the model runs. An HTTP send already accepted by Telegram cannot be recalled. Pending delivery cursors remain process-local and are discarded on restart.
+

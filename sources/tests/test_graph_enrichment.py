@@ -22,7 +22,7 @@ UUID = "e14dc6c4-bdc1-11f1-a018-b083feda78f1"
 @pytest.fixture
 def standard():
     """Load the real shared declarations rather than a parallel test schema."""
-    return load_standard(str(Path(__file__).parents[1] / "topology_spec/enrichment.yml"), default_catalogue().declaration)
+    return load_standard(str(Path(__file__).parents[1] / "YAML/enrichment.yml"), default_catalogue().declaration)
 
 
 @pytest.fixture
@@ -31,11 +31,11 @@ def settings(tmp_path):
     baseline = tmp_path / "hosts"
     baseline.write_text("[linux]\nsrv ansible_host=192.0.2.1 ansible_user=root\n")
     return TopologySettings(ansible_inventory_baseline=str(baseline),
+        collectors={"check_mk": True, "ansible_facts": True, "netconf": True, "snmp": True},
         runtime_inventory_path=str(tmp_path / "ansible-hosts"), inventory_lock_path=str(tmp_path / ".ansible-hosts.lock"),
-        service_probes_enabled=False, enrichment=GraphEnrichmentSettings(enabled=True,
-            standard_file=str(Path(__file__).parents[1] / "topology_spec/enrichment.yml"),
+        service_probes_enabled=False, enrichment=GraphEnrichmentSettings(
+            standard_file=str(Path(__file__).parents[1] / "YAML/enrichment.yml"),
             source_priority=["checkmk", "ansible_facts", "netconf", "snmp"],
-            sources={"ansible_facts": True, "netconf": True, "snmp": True},
             include_inventory_hosts=True, concurrency=2, host_timeout_seconds=30, inventory_timeout_seconds=5))
 
 
@@ -449,3 +449,4 @@ def test_lower_priority_original_values_survive_final_canonical_winner(standard,
     assert extension.fields["/manufacturer"].text == "Original vendor"
     assert extension.fields["/model"].text == "Original model"
     assert extension.fields["/manufacturer"].observed_at is None
+

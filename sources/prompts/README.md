@@ -1,6 +1,6 @@
 # Nerdush prompt layers
 
-All model-facing prompt text lives in this directory. YAML mappings that declare
+All model-facing prompt text lives in `sources/YAML/prompts/`. YAML mappings that declare
 schemas, tools or runtime templates are consumed explicitly by their owners; the
 prompt loader renders only the `prompt` mapping and ordered `includes`.
 
@@ -18,7 +18,7 @@ prompt loader renders only the `prompt` mapping and ordered `includes`.
 Configuration selects the ordered stable layers: base, interpretation and
 execution profile. The query interface guide and concise answer schema are
 appended by configuration loading. The schema guide is derived from
-`standards/interface.yml`, which also drives answer normalization and rendering.
+`YAML/standards/interface.yml`, which also drives answer normalization and rendering.
 It is not a copy of the complete YAML standard. Persona guidance and selected
 manual profiles follow, then `answer.yml`. Request-local language, execution
 metadata and conversation context follow the stable instructions. Their headings
@@ -27,7 +27,7 @@ supplies the factual values as JSON.
 
 Tool descriptions are transmitted through tool definitions. A full tool argument
 schema is not repeated in prose. Telegram templates, labels and layout stay in
-`presentation/` and are not included in model prompts. Configurable defaults,
+`YAML/presentation/` and are not included in model prompts. Configurable defaults,
 limits and source ordering stay in `config.yml`.
 
 Every final model answer uses AnswerDraft. Ordinary dialogue contains prose
@@ -63,3 +63,4 @@ interface is `query_infrastructure` plus optional `search_web`.
 Inspect the assembled prompt and generated tool schemas when reviewing changes.
 Tests verify YAML loading, explicit composition, schema reuse and runtime behavior.
 They do not establish live-model quality, provider caching or deployed latency.
+

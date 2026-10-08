@@ -194,7 +194,8 @@ def classify_target(target: ConnectionTarget, standard: dict) -> None:
 async def probe_targets(plan: ConnectionInventory, settings, standard: dict) -> None:
     """Reuse bounded discovery probes on declared candidates, before facts."""
     semaphore = asyncio.Semaphore(settings.service_probe_concurrency)
-    engine = transports.SnmpEngine() if settings.snmp_probe_enabled else None
+    engine = (transports.SnmpEngine()
+              if settings.collectors.snmp and settings.snmp_probe_enabled else None)
 
     async def one(target):
         """Keep one host's probe failure from removing its inventory entry."""
@@ -209,11 +210,11 @@ async def probe_targets(plan: ConnectionInventory, settings, standard: dict) -> 
                 calls["snmp"] = transports.probe_snmp_host(target.address, host=target.name,
                     settings=settings, engine=engine,
                     timeout_seconds=settings.service_probe_timeout_seconds, retries=settings.snmp_probe_retries)
-            if settings.checkmk_agent_probe_enabled:
+            if settings.collectors.check_mk and settings.checkmk_agent_probe_enabled:
                 calls["checkmk_agent"] = transports._probe_checkmk_agent(target.address,
                     port=settings.checkmk_agent_port, timeout_seconds=settings.service_probe_timeout_seconds,
                     max_bytes=settings.checkmk_agent_max_bytes)
-            if settings.juniper_netconf_enabled:
+            if settings.collectors.netconf and settings.juniper_netconf_enabled:
                 calls["netconf"] = transports._probe_tcp_port(target.address,
                     port=settings.juniper_netconf_port, timeout_seconds=settings.service_probe_timeout_seconds)
             results = await asyncio.gather(*calls.values(), return_exceptions=True)

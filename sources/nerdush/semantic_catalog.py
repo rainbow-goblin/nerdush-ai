@@ -153,7 +153,7 @@ def _nonempty(values: Sequence[object]) -> list[str]:
 
 
 class SemanticFieldCatalog:
-    """Compiled, immutable lookup view of ``semantic-fields.yml``."""
+    """Compiled, immutable lookup view of ``YAML/semantic-fields.yml``."""
 
     # Initialize SemanticFieldCatalog from the supplied settings and collaborators.
     def __init__(self, document: SemanticCatalogDocument, *, path: Path | None = None):
@@ -189,7 +189,7 @@ class SemanticFieldCatalog:
     # Produce default path for this module's workflow.
     @classmethod
     def default_path(cls) -> Path:
-        return Path(__file__).resolve().parents[1] / "semantic-fields.yml"
+        return Path(__file__).resolve().parents[1] / "YAML/semantic-fields.yml"
 
     # Load default.
     @classmethod
@@ -547,7 +547,7 @@ def _catalog_path(config_path: Path, config: Mapping[str, Any]) -> Path:
     agent = config.get("agent") or {}
     broker = agent.get("context_broker") or {} if isinstance(agent, Mapping) else {}
     semantic = broker.get("semantic_catalog") or {} if isinstance(broker, Mapping) else {}
-    configured = str(semantic.get("file") or "semantic-fields.yml")
+    configured = str(semantic.get("file") or "YAML/semantic-fields.yml")
     path = Path(configured).expanduser()
     return path.resolve() if path.is_absolute() else (config_path.parent / path).resolve()
 

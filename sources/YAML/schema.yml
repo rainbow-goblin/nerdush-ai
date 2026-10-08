@@ -491,39 +491,6 @@ host_classification:
 # MAC is a fallback after a valid UUID/serial. Interface order is evidence,
 # while a MAC's numerical value and monitoring state never define "first".
 identity:
-  persistence:
-    version: 1
-    retained_paths:
-    - asset
-    - name
-    - aliases
-    - identity_anchor
-    - identity_interface
-    - identity_mac
-    - platform
-    - machine_type
-    - device_type
-    - criticality
-    - hardware.server.product_uuid
-    - hardware.server.serial
-    - hardware.chassis.serial
-    - hardware.ports
-    - network.interfaces
-    - hardware.disks
-    collection_fields:
-      hardware.ports:
-      - name
-      - mac
-      - kind
-      network.interfaces:
-      - name
-      - mac
-      - kind
-      - addresses
-      hardware.disks:
-      - kind
-      - serial
-      - wwn
   mac_anchor:
     order: [snmp_index, natural_name]
     preferred_interfaces:

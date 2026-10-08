@@ -19,7 +19,7 @@ from nerdush.topology2.query_schema import QuerySchema
 
 def protocol():
     """Resolve shared enums just as the runtime standard loader does."""
-    document = yaml.safe_load((Path(__file__).parents[1] / "standards/query.yml").read_text())
+    document = yaml.safe_load((Path(__file__).parents[1] / "YAML/standards/query.yml").read_text())
     document["enums"]["requested_freshness"] = ["auto", "snapshot", "live"]
     return document
 
@@ -192,3 +192,4 @@ async def test_live_adapter_discovers_types_narrows_identity_and_keeps_last_chec
     assert live.calls[-1].endswith(r"Filter: name ~ ^(?:node\.2)$")
     assert output["rows"][0]["last_check"] == 123
     assert len([call for call in live.calls if call.startswith("GET columns")]) == 1
+

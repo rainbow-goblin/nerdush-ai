@@ -10,25 +10,25 @@ installed adapters. Eligibility also depends on the requested fields, operations
 and freshness. Bootstrap registers resident topology and configured Checkmk Livestatus, SSH
 and SNMP/NETCONF adapters. The latter reuse installed fixed read-only collectors;
 they require explicitly resolved bounded targets. Source capability declarations
-are in `standards/collectors.yml`. Other priority tiers provide no acquisition
+are in `YAML/standards/collectors.yml`. Other priority tiers provide no acquisition
 capability until an adapter is registered. The legacy `redis` priority tier selects resident acquisition and
 retains the original observation provenance.
 
 ## Declarations and prompts
 
-`agent.interface_standard_file` selects `standards/interface.yml`, the shared
+`agent.interface_standard_file` selects `YAML/standards/interface.yml`, the shared
 exchange standard for requests, observations, query results and final answers.
 One declaration supplies field/status choices, schemas, answer normalization and
 model guidance. Settings and operational defaults are in `config.yml`.
 
-`agent.e0_contract_file` selects `prompts/e0_contract.yml`, containing model-facing
+`agent.e0_contract_file` selects `YAML/prompts/e0_contract.yml`, containing model-facing
 query guidance, tool descriptions and runtime prompt templates. The historical
 filename is retained; answer forms have moved to the shared standard. The loader
 renders explicit prompt text only. Configuration appends a concise answer guide
 derived from the standard rather than attaching the full YAML document.
 
-All prompts remain in `sources/prompts/`. `presentation/telegram.yml` defines
-user-facing wording and layout; `presentation/answers.yml` supplies field and value
+All prompts remain in `sources/YAML/prompts/`. `YAML/presentation/telegram.yml` defines
+user-facing wording and layout; `YAML/presentation/answers.yml` supplies field and value
 labels. These renderer templates are not included in the model prompt.
 
 ## Requests
@@ -37,7 +37,7 @@ One read-only request is accepted per call. Lines after `GET` are LQL headers;
 header spelling is significant. A request cannot execute arbitrary commands or
 write to a source.
 
-`standards/query.yml` declares accepted headers, repetition rules, extended
+`YAML/standards/query.yml` declares accepted headers, repetition rules, extended
 directives, collection identity fields and source delegation capabilities. The
 configured shared standard supplies status choices. The existing typed LQL
 compiler validates paths, aliases, functions and arithmetic before source rows
@@ -179,7 +179,7 @@ visible instead of producing an arbitrary silent merge.
 ## Model delivery bounds
 
 Infrastructure results use the JSON wire encoding declared in
-`standards/interface.yml.model_delivery`; the generic compact-table preference
+`YAML/standards/interface.yml.model_delivery`; the generic compact-table preference
 cannot change declared arrays into positional table objects. The same result
 standard applies when a runtime budget prevents a call or a tool operation
 fails. A source that was never attempted has unknown availability and coverage.

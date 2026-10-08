@@ -1,6 +1,6 @@
 """Load the record declaration and check fragments against it.
 
-The declaration lives in ``topology_spec/schema.yml`` so branches can be added
+The declaration lives in ``YAML/schema.yml`` so branches can be added
 without touching code. Everything it can express is checked here: field types,
 required fields, "one of" rules, collection key shape and platform
 applicability. A fragment that fails is never merged.
@@ -351,21 +351,8 @@ class Declaration:
         """Reject unsupported MAC selection policies before registration starts."""
 
         try:
-            if not isinstance(self.identity, dict) or set(self.identity) - {"mac_anchor", "persistence"}:
+            if not isinstance(self.identity, dict) or set(self.identity) - {"mac_anchor"}:
                 raise ValueError("identity must declare only mac_anchor")
-            persistence = self.identity.get("persistence", {})
-            if persistence:
-                if (set(persistence) != {"version", "retained_paths", "collection_fields"}
-                        or persistence["version"] != 1 or not isinstance(persistence["retained_paths"], list)
-                        or not isinstance(persistence["collection_fields"], dict)):
-                    raise ValueError("invalid identity persistence standard")
-                for path in persistence["retained_paths"]:
-                    self._path_spec(path)
-                for path, names in persistence["collection_fields"].items():
-                    spec = self._path_spec(path)
-                    target = re.fullmatch(r"map\[str -> (\w+)\]", spec["type"])
-                    if not target or any(name not in self.kinds[target[1]]["fields"] for name in names):
-                        raise ValueError("invalid retained collection fields")
             policy = self.identity.get("mac_anchor", {})
             if not isinstance(policy, dict) or set(policy) - {"order", "preferred_interfaces"}:
                 raise ValueError("invalid MAC anchor policy")

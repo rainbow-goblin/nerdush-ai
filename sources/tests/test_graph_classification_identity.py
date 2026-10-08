@@ -1,5 +1,4 @@
 """Verify common classification, restart identity and reconciled diagnostics."""
-from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,7 +10,6 @@ from nerdush.topology2.catalogue import default_catalogue
 from nerdush.topology2.classification import reconcile_host
 from nerdush.topology2.enrichment import EnrichmentPass, supplement
 from nerdush.topology2.enrichment_collectors import load_standard
-from nerdush.topology2.identity_store import IdentityStoreError, RedisIdentityStore
 from nerdush.topology2.model import Fragment, Snapshot
 from nerdush.topology2.normalization import normalize
 from nerdush.topology2.records import (
@@ -127,26 +125,6 @@ def test_equivalence_does_not_hide_real_conflicts():
     assert len(conflicts) == 1
 
 
-class Redis:
-    """Model Redis CAS semantics and failures without production connections."""
-    def __init__(self):
-        self.values, self.fail_read, self.fail_write = {}, False, False
-
-    async def get(self, key):
-        if self.fail_read:
-            raise OSError("Redis read unavailable")
-        return self.values.get(key)
-
-    async def eval(self, script, count, key, expected_state, expected, next_state, replacement):
-        if self.fail_write:
-            raise OSError("Redis write unavailable")
-        if self.values.get(key) != (None if expected_state == "absent" else expected):
-            return 0
-        if next_state == "absent":
-            self.values.pop(key, None)
-        else:
-            self.values[key] = replacement
-        return 1
 
 
 class Enricher:
@@ -173,103 +151,54 @@ class Reader:
         pass
 
 
-async def repository(settings, monkeypatch, redis, enricher):
+async def repository(settings, monkeypatch, enricher):
     import nerdush.topology2.repository as module
 
     async def collect(reader):
         return raw_data()
     monkeypatch.setattr(module, "collect", collect)
     monkeypatch.setattr(connections.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="{}"))
-    store = RedisIdentityStore(redis, "identities", DECLARATION)
-    result = Topology2Repository(Reader(), enricher=enricher, identity_store=store)
+    result = Topology2Repository(Reader(), enricher=enricher)
     await result.initialize()
     return result
 
 
-async def test_restart_keeps_anchor_but_replacement_does_not(settings, monkeypatch):
-    redis, enricher = Redis(), Enricher(settings)
-    first = await repository(settings, monkeypatch, redis, enricher)
+async def test_refresh_retains_memory_anchor_but_restart_recomputes(settings, monkeypatch):
+    """Refresh can use process memory; a fresh repository has no persisted ledger."""
+    enricher = Enricher(settings)
+    first = await repository(settings, monkeypatch, enricher)
     original = next(iter(first.snapshot.hosts.values()))
     assert original.identity_anchor == "base_mac"
+    enricher.value = facts(UUID)
+    await first.refresh()
+    assert next(iter(first.snapshot.hosts.values())).asset == original.asset
     first.close()
-    enricher.value = facts(UUID)
-    second = await repository(settings, monkeypatch, redis, enricher)
+    second = await repository(settings, monkeypatch, enricher)
     current = next(iter(second.snapshot.hosts.values()))
-    assert current.asset == original.asset and current.identity_anchor == "base_mac"
-    assert current.hardware.server.product_uuid == UUID
+    assert current.identity_anchor == "product_uuid" and current.asset != original.asset
     second.close()
-    enricher.value = facts(OTHER_UUID)
-    third = await repository(settings, monkeypatch, redis, enricher)
-    assert next(iter(third.snapshot.hosts)) != original.asset
-    assert "identity:srv:replacement" in third.snapshot.source_failures
-    third.close()
 
 
-@pytest.mark.parametrize("failure", ["read", "write", "promotion"])
-async def test_failed_publication_keeps_graph_inventory_ledger(settings, monkeypatch, failure):
-    redis, enricher = Redis(), Enricher(settings)
-    repo = await repository(settings, monkeypatch, redis, enricher)
-    before = repo.capture(), deepcopy(redis.values), Path(settings.runtime_inventory_path).read_bytes()
+async def test_failed_promotion_keeps_graph_and_inventory(settings, monkeypatch):
+    """Removing the Redis ledger must preserve publication rollback semantics."""
+    enricher = Enricher(settings)
+    repo = await repository(settings, monkeypatch, enricher)
+    before = repo.capture(), Path(settings.runtime_inventory_path).read_bytes()
     enricher.value = facts(UUID)
-    if failure == "promotion":
-        def reject(*args):
-            raise OSError("inventory promotion failed")
-        monkeypatch.setattr(connections, "promote_staged", reject)
-    elif failure == "read":
-        redis.fail_read = True
-    else:
-        redis.fail_write = True
+    def reject(*args):
+        raise OSError("inventory promotion failed")
+    monkeypatch.setattr(connections, "promote_staged", reject)
     with pytest.raises(OSError):
         await repo.refresh()
-    assert repo.capture() is before[0] and redis.values == before[1]
-    assert Path(settings.runtime_inventory_path).read_bytes() == before[2]
+    assert repo.capture() is before[0]
+    assert Path(settings.runtime_inventory_path).read_bytes() == before[1]
     repo.close()
-
-
-async def test_checkpoint_races_and_corruption_are_not_silent(settings):
-    redis = Redis()
-    store = RedisIdentityStore(redis, "identities", DECLARATION)
-    initial = await store.load()
-    snapshot = build(raw_data(), enrichment=make_pass(settings))
-    await store.commit(initial, snapshot, "one")
-    with pytest.raises(IdentityStoreError, match="concurrently"):
-        await store.commit(initial, snapshot, "two")
-    redis.values["identities"] = '{"version": 999, "hosts": {}}'
-    with pytest.raises(IdentityStoreError):
-        await store.load()
-
-
-async def test_import_is_one_time_and_retains_disappeared_hosts(settings, tmp_path):
-    import json
-    from zipfile import ZipFile
-
-    from nerdush.topology2.dump import as_tree
-
-    original = build(raw_data(), enrichment=make_pass(settings, value=facts()))
-    asset = next(iter(original.hosts))
-    archive_path = tmp_path / "current.zip"
-    with ZipFile(archive_path, "w") as archive:
-        archive.writestr("graph2.json", json.dumps(as_tree(original)))
-    store = RedisIdentityStore(Redis(), "identities", DECLARATION)
-    assert await store.import_dump(archive_path) == 1
-    with pytest.raises(IdentityStoreError, match="already exists"):
-        await store.import_dump(archive_path)
-    before = await store.load()
-    await store.commit(before, Snapshot(), "temporarily-absent")
-    retained = await store.load()
-    assert asset in retained.snapshot.hosts
-    restored = build(raw_data(), enrichment=make_pass(settings, retained.snapshot, facts(UUID)))
-    assert next(iter(restored.hosts)) == asset
-    assert restored.hosts[asset].identity_anchor == "base_mac"
-    assert retained.snapshot.hosts[asset].hardware.memory is None
 
 
 def test_rename_matches_hardware_evidence_not_address(settings):
     first = build(raw_data(), enrichment=make_pass(settings, value=facts()))
-    from nerdush.topology2.identity_store import project_identity, restore_identity
-    checkpoint = restore_identity(project_identity(first, DECLARATION), DECLARATION)
     enrichment = EnrichmentPass(load_standard(settings.enrichment.standard_file, DECLARATION),
-                                settings.enrichment, previous=checkpoint)
+                                settings.enrichment, previous=first)
     enrichment.add("renamed", "ansible_facts", facts(UUID), DECLARATION, CAPTURED)
     current = build(RawData(hosts={"renamed": {"name": "renamed", "address": "192.0.2.9"}}), enrichment=enrichment)
     host = next(iter(current.hosts.values()))
@@ -299,3 +228,4 @@ def test_freebsd_nic_is_physical_without_pci_field(profile):
     for name in ["bge0", "ix1"]:
         row = normalize({"name": name}, "Interface", DECLARATION, source=profile, platform="freebsd")
         assert row.value["kind"] == "physical"
+

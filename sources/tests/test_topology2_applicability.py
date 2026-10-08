@@ -51,7 +51,7 @@ def test_platform_selects_hardware_before_collection(platform, branch, caplog):
 
 
 def test_dispatch_uses_modified_schema_instead_of_fixed_platform_lists():
-    path = Path(__file__).parents[1] / "topology_spec" / "schema.yml"
+    path = Path(__file__).parents[1] / "YAML" / "schema.yml"
     document = yaml.safe_load(path.read_text())
     document["kinds"]["Server"]["platforms"].append("junos")
     document["kinds"]["Chassis"]["platforms"].remove("junos")
@@ -202,3 +202,4 @@ def test_unknown_interface_status_reports_field_without_losing_the_port():
     assert host.hardware.ports["eno1"].oper_status is None
     assert "Port.eno1.oper_status" in snapshot.runs[(asset, "host_ports")].reason
     assert "Interface.eno1.oper_status" in snapshot.runs[(asset, "network")].reason
+

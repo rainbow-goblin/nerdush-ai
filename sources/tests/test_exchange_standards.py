@@ -7,7 +7,7 @@ import pytest
 import yaml
 from nerdush.standards import load_standard
 
-STANDARD = Path(__file__).parents[1] / "standards/interface.yml"
+STANDARD = Path(__file__).parents[1] / "YAML/standards/interface.yml"
 
 
 def configured_defaults():
@@ -195,3 +195,4 @@ def test_empty_selection_null_aggregate_has_complete_input_coverage():
     assert result["coverage"]["fields"] == "complete"
     assert result["coverage"]["missing_fields"] == []
     assert result["rows"] == [{"total": None}]
+

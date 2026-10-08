@@ -313,14 +313,34 @@ class NetworkDiscoverySettings(BaseModel):
         return self
 
 
+class TopologyCollectorSettings(BaseModel):
+    """Select static graph acquisition sources independently of request-time tools."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    check_mk: bool = True
+    ansible_facts: bool = False
+    netconf: bool = False
+    snmp: bool = False
+
+    @property
+    def remote_enabled(self) -> bool:
+        """Prepare connection inventory only when a remote graph collector can run."""
+        return self.ansible_facts or self.netconf or self.snmp
+
+    @model_validator(mode="after")
+    def at_least_one_source(self) -> TopologyCollectorSettings:
+        """Reject an empty acquisition policy before constructing the repository."""
+        if not self.check_mk and not self.remote_enabled:
+            raise ValueError("topology.collectors requires at least one enabled source")
+        return self
+
+
 class GraphEnrichmentSettings(BaseModel):
     """Operator policy for static graph enrichment; values come from config.yml."""
 
-    enabled: bool
     standard_file: str
-    identity_store_key: str | None = None
     source_priority: list[Literal["checkmk", "ansible_facts", "netconf", "snmp"]]
-    sources: dict[Literal["ansible_facts", "netconf", "snmp"], bool]
     include_inventory_hosts: bool
     concurrency: int = Field(ge=1, le=64)
     host_timeout_seconds: float = Field(ge=1, le=7200)
@@ -333,10 +353,6 @@ class GraphEnrichmentSettings(BaseModel):
             "checkmk", "ansible_facts", "netconf", "snmp",
         }:
             raise ValueError("graph enrichment source_priority must contain each source once")
-        if self.identity_store_key is not None and not self.identity_store_key.strip():
-            raise ValueError("graph enrichment identity_store_key cannot be empty")
-        if set(self.sources) != {"ansible_facts", "netconf", "snmp"}:
-            raise ValueError("graph enrichment needs explicit switches for all sources")
         return self
 
 
@@ -347,6 +363,7 @@ class TopologySettings(BaseModel):
 
     bulk_inspection_concurrency: int = Field(default=4, ge=1, le=32)
     enabled: bool = True
+    collectors: TopologyCollectorSettings = Field(default_factory=TopologyCollectorSettings)
     enrichment: GraphEnrichmentSettings | None = None
     redis_prefix: str = "nerdush:topology:v1"
     # Shared TTL retained for source collectors, including pfSense snapshots.
@@ -425,7 +442,6 @@ class TopologySettings(BaseModel):
         default=15.0, ge=1.0, le=120.0
     )
     pfsense_config_enabled: bool = True
-    pfsense_config_tools_enabled: bool = True
     pfsense_known_hosts_path: str = (
         "/opt/nerdush/bot/recipes/ssh_keys/pfsense_known_hosts"
     )
@@ -448,13 +464,6 @@ class TopologySettings(BaseModel):
         default_factory=lambda: [22, 53, 80, 443, 830, 6556]
     )
     network_probe_allowed_dns_suffixes: list[str] = Field(default_factory=list)
-    discovery_lock_ttl_seconds: int = Field(default=7200, ge=60, le=86_400)
-    discovery_heartbeat_ttl_seconds: int = Field(default=90, ge=15, le=3600)
-    discovery_log_path: str = "/proc/1/fd/1"
-    discovery_schedule_enabled: bool = True
-    discovery_schedule_timezone: str = "Asia/Jerusalem"
-    discovery_schedule_hour: int = Field(default=2, ge=0, le=23)
-    discovery_schedule_minute: int = Field(default=0, ge=0, le=59)
     service_probes_enabled: bool = True
     service_probe_concurrency: int = Field(default=32, ge=1, le=256)
     service_probe_timeout_seconds: float = Field(default=5.0, ge=0.5, le=60.0)
@@ -511,13 +520,6 @@ class TopologySettings(BaseModel):
                 "topology.ansible_vault_vars_path and "
                 "topology.ansible_vault_password_file must be configured together"
             )
-        if self.discovery_heartbeat_ttl_seconds >= self.discovery_lock_ttl_seconds:
-            raise ValueError(
-                "topology.discovery_heartbeat_ttl_seconds must be smaller than "
-                "topology.discovery_lock_ttl_seconds"
-            )
-        if not self.discovery_log_path.strip():
-            raise ValueError("topology.discovery_log_path cannot be empty")
         if self.snmp_probe_enabled and not self.snmp_community:
             raise ValueError("topology.snmp_community cannot be empty")
         if self.juniper_netconf_enabled:
@@ -754,10 +756,10 @@ class NlpRoutingSettings(BaseModel):
 
     enabled: bool = True
     rules_version: str = "v2"
-    compiled_rules_file_v5: str = "/opt/nerdush/nlp/compiled/actions.v5.yml"
-    actions_dir: str = "routing/nlp/actions"
-    datasets_dir: str = "routing/nlp/datasets"
-    tool_catalog_file: str = "routing/nlp/tool-catalog.v1.yml"
+    compiled_rules_file_v5: str = "YAML/routing/nlp/compiled/actions.v5.yml"
+    actions_dir: str = "YAML/routing/nlp/actions"
+    datasets_dir: str = "YAML/routing/nlp/datasets"
+    tool_catalog_file: str = "YAML/routing/nlp/tool-catalog.v1.yml"
     compilation_report_file_v5: str = (
         "/opt/nerdush/nlp/compiled/compilation-report.v5.json"
     )
@@ -802,10 +804,6 @@ class NlpRoutingSettings(BaseModel):
         }
     )
     matcher_mode: Literal["grammar_v5"] = "grammar_v5"
-    # Kept for configuration compatibility. Identity enrichment is optional at
-    # startup: the router degrades to conversation/tool routing and refreshes
-    # from the topology repository on later requests.
-    identity_index_startup_policy: Literal["warn", "fail"] = "warn"
 
     # Produce selected compiled rules file for operator settings validation.
     @property
@@ -1100,13 +1098,11 @@ class SessionPassportSettings(BaseModel):
 class ConversationSegmentSettings(BaseModel):
     """Bounded working context and immutable conversation segment archive."""
 
-    enabled: bool = True
     embedding_route: str = "knowledge"
     context_length: int = Field(default=24_576, ge=2048, le=1_000_000)
     # Provider context size is not a suitable per-call budget for ordinary chat.
     model_call_context_cap_tokens: int = Field(default=196_608, ge=8192, le=1_000_000)
     max_model_tool_result_tokens: int = Field(default=16_384, ge=512, le=65_536)
-    prefetch_model_budget_tokens: int = Field(default=16_384, ge=512, le=65_536)
     max_output_tokens: int = Field(default=2400, ge=256, le=65_536)
     tool_result_reserve_tokens: int = Field(default=4096, ge=0, le=65_536)
     safety_margin_tokens: int = Field(default=2048, ge=0, le=65_536)
@@ -1116,7 +1112,6 @@ class ConversationSegmentSettings(BaseModel):
     per_message_overhead_tokens: int = Field(default=8, ge=0, le=128)
     automatic_retrieval_k: int = Field(default=3, ge=0, le=20)
     retrieval_candidate_k: int = Field(default=20, ge=1, le=200)
-    cross_session_retrieval_enabled: bool = True
     hnsw_m: int = Field(default=16, ge=4, le=128)
     hnsw_ef_construction: int = Field(default=200, ge=16, le=2000)
     hnsw_ef_runtime: int = Field(default=50, ge=10, le=2000)
@@ -1226,7 +1221,6 @@ class RetrySettings(BaseModel):
     enabled: bool = True
     node_max_attempts: int = Field(default=2, ge=1, le=4)
     provider_max_attempts: int = Field(default=2, ge=1, le=4)
-    tool_max_attempts: int = Field(default=2, ge=1, le=4)
     initial_delay_seconds: float = Field(default=0.25, ge=0.0, le=30.0)
     max_delay_seconds: float = Field(default=2.0, ge=0.0, le=60.0)
     rate_limit_max_delay_seconds: float = Field(default=20.0, ge=0.0, le=120.0)
@@ -1320,11 +1314,10 @@ class SemanticCatalogSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    file: str = "semantic-fields.yml"
+    file: str = "YAML/semantic-fields.yml"
     raw_catalog_key: str = Field(
         default="nerdush:semantic-fields:raw:v1", min_length=1, max_length=256
     )
-    redis_scan_count: int = Field(default=500, ge=10, le=10_000)
     # Filled by load_settings after validating the referenced file.  Excluding
     # it from serialization prevents an environment-specific derived value
     # from being copied back into config.yml.
@@ -1356,7 +1349,6 @@ class ContextBrokerSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    max_concurrent_collectors: int = Field(default=8, ge=1, le=64)
     collector_sources: CollectorSourcesSettings = Field(
         default_factory=CollectorSourcesSettings
     )
@@ -1366,19 +1358,8 @@ class ContextBrokerSettings(BaseModel):
     semantic_catalog: SemanticCatalogSettings = Field(
         default_factory=SemanticCatalogSettings
     )
-    enabled: bool = True
-    min_expensive_host_interval_seconds: int = Field(default=60, ge=1, le=3600)
     evidence_part_tokens: int = Field(default=4_096, ge=128, le=65_536)
-    investigation_model_tool_calls: int = Field(default=24, ge=1, le=100)
-    deep_model_tool_calls: int = Field(default=40, ge=1, le=200)
     reserved_evidence_part_tool_calls: int = Field(default=6, ge=0, le=50)
-    workspace_ttl_seconds: int = Field(default=604_800, ge=3_600, le=31_536_000)
-    auto_select_larger_context: bool = True
-    notify_on_partial_context: bool = True
-    investigation_min_context_tokens: int = Field(
-        default=65_536, ge=2_048, le=1_000_000
-    )
-    deep_min_context_tokens: int = Field(default=131_072, ge=2_048, le=1_000_000)
 
     # Produce context profiles are valid for operator settings validation.
     @model_validator(mode="after")
@@ -1388,16 +1369,6 @@ class ContextBrokerSettings(BaseModel):
                 or any(not re.fullmatch(r"[a-z][a-z0-9_]*", source)
                        for source in self.evidence_source_priority)):
             raise ValueError("agent.context_broker.evidence_source_priority must list unique source identifiers")
-        if self.deep_min_context_tokens < self.investigation_min_context_tokens:
-            raise ValueError(
-                "agent.context_broker.deep_min_context_tokens cannot be smaller "
-                "than investigation_min_context_tokens"
-            )
-        if self.deep_model_tool_calls < self.investigation_model_tool_calls:
-            raise ValueError(
-                "agent.context_broker.deep_model_tool_calls cannot be smaller than "
-                "investigation_model_tool_calls"
-            )
         return self
 
 
@@ -1433,7 +1404,7 @@ class LivestatusQuerySettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     enabled: bool = True
-    language_file: str = "prompts/livestatus.yml"
+    language_file: str = "YAML/prompts/livestatus.yml"
     language_description: str = Field(default="", exclude=True)
     socat_binary: str = "socat"
     timeout_seconds: float = Field(default=45, gt=0, le=600)
@@ -1769,9 +1740,6 @@ _RUNTIME_PATH_DEFAULTS: dict[tuple[str, ...], str] = {
         "bot/recipes/ssh_keys/pfsense_known_hosts"
     ),
     ("profiling", "output_dir"): "profiles",
-    ("agent", "nlp_routing", "compiled_rules_file_v5"): (
-        "nlp/compiled/actions.v5.yml"
-    ),
     ("agent", "nlp_routing", "compilation_report_file_v5"): (
         "nlp/compiled/compilation-report.v5.json"
     ),
@@ -1815,7 +1783,7 @@ def _resolve_under_runtime_base(value: object, *, base_dir: Path, field: str) ->
     return str(resolved)
 
 
-def _resolve_runtime_paths(data: dict[str, Any]) -> None:
+def _resolve_runtime_paths(data: dict[str, Any], *, source_dir: Path | None = None) -> None:
     """Resolve only deployment-runtime paths against one configured root.
 
     Source-tree paths remain relative to config.yml, while external mounts such
@@ -1831,6 +1799,15 @@ def _resolve_runtime_paths(data: dict[str, Any]) -> None:
     if base_dir == Path(base_dir.anchor):
         raise ValueError("paths.base_dir cannot be a filesystem root")
     path_config["base_dir"] = str(base_dir)
+
+    # Compiled YAML belongs beside its source catalogues; JSON reports and
+    # linguistic model weights continue to use deployment-runtime storage.
+    nlp = _config_mapping(data, ("agent", "nlp_routing"))
+    compiled = Path(nlp.get("compiled_rules_file_v5", "YAML/routing/nlp/compiled/actions.v5.yml"))
+    nlp["compiled_rules_file_v5"] = str(
+        compiled.resolve() if compiled.is_absolute()
+        else ((source_dir or Path(__file__).resolve().parents[1]) / compiled).resolve()
+    )
 
     for path, default in _RUNTIME_PATH_DEFAULTS.items():
         section = _config_mapping(data, path[:-1])
@@ -1860,7 +1837,7 @@ def load_nlp_routing_settings(path: str | Path) -> NlpRoutingSettings:
         data = yaml.safe_load(stream) or {}
     if not isinstance(data, dict):
         raise TypeError(f"Configuration must be a mapping: {config_path}")
-    _resolve_runtime_paths(data)
+    _resolve_runtime_paths(data, source_dir=config_path.parent)
     agent = data.get("agent", {})
     if not isinstance(agent, dict):
         raise TypeError("agent configuration must be a mapping")
@@ -1883,7 +1860,7 @@ def load_settings(path: str | Path | None = None) -> Settings:
         data = yaml.safe_load(stream) or {}
     if not isinstance(data, dict):
         raise TypeError(f"Configuration must be a mapping: {config_path}")
-    _resolve_runtime_paths(data)
+    _resolve_runtime_paths(data, source_dir=config_path.parent)
     enrichment = data.get("topology", {}).get("enrichment")
     if enrichment:
         enrichment["standard_file"] = str((config_path.parent / enrichment["standard_file"]).resolve())
@@ -1985,7 +1962,7 @@ def load_settings(path: str | Path | None = None) -> Settings:
     livestatus = agent.setdefault("livestatus_query", {})
     if livestatus.get("enabled", True):
         livestatus["language_description"] = _read_prompt_file(
-            livestatus.get("language_file", "prompts/livestatus.yml"),
+            livestatus.get("language_file", "YAML/prompts/livestatus.yml"),
             relative_to=config_path.parent, description="Livestatus language description")
     agent["persona"] = load_persona_settings(agent.get("persona", {}), relative_to=config_path.parent)
     presentation = agent.setdefault("e0", {}).setdefault("presentation", {})

@@ -49,21 +49,24 @@ def test_relative_catalog_is_shared_by_answer_and_transport(tmp_path, monkeypatc
     root = Path(__file__).parents[1]
     config = yaml.safe_load((root / "config.yml").read_text())
     for directory in (
-        p for p in root.iterdir() if p.is_dir() and p.name != "presentation"
+        p for p in root.iterdir() if p.is_dir() and p.name != "YAML"
     ):
         (tmp_path / directory.name).symlink_to(directory, target_is_directory=True)
-    (tmp_path / "presentation").mkdir()
+    (tmp_path / "YAML/presentation").mkdir(parents=True)
+    for item in (root / "YAML").iterdir():
+        if item.name != "presentation":
+            (tmp_path / "YAML" / item.name).symlink_to(item, target_is_directory=item.is_dir())
     for name in ("answers.yml", "progress.yml"):
-        (tmp_path / "presentation" / name).symlink_to(root / "presentation" / name)
+        (tmp_path / "YAML/presentation" / name).symlink_to(root / "YAML/presentation" / name)
     policy = default_message_formats().model_dump()
     policy["monitoring"]["columns"] = ["host", "details", "age", "state"]
     policy["monitoring"]["icons"]["crit"] = "🔴!"
     policy["templates"]["monitoring.title"] = "> **{host}** / {age} / {state}"
     policy["templates"]["monitoring.service_details"] = "{service} — {output}"
-    (tmp_path / "presentation" / "custom.yml").write_text(
+    (tmp_path / "YAML/presentation" / "custom.yml").write_text(
         yaml.safe_dump(policy, allow_unicode=True)
     )
-    config["telegram"]["formats_catalog_file"] = "presentation/custom.yml"
+    config["telegram"]["formats_catalog_file"] = "YAML/presentation/custom.yml"
     (tmp_path / "config.yml").write_text(yaml.safe_dump(config, allow_unicode=True))
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     settings = load_settings(tmp_path / "config.yml")
@@ -184,3 +187,4 @@ async def test_hello_uses_configured_template():
     )
     await hello_command(SimpleNamespace(effective_message=message), context)
     assert message.reply_text.await_args.args[0].startswith("Nerdush / ")
+

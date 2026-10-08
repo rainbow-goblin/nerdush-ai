@@ -22,7 +22,7 @@ def declaration():
 
 @pytest.fixture
 def standard(declaration):
-    return load_standard(str(Path(__file__).parents[1] / "topology_spec/enrichment.yml"), declaration)
+    return load_standard(str(Path(__file__).parents[1] / "YAML/enrichment.yml"), declaration)
 
 
 def projected(payload, standard, declaration, complete=True, observed_at=CAPTURED):
@@ -171,3 +171,4 @@ def test_malformed_interface_collection_retains_physical_port_coverage(standard,
     observations = projected({"interfaces": [None]}, standard, declaration)
     assert not observations["network"].complete
     assert not observations["hardware.ports"].complete
+

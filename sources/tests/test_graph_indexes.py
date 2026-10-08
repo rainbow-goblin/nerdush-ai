@@ -111,7 +111,7 @@ def test_rebuild_removes_deleted_records_and_preserves_old_bundle(graph):
     {"references": {"by_name": [{"scope": "hosts", "fields": ["hardware.disks.kind"]}]}},
 ])
 def test_index_standard_rejects_unresolvable_declarations(change):
-    document = yaml.safe_load((Path(__file__).parents[1] / "topology_spec/schema.yml").read_text())
+    document = yaml.safe_load((Path(__file__).parents[1] / "YAML/schema.yml").read_text())
     document["indexing"].update(deepcopy(change))
     with pytest.raises(SchemaError, match="indexing:"):
         Declaration(document)
@@ -149,3 +149,4 @@ async def test_repository_rebuild_without_collection_is_atomic(graph, monkeypatc
     with pytest.raises(ValueError, match="index build failed"):
         await repository.rebuild_indexes()
     assert repository.capture() is new
+

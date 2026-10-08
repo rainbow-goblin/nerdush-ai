@@ -22,8 +22,8 @@ ROOT = Path(__file__).parents[1]
 def persona():
     """Use the actual configured catalogue rather than duplicating it in tests."""
     return PersonaSettings.model_validate(load_persona_settings({"enabled": True,
-        "catalog_file": "prompts/roles/catalog.yml", "styles_file": "prompts/styles.yml",
-        "answer_file": "prompts/answer.yml"}, relative_to=ROOT))
+        "catalog_file": "YAML/prompts/roles/catalog.yml", "styles_file": "YAML/prompts/styles.yml",
+        "answer_file": "YAML/prompts/answer.yml"}, relative_to=ROOT))
 
 
 def test_only_selected_examples_are_in_execution_prompt_and_new_role_requires_no_code(persona):
@@ -66,7 +66,7 @@ def test_actual_failover_model_has_its_own_runtime_identity(runtime):
 def test_disabling_personas_keeps_shared_answer_contract(runtime):
     agent, _, _, _ = runtime
     agent.settings.persona = PersonaSettings.model_validate(load_persona_settings({
-        "enabled": False, "answer_file": "prompts/answer.yml"}, relative_to=ROOT))
+        "enabled": False, "answer_file": "YAML/prompts/answer.yml"}, relative_to=ROOT))
     _, _, prompt = agent._execution_policy({})
     assert "Nerdush answer contract" in prompt
 

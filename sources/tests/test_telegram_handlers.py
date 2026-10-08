@@ -801,7 +801,7 @@ def test_handle_message_draft_precedes_answer_and_never_reappears_after_delivery
     import yaml
     from nerdush.agent.progress import ProgressEvent
     events = []
-    catalog = yaml.safe_load((Path(__file__).parents[1] / "presentation/progress.yml").read_text())
+    catalog = yaml.safe_load((Path(__file__).parents[1] / "YAML/presentation/progress.yml").read_text())
     async def draft(**kwargs):
         events.append(("draft", kwargs["text"]))
         return True
@@ -830,4 +830,5 @@ def test_handle_message_draft_precedes_answer_and_never_reappears_after_delivery
     assert events[0][0] == "draft" and "📥" in events[0][1]
     assert events[-1][0] == "answer"
     assert any(kind == "draft" and "✅ 🧠" in text and "📨" in text for kind, text in events)
+
 

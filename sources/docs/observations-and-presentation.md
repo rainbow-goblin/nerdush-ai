@@ -58,7 +58,7 @@ measurement/acquisition times and explicit failure records.
 `finish_answer` is a terminal tool whose arguments use the existing AnswerDraft
 contract. It selects returned `presentation.result_refs`, optional columns and
 explanatory content. `return_direct` ends the model/tool loop; rendering does
-not require another model call. Instructions live in `prompts/finish_answer.yml`, selected by
+not require another model call. Instructions live in `YAML/prompts/finish_answer.yml`, selected by
 `agent.e0.finish_answer_file` in `config.yml`.
 Natural conversational answers and the previous structured final-answer path
 remain supported. There is no universal requirement to answer in JSON.
@@ -147,10 +147,10 @@ selection and complete Telegram delivery are separate facts.
 ## Appearance
 
 All new human-facing forms, translations and display policy are in
-`presentation/telegram.yml`: `observations.*`, `observation_display`,
+`YAML/presentation/telegram.yml`: `observations.*`, `observation_display`,
 `monitoring`, `table_rendering`, and `table_rendering.equivalent_columns`.
 Full-delivery and explicit-table request patterns also live in that catalogue.
-Existing general field captions remain in `presentation/answers.yml`.
+Existing general field captions remain in `YAML/presentation/answers.yml`.
 Templates define HTML/Markdown appearance and wording. Code performs source
 adaptation, exact comparisons, escaping, bounds, freshness and cancellation.
 

@@ -27,8 +27,8 @@ def _interface():
         "web_search": {"default_max_results": 7, "default_search_depth": "advanced",
                        "default_topic": "finance", "default_include_answer": True},
     }
-    standard = load_standard(ROOT / "standards/interface.yml", defaults)
-    declaration = load_declaration(ROOT / "prompts/e0_contract.yml", standard=standard)
+    standard = load_standard(ROOT / "YAML/standards/interface.yml", defaults)
+    declaration = load_declaration(ROOT / "YAML/prompts/e0_contract.yml", standard=standard)
     return standard, declaration
 
 
@@ -101,9 +101,10 @@ async def test_infrastructure_wrapper_preserves_query_scope_and_common_boundary(
 
 def test_tool_descriptions_must_match_structural_argument_fields(tmp_path):
     standard, _ = _interface()
-    document = yaml.safe_load((ROOT / "prompts/e0_contract.yml").read_text())
+    document = yaml.safe_load((ROOT / "YAML/prompts/e0_contract.yml").read_text())
     document["tools"]["search_web"]["arguments"].pop("topic")
     path = tmp_path / "missing.yml"
     path.write_text(yaml.safe_dump(document))
     with pytest.raises(ValueError, match="descriptions must match standard arguments"):
         load_declaration(path, standard=standard)
+

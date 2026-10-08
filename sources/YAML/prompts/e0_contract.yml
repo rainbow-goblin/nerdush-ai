@@ -1,5 +1,5 @@
 # Model-facing text and tool declarations only. Shared data schemas and answer
-# forms are in standards/interface.yml; deployment defaults belong to config.yml.
+# forms are in YAML/standards/interface.yml; deployment defaults belong to config.yml.
 prompt:
   title: Infrastructure query interface
   sections:

@@ -277,7 +277,7 @@ def load_message_formats(path: str | Path) -> MessageFormats:
 def _bundled_formats() -> MessageFormats:
     """Load the repository's YAML policy once for standalone renderers and tests."""
     return load_message_formats(
-        Path(__file__).resolve().parents[1] / "presentation" / "telegram.yml"
+        Path(__file__).resolve().parents[1] / "YAML/presentation" / "telegram.yml"
     )
 
 

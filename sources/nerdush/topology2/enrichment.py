@@ -516,7 +516,7 @@ class GraphEnricher:
         async def setup():
             """Batch setup only against the validated Linux/FreeBSD inventory intersection."""
             selected = [target for target in plan.targets if target.method in {"linux", "freebsd", "truenas"}]
-            if not selected or not policy.sources["ansible_facts"] or not settings.ansible_facts_enabled:
+            if not selected or not settings.collectors.ansible_facts or not settings.ansible_facts_enabled:
                 return
             try:
                 answers = await asyncio.to_thread(collect_setup, selected, collector_settings, self.standard)
@@ -554,9 +554,9 @@ class GraphEnricher:
 
         calls = [setup()]
         for target in plan.targets:
-            if policy.sources["netconf"] and settings.juniper_netconf_enabled and target.method == "junos":
+            if settings.collectors.netconf and settings.juniper_netconf_enabled and target.method == "junos":
                 calls.append(remote(target, "netconf"))
-            if policy.sources["snmp"] and settings.snmp_tools_enabled and (
+            if settings.collectors.snmp and settings.snmp_tools_enabled and (
                     target.method in {"snmp", "junos"} or target.probes.get("snmp", {}).get("available")):
                 calls.append(remote(target, "snmp"))
         try:

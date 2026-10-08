@@ -14,7 +14,7 @@ from nerdush.topology2.normalization import normalize
 from nerdush.topology2.schema import Declaration, SchemaError
 from nerdush.topology2.sources import RawData
 
-SCHEMA = Path(__file__).parents[1] / "topology_spec/schema.yml"
+SCHEMA = Path(__file__).parents[1] / "YAML/schema.yml"
 
 
 def document():
@@ -187,3 +187,4 @@ def test_invalid_ipv4_collection_key_is_rejected_before_graph_population():
     canonical = normalize(value, "NetworkSection", declaration).value
     violations = declaration.check_record("NetworkSection", canonical)
     assert any("key is not an IP address" in item.reason for item in violations)
+

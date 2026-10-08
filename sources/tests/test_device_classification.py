@@ -103,7 +103,7 @@ def test_invalid_classification_source_regex_fails_at_load():
     from pathlib import Path
 
     import yaml
-    document = yaml.safe_load((Path(__file__).parents[1] / "topology_spec/schema.yml").read_text())
+    document = yaml.safe_load((Path(__file__).parents[1] / "YAML/schema.yml").read_text())
     document["normalization"]["classifications"]["disk_device"]["rules"][2]["source_pattern"] = "["
     with pytest.raises(SchemaError):
         Declaration(document)
@@ -124,3 +124,4 @@ def test_explicit_physical_disk_evidence_is_not_discarded():
     snapshot = Snapshot(hosts={host.asset: host})
     reconcile_host(snapshot, host.asset, DECLARATION)
     assert host.hardware.disks["sda"].kind == "physical"
+

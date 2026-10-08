@@ -26,20 +26,20 @@ comparison purpose alone does not merge results during presentation.
 
 ## Standards and configuration
 
-`sources/standards/interface.yml` defines the shared exchange standard: LQL request
+`sources/YAML/standards/interface.yml` defines the shared exchange standard: LQL request
 metadata, observations, result status and coverage, and the final answer schema.
 Its enums and field declarations are consumed by normalization, validation,
 model guidance and renderers. Deployment defaults, bounds and source switches
 remain in `sources/config.yml`.
 
-`sources/prompts/e0_contract.yml` contains tool descriptions and model-facing
+`sources/YAML/prompts/e0_contract.yml` contains tool descriptions and model-facing
 instructions. The historical filename is retained to preserve configured paths.
-It no longer declares answer forms. `sources/prompts/answer.yml` explains how to
+It no longer declares answer forms. `sources/YAML/prompts/answer.yml` explains how to
 use the answer standard; a concise schema guide is generated from the standard,
 instead of copying its YAML body into the system prompt.
 
-`sources/presentation/telegram.yml` owns user-facing wording, layout and paging.
-`sources/presentation/answers.yml` owns field/value labels. Declaring a new form
+`sources/YAML/presentation/telegram.yml` owns user-facing wording, layout and paging.
+`sources/YAML/presentation/answers.yml` owns field/value labels. Declaring a new form
 requires a supported renderer capability; adding a YAML name does not implement
 an algorithm.
 
@@ -71,7 +71,7 @@ which fields each adapter advertises; source switches and query suitability then
 determine which reads are eligible. Remote collectors require explicitly resolved,
 bounded targets and use existing read-only collection methods. They provide
 hardware, RAM, kernel, ZFS, syslog, interface and physical inventory capabilities
-as declared in `standards/collectors.yml`.
+as declared in `YAML/standards/collectors.yml`.
 
 Listing another source in the priority configuration grants no acquisition
 capability. Unsupported, disabled or failed sources remain explicit gaps. A new
@@ -81,8 +81,8 @@ freshness and coverage behavior, and a bounded read implementation.
 Static graph enrichment has its own acquisition phase at startup and explicit
 refresh. It first forms and validates an Ansible connection inventory from
 Checkmk and the operator baseline, then collects fixed setup facts, NETCONF and
-SNMP observations. `topology_spec/enrichment.yml` references the canonical forms
-and conversion profiles in `topology_spec/schema.yml`; source order and bounds
+SNMP observations. `YAML/enrichment.yml` references the canonical forms
+and conversion profiles in `YAML/schema.yml`; source order and bounds
 are set by `topology.enrichment` in `config.yml`. These declarations are backend
 configuration, not model prompts. Enrichment adds observations to existing graph
 branches and reuses existing LLDP binding. Queries perform no implicit graph
@@ -90,7 +90,7 @@ refresh and retain the inventory belonging to their captured generation.
 
 ## Prompt composition
 
-All prompt texts remain in `sources/prompts/`. The configured base, interpretation
+All prompt texts remain in `sources/YAML/prompts/`. The configured base, interpretation
 and execution layers have distinct purposes:
 
 1. `base.yml`: identity, evidence discipline and communication.
@@ -98,7 +98,7 @@ and execution layers have distinct purposes:
 3. `e0.yml`, `e1.yml` or `e2.yml`: execution-specific analysis guidance.
 4. `e0_contract.yml`: concise query interface guidance; tool descriptions are sent
    through tool definitions, not repeated as a full schema inside prompt text.
-5. Shared answer schema guide generated from `standards/interface.yml`.
+5. Shared answer schema guide generated from `YAML/standards/interface.yml`.
 6. YAML-owned persona guidance and any selected profiles, followed by `answer.yml`.
 
 Dynamic language, current execution metadata and historical context follow the
@@ -127,3 +127,4 @@ available during migration. New shared modules reuse their tested behavior behin
 one query service. Legacy standalone tool and prompt files can remain until their
 last consumer is removed. They are not registered as model tools merely because
 the files still exist.
+

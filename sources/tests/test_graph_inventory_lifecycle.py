@@ -24,7 +24,7 @@ def settings(tmp_path):
         runtime_inventory_path=str(tmp_path / "ansible-hosts"),
         inventory_lock_path=str(tmp_path / ".ansible-hosts.lock"), service_probes_enabled=False,
         enrichment=GraphEnrichmentSettings(enabled=True,
-            standard_file=str(Path(__file__).parents[1] / "topology_spec/enrichment.yml"),
+            standard_file=str(Path(__file__).parents[1] / "YAML/enrichment.yml"),
             source_priority=["checkmk", "ansible_facts", "netconf", "snmp"],
             sources={"ansible_facts": True, "netconf": True, "snmp": True},
             include_inventory_hosts=True, concurrency=2, host_timeout_seconds=30, inventory_timeout_seconds=5))
@@ -257,3 +257,4 @@ async def test_collectors_use_pinned_inventory_without_mutating_shared_service(s
     assert service.calls == ["previous generation"]
     assert service.settings is settings
     assert service.settings.runtime_inventory_path != str(pinned)
+

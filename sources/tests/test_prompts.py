@@ -24,7 +24,7 @@ def test_render_prompt_builds_markdown_sections() -> None:
 # Regression case: prompt yaml has prompt root.
 def test_prompt_yaml_has_prompt_root() -> None:
     root = Path(__file__).parents[1]
-    payload = yaml.safe_load((root / "prompts" / "base.yml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load((root / "YAML/prompts" / "base.yml").read_text(encoding="utf-8"))
     assert isinstance(payload["prompt"], dict)
 
 
@@ -51,7 +51,7 @@ def test_fireworks_reasoning_is_explicit_not_inferred(monkeypatch) -> None:
 
 @pytest.mark.parametrize("name", ["e0", "e1", "e2"])
 def test_profiles_share_one_valid_multilingual_answer_contract(name):
-    root = Path(__file__).parents[1] / "prompts"
+    root = Path(__file__).parents[1] / "YAML/prompts"
     text = compose_prompt_files([f"{name}.yml", "answer.yml"], relative_to=root)
     assert text.count("# Nerdush answer contract") == 1
     rendered = load_prompt_file(root / "answer.yml")
@@ -68,10 +68,10 @@ def test_prompt_includes_report_cycles(tmp_path):
 
 def test_layer_composition_is_stable_and_rejects_scalar_path_lists():
     root = Path(__file__).parents[1]
-    paths = ["prompts/base.yml", "prompts/e0.yml"]
+    paths = ["YAML/prompts/base.yml", "YAML/prompts/e0.yml"]
     assert compose_prompt_files(paths, relative_to=root) == compose_prompt_files(paths, relative_to=root)
     with pytest.raises(ValueError, match="list of nonempty file paths"):
-        compose_prompt_files("prompts/base.yml", relative_to=root)
+        compose_prompt_files("YAML/prompts/base.yml", relative_to=root)
 
 
 def test_loaded_executor_has_integrated_understanding_before_execution(monkeypatch):

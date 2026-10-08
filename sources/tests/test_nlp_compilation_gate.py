@@ -110,7 +110,7 @@ def _compiled_catalog(settings: NlpRoutingSettings | None = None) -> dict:
     settings = settings or NlpRoutingSettings()
     candidates = [
         Path(settings.selected_compiled_rules_file),
-        REPOSITORY_ROOT / "routing" / "nlp" / "compiled" / "actions.v2.yml",
+        REPOSITORY_ROOT / "YAML/routing" / "nlp" / "compiled" / "actions.v2.yml",
     ]
     for path in candidates:
         if path.is_file():
@@ -354,7 +354,7 @@ def test_v5_short_slotless_phrase_requires_explicit_full_utterance_scope() -> No
 
 # Regression case: catalog has no implicit short rules or exact duplicates.
 def test_catalog_has_no_implicit_short_rules_or_exact_duplicates() -> None:
-    datasets = REPOSITORY_ROOT / "routing/nlp/datasets"
+    datasets = REPOSITORY_ROOT / "YAML/routing/nlp/datasets"
     duplicates: list[tuple[str, str]] = []
     implicit_short: list[tuple[str, str]] = []
 
@@ -395,10 +395,10 @@ def test_v5_full_catalog_compiles_with_strict_schema_and_provenance(
     report = tmp_path / "compilation-report.v5.json"
 
     compiled = compile_action_catalog(
-        REPOSITORY_ROOT / "routing/nlp/datasets",
-        REPOSITORY_ROOT / "routing/nlp/actions",
+        REPOSITORY_ROOT / "YAML/routing/nlp/datasets",
+        REPOSITORY_ROOT / "YAML/routing/nlp/actions",
         output,
-        tool_catalog_file=REPOSITORY_ROOT / "routing/nlp/tool-catalog.v1.yml",
+        tool_catalog_file=REPOSITORY_ROOT / "YAML/routing/nlp/tool-catalog.v1.yml",
         report_file=report,
         settings=settings,
     )
@@ -442,3 +442,4 @@ def test_v5_full_catalog_compiles_with_strict_schema_and_provenance(
             assert not malformed_russian_lemmas.intersection(lemmas)
     assert output.is_file()
     assert report.is_file()
+

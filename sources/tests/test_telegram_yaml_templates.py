@@ -142,7 +142,7 @@ def test_discovery_display_changes_do_not_change_source_field_lookup():
 
 def progress_settings():
     catalog = yaml.safe_load(
-        (Path(__file__).parents[1] / "presentation/progress.yml").read_text()
+        (Path(__file__).parents[1] / "YAML/presentation/progress.yml").read_text()
     )
     catalog["templates"]["row"] = "**{label}** [{status}/{icon}] {details}"
     catalog["templates"]["counter"] = "{current} of {total}"
@@ -208,3 +208,4 @@ def test_unsafe_html_placeholders_fail_at_catalogue_load(tmp_path, template):
     path.write_text(yaml.safe_dump(policy))
     with pytest.raises(ValueError, match="template"):
         load_message_formats(path)
+

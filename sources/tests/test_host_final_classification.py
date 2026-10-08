@@ -171,7 +171,7 @@ def enrichment_pass(previous=None):
     from nerdush.topology2.enrichment import EnrichmentPass
     from nerdush.topology2.enrichment_collectors import load_standard
 
-    standard = Path(__file__).parents[1] / "topology_spec" / "enrichment.yml"
+    standard = Path(__file__).parents[1] / "YAML" / "enrichment.yml"
     policy = SimpleNamespace(source_priority=["checkmk", "ansible_facts", "netconf", "snmp"])
     return EnrichmentPass(load_standard(standard, default_declaration()), policy, previous=previous)
 
@@ -282,7 +282,7 @@ def test_invalid_host_evidence_declaration_is_rejected(rule):
     import yaml
     from nerdush.topology2.schema import Declaration, SchemaError
 
-    document = yaml.safe_load((Path(__file__).parents[1] / "topology_spec" / "schema.yml").read_text())
+    document = yaml.safe_load((Path(__file__).parents[1] / "YAML" / "schema.yml").read_text())
     document["host_classification"]["hardware_evidence"]["rules"] = [rule]
     with pytest.raises(SchemaError, match="host classification"):
         Declaration(document)
@@ -384,3 +384,4 @@ def test_board_fallback_keeps_genuine_direct_source_role_conflicts():
     assert len(conflicts) == 1 and conflicts[0]["other"] == ["server", "switch"]
     evidence = snapshot.inventory_report["host_classification"][0]["evidence"]
     assert not any(item["path"] == "hardware.server.board" for item in evidence)
+

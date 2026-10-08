@@ -53,8 +53,8 @@ def test_persona_execution_guidance_is_loaded_from_catalog(tmp_path):
 
 def test_shared_prompt_layers_have_one_answer_rule_and_no_legacy_tool_names():
     prompt = compose_prompt_files([
-        "prompts/base.yml", "prompts/interpret.yml", "prompts/e0.yml",
-        "prompts/e0_contract.yml", "prompts/answer.yml",
+        "YAML/prompts/base.yml", "YAML/prompts/interpret.yml", "YAML/prompts/e0.yml",
+        "YAML/prompts/e0_contract.yml", "YAML/prompts/answer.yml",
     ], relative_to=ROOT)
     assert prompt.count("Return AnswerDraft JSON for every final answer") == 1
     assert "query_topology" not in prompt
@@ -64,3 +64,4 @@ def test_shared_prompt_layers_have_one_answer_rule_and_no_legacy_tool_names():
     assert "execution_status, coverage, freshness and preview independently" in prompt
     assert "The runtime owns budgets" in prompt
     assert "The tool owns identity resolution" in prompt
+

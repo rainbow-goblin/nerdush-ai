@@ -15,7 +15,7 @@ from nerdush.observations.records import ObservationSettings
 @pytest.fixture
 def catalogue():
     """Use the same declarations that bootstrap will load for the runtime."""
-    return yaml.safe_load((Path(__file__).parents[1] / "standards/collectors.yml").read_text())
+    return yaml.safe_load((Path(__file__).parents[1] / "YAML/standards/collectors.yml").read_text())
 
 
 @pytest.fixture
@@ -245,3 +245,4 @@ async def test_duration_window_has_exact_lower_bound(catalogue, identity, monkey
     monkeypatch.setattr("nerdush.infrastructure_query.collectors.datetime", Clock)
     result = await adapter(catalogue, Journal()).read("syslog", ("message",), identities=[identity], time_range="2h")
     assert [row["message"] for row in result["rows"]] == ["boundary", "later"]
+

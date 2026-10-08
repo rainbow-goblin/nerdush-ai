@@ -19,7 +19,7 @@ from nerdush.topology2.records import Host, Port, RecordError, from_mapping, to_
 from nerdush.topology2.schema import load_declaration
 from nerdush.topology2.sources import RawData, parse_inventory
 
-CONFIG = Path(__file__).resolve().parents[1] / "topology_spec"
+CONFIG = Path(__file__).resolve().parents[1] / "YAML"
 ASSET = "asset:sha256:" + "0" * 64
 
 
@@ -318,3 +318,4 @@ def test_topology2_does_not_import_the_first_generation_packages():
 def test_graph2_dump_command_is_registered_like_resident_dump():
     source = (Path(__file__).resolve().parents[1] / "nerdush" / "telegram" / "app.py").read_text()
     assert 'CommandHandler("graph2_dump", graph2_dump_command, filters=authorized)' in source
+

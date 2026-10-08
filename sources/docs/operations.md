@@ -25,7 +25,7 @@ ssh root@monitoring 'cd /opt/nerdush/bot/code && git status --short'
 
 Generated NLP files must not make this checkout dirty. They belong to
 `/opt/nerdush/nlp/compiled/` inside the container. If an older installation still
-modifies `sources/routing/nlp/compiled/`, inspect it before changing or deleting
+modifies `sources/YAML/routing/nlp/compiled/`, inspect it before changing or deleting
 anything; deploy the runtime-artifact configuration instead of using a destructive
 Git command.
 
@@ -163,7 +163,7 @@ docker exec -it nerdush-ai sh -lc \
 
 ## Semantic field catalog
 
-`config.yml` explicitly includes `semantic-fields.yml`. Validate it before a
+`config.yml` explicitly includes `YAML/semantic-fields.yml`. Validate it before a
 restart and inspect how a user-facing name resolves without loading the bot:
 
 ```bash
@@ -191,7 +191,7 @@ python3 -m nerdush.semantic_catalog bootstrap --write
 
 The writer refuses to modify the catalog if the Redis census failed, validates
 a temporary catalog, atomically replaces the configured file, and preserves the
-previous file as `semantic-fields.yml.bak-<timestamp>`.
+previous file as `YAML/semantic-fields.yml.bak-<timestamp>`.
 Add `--write-raw-redis` together with `--write` only when the full census should
 also be retained at the configured `raw_catalog_key` in `redis.runtime_db`.
 
@@ -212,8 +212,8 @@ workstation can copy `/opt/nerdush/semantic-fields.generated.yml` directly from
 the server. `paths.base_dir` is the single configuration owner of this root;
 runtime paths beneath it are relative in `config.yml` and resolved at load time.
 
-The reviewed `sources/semantic-fields.yml` baseline belongs in Git. Census output,
-temporary exports, and `semantic-fields.yml.bak-*` backups do not.
+The reviewed `sources/YAML/semantic-fields.yml` baseline belongs in Git. Census output,
+temporary exports, and `YAML/semantic-fields.yml.bak-*` backups do not.
 
 Use `grep` in minimal container images; `rg` is not installed by default:
 

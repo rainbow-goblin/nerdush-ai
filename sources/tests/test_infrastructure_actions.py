@@ -12,7 +12,7 @@ from nerdush.standards import load_standard
 
 @pytest.fixture
 def catalog():
-    return ActionCatalog.load(Path(__file__).parents[1] / "standards/actions.yml")
+    return ActionCatalog.load(Path(__file__).parents[1] / "YAML/standards/actions.yml")
 
 
 @pytest.fixture
@@ -269,3 +269,4 @@ async def test_real_engine_comparison_keeps_full_scoped_selection_and_computes_r
         assert any(issue["code"] == "source_unavailable" for issue in full["issues"])
         assert draft.content.caveats
     assert draft.presentation.include_rows is True
+

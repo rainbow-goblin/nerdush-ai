@@ -17,7 +17,7 @@ from nerdush.topology2.model import Snapshot
 from nerdush.topology2.records import Host, Service
 from nerdush.topology2.schema import Declaration, SchemaError
 
-CONFIG = Path(__file__).parents[1] / "topology_spec"
+CONFIG = Path(__file__).parents[1] / "YAML"
 ASSET = "asset:sha256:" + "0" * 64
 
 

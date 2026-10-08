@@ -61,7 +61,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     from nerdush.topology2.catalogue import default_catalogue
     from nerdush.topology2.query_schema import QuerySchema
     assert semantic_settings.catalog_hash == sha256(QuerySchema(default_catalogue()).description().encode()).hexdigest()
-    assert semantic_settings.redis_scan_count == 500
+    assert not hasattr(semantic_settings, "redis_scan_count")
     assert settings.checkmk.semantic_census_limit == 100_000
     assert settings.feedback.turn_receipt.enabled is True
     assert settings.feedback.turn_receipt.redis_db == settings.redis.session_db == 2
@@ -193,7 +193,7 @@ def test_runtime_base_dir_expands_only_deployment_paths() -> None:
         },
         "agent": {
             "nlp_routing": {
-                "actions_dir": "routing/nlp/actions",
+                "actions_dir": "YAML/routing/nlp/actions",
             }
         },
     }
@@ -211,7 +211,7 @@ def test_runtime_base_dir_expands_only_deployment_paths() -> None:
         "/run/secrets/vars.yml"
     )
     assert data["agent"]["nlp_routing"]["actions_dir"] == (
-        "routing/nlp/actions"
+        "YAML/routing/nlp/actions"
     )
     assert data["agent"]["nlp_routing"]["stanza_model_dir"] == (
         "/srv/nerdush/nlp/stanza"
@@ -321,14 +321,14 @@ def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> No
     assert settings.agent.nlp_routing.rules_version == "v2"
     assert settings.agent.nlp_routing.compile_on_startup is True
     assert settings.agent.nlp_routing.matcher_mode == "grammar_v5"
-    assert settings.agent.nlp_routing.actions_dir == "routing/nlp/actions"
-    assert settings.agent.nlp_routing.datasets_dir == "routing/nlp/datasets"
+    assert settings.agent.nlp_routing.actions_dir == "YAML/routing/nlp/actions"
+    assert settings.agent.nlp_routing.datasets_dir == "YAML/routing/nlp/datasets"
     assert (
         settings.agent.nlp_routing.tool_catalog_file
-        == "routing/nlp/tool-catalog.v1.yml"
+        == "YAML/routing/nlp/tool-catalog.v1.yml"
     )
     assert settings.agent.nlp_routing.selected_compiled_rules_file == (
-        "/opt/nerdush/nlp/compiled/actions.v5.yml"
+        str(_config_path().parent / "YAML/routing/nlp/compiled/actions.v5.yml")
     )
     assert settings.agent.nlp_routing.selected_compilation_report_file == (
         "/opt/nerdush/nlp/compiled/compilation-report.v5.json"
@@ -377,7 +377,7 @@ def test_grammar_v5_uses_isolated_artifacts_and_selector_allowlist() -> None:
         "compilation-manifest.v5.json"
     )
     assert settings.stanza_preload_on_startup is True
-    assert settings.identity_index_startup_policy == "warn"
+    assert not hasattr(settings, "identity_index_startup_policy")
     assert settings.asset_selector_allowlist == {
         "monitoring.host_state",
         "monitoring.service_state",
@@ -395,16 +395,15 @@ def test_asset_selector_allowlist_accepts_only_canonical_namespaces() -> None:
         NlpRoutingSettings(asset_selector_allowlist={"Linux", "monitoring.host_state"})
 
 
-# Regression case: discovery data defaults to two week retention and weekly refresh.
-def test_source_collector_ttl_and_schedule_settings_are_preserved() -> None:
+# Regression case: static collectors default to Checkmk without a retired discovery schedule.
+def test_source_collector_defaults_are_checkmk_only() -> None:
     from nerdush.config import TopologySettings
 
     settings = TopologySettings()
     assert settings.generation_ttl_seconds == 1_209_600
-    assert settings.discovery_schedule_enabled is True
-    assert settings.discovery_schedule_timezone == "Asia/Jerusalem"
-    assert settings.discovery_schedule_hour == 2
-    assert settings.discovery_schedule_minute == 0
+    assert settings.collectors.check_mk is True
+    assert settings.collectors.remote_enabled is False
+    assert not hasattr(settings, "discovery_schedule_enabled")
 
 
 # Regression case: agent model tool budget defaults are bounded.
@@ -461,4 +460,4 @@ def test_integrated_request_understanding_has_no_separate_runtime_configuration(
     assert not hasattr(settings.agent.context_broker, "semantic_cache")
     assert not hasattr(settings.logging, "classifier")
     assert settings.llm.defaults.system_prompt_files == [
-        "prompts/base.yml", "prompts/interpret.yml", "prompts/e0.yml"]
+        "YAML/prompts/base.yml", "YAML/prompts/interpret.yml", "YAML/prompts/e0.yml"]

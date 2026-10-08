@@ -1,8 +1,10 @@
 """Build an independent in-memory topology from named Livestatus queries.
 
 queries.yml chooses the collector for each branch. Only allow-listed inventory
-fields and monitoring descriptors enter the graph. Redis only restores selected
-identity/classification metadata; hardware measurements never come from the old graph. A missing branch is reported without losing its host.
+fields and monitoring descriptors enter the graph. Identity is derived from
+current evidence; an in-process refresh may reuse its previous generation.
+Hardware measurements never come from a Redis identity checkpoint. A missing
+branch is reported without losing its host.
 """
 
 from __future__ import annotations

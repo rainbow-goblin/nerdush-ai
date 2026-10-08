@@ -75,7 +75,7 @@ class Models:
         self.instance = model
         root = Path(__file__).parents[1]
         self.defaults = SimpleNamespace(
-            system_prompt=compose_prompt_files(["prompts/base.yml", "prompts/interpret.yml", "prompts/e0.yml", "prompts/answer.yml"], relative_to=root),
+            system_prompt=compose_prompt_files(["YAML/prompts/base.yml", "YAML/prompts/interpret.yml", "YAML/prompts/e0.yml", "YAML/prompts/answer.yml"], relative_to=root),
             options={}, temperature=None,
             execution_levels={},
         )
@@ -479,3 +479,4 @@ async def test_problem_report_preserves_partial_source_errors(runtime):
         language="en", presentation=agent.settings.action_catalog.document["commands"]["live_crit"]["presentation"])
     assert "alpha" in rendered and "hot" in rendered
     assert "Socket read deadline for hosts" in rendered
+

@@ -1,19 +1,18 @@
 # Topology2 normalization
 
 Topology2 owns its runtime code in `nerdush/topology2/` and its declarative standard
-in `topology_spec/`. The latter is a specification directory, not another resident
+in `YAML/`. The latter is a specification directory, not another resident
 graph: `schema.yml` defines types and meanings, while `queries.yml` defines collection
-bindings. `prompts/topology.yml` defines the direct-object query language.
+bindings. `YAML/prompts/topology.yml` defines the direct-object query language.
 Cross-domain response rules belong in YAML prompts/configuration; Python
 contains generic execution and rendering algorithms, not hardware- or device-specific
 answer templates.
-The graph does not read the legacy topology. A dedicated Redis checkpoint stores
-selected hardware anchors and classifications across restarts; measurements
-remain resident source observations. Static enrichment reuses
+The graph does not read the legacy topology. Hardware anchors, classifications
+and measurements remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.77
+## Current runtime: 1.0.79
 
 The resident topology object supplies inventory to `query_infrastructure`.
 Its direct-object adapter uses GET, Columns, Filter, OrderBy, Stats and
@@ -22,7 +21,7 @@ sources through the same service. See [responsibilities](../docs/responsibilitie
 [the query standard](../docs/infrastructure-query.md) and
 [release 1.0.77](../docs/releases/1.0.77.md).
 
-## Shared equipment classification and persistent identity
+## Shared equipment classification and process-local identity
 
 `schema.yml.normalization.classifications` owns common interface and disk-layer
 rules; all four source profiles reference these rules. The earlier Checkmk
@@ -31,7 +30,7 @@ previous platform, machine and device classification rules as YAML data.
 Insufficient Ansible/SNMP evidence produces `unknown`; known lower-priority or
 previous classifications may fill this gap. Logical name rules precede generic
 Ethernet/PCI evidence. Final network and hardware views share one decision,
-while removed source items are not recreated from the checkpoint.
+while removed source items are not recreated from the previous generation.
 
 Disk records remain in `hardware.disks`. The optional `kind` distinguishes
 physical, virtual, loop, mapper, RAID, volume and optical layers. `type` still
@@ -39,21 +38,19 @@ means medium/technology; it is not replaced. Capacity queries must select the
 wanted layer and host scope explicitly; summing every disk includes overlapping
 logical capacity and may include guest-presented storage.
 
-`identity.persistence` declares the retained paths and collection fields.
-`config.yml.topology.enrichment.identity_store_key` selects a permanent runtime
-Redis key with no TTL. The checkpoint retains chosen IDs, hardware identifiers,
-aliases and classifications, including temporarily missing hosts; it contains
-no measurement history, raw acquisition payloads or credentials. UUID/serial
-contradictions indicate replacement. Renames match unique hardware evidence.
-Redis failures preserve the previous resident generation instead of silently
-starting with new IDs. Publication uses compare-and-set; failed inventory
-promotion rolls back this pass's checkpoint conditionally.
+Assets are technical unique keys derived from current UUID, serial or physical
+MAC evidence. There is no Redis identity checkpoint, restore or dump importer.
+A refresh may reconcile anchors with the current in-memory generation; a restart
+recomputes them from source evidence. All derived indexes are rebuilt from the
+completed graph, so an old dump and its exact asset values need not be preserved.
 
-No dump import is required. The first successful collection creates the Redis
-checkpoint from the fresh graph; subsequent runs reconcile its anchors. Assets
-are technical unique keys. All derived indexes are rebuilt from the completed
-graph, so the old dump and its exact asset values need not be preserved. The
-optional importer is only for operators deliberately retaining old identities.
+`config.yml.topology.collectors` provides independent `check_mk`, `ansible_facts`,
+`netconf` and `snmp` switches. The shipped configuration enables only `check_mk`.
+With all remote collectors disabled, no enrichment inventory or remote probes
+are prepared. Enabled remote collectors use `topology.enrichment` policy and
+`YAML/enrichment.yml`; disabled sources and their discovery probes do not run.
+The Checkmk switch controls static collection, separately from request-time Live
+monitoring and fixed diagnostic tools.
 
 Quality coverage is recalculated after source reconciliation, LLDP and component
 projection. Acquisition failures and incomplete walks stay visible separately.
@@ -72,7 +69,7 @@ Startup and refresh call `nerdush.topology2.merge.reindex(snapshot, declaration)
 once, after reconciliation, classification, LLDP, component projection and final
 quality diagnostics. Removed hosts/components and changed assets cannot leave
 stale postings. Indexes are derived resident data, outside the serialized graph
-and the Redis identity checkpoint.
+and are never persisted as asset identities in Redis.
 
 To rebuild the published graph's indexes without recollecting sources:
 
@@ -130,8 +127,9 @@ removing a quota cannot reconstruct them from a partial dump.
 `enrichment.yml` declares source projections, fixed acquisition requests, access
 classification and inventory groups. It references canonical forms and scalar
 conversion profiles in `schema.yml`. `config.yml.topology.enrichment` controls
-source priority, switches, inclusion of declared unmonitored hosts and bounds.
-Prompts stay in `prompts/`; these acquisition declarations are not injected into
+source priority, inclusion of declared unmonitored hosts and bounds.
+`config.yml.topology.collectors` controls source switches.
+Prompts stay in `YAML/prompts/`; these acquisition declarations are not injected into
 the model prompt.
 
 On startup and explicit refresh, the connection candidate list is formed before
@@ -804,5 +802,6 @@ OrderBy: host.name
 Paths and types are generated from this declaration; missing attributes remain
 null. `GET schema Gpu Memory` returns semantic field descriptions on demand.
 Native Livestatus queries are separate and use the socket, not virtual SQL tables.
+
 
 

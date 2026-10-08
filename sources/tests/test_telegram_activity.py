@@ -16,7 +16,7 @@ from telegram.error import TelegramError
 @pytest.fixture(autouse=True)
 def progress_catalog(monkeypatch):
     """Exercise the same YAML presentation policy as the runtime."""
-    catalog = yaml.safe_load((Path(__file__).parents[1] / "presentation/progress.yml").read_text())
+    catalog = yaml.safe_load((Path(__file__).parents[1] / "YAML/presentation/progress.yml").read_text())
     original = TelegramActivitySettings.__init__
     def initialize(self, **kwargs):
         kwargs.setdefault("progress_catalog", catalog)
@@ -413,4 +413,5 @@ def test_progress_policy_covers_each_runtime_stage(language):
         timeline = ProgressTimeline(settings, language)
         timeline.publish(ProgressEvent.create(request_id="r", phase=_NODE_PHASES[name], node=name))
         assert settings.progress_catalog["stages"][name]["label"][language] in timeline.render()
+
 

@@ -1,16 +1,11 @@
-# Usage audit: docs/config-audit.md (2026-10-05).
-# UNUSED_RUNTIME means no operational consumer in the current bot/container/jobs;
-# retained legacy adapters or manual CLI utilities may still read these values.
-# UNUSED_CODE means no production consumer was found beyond config validation.
-# These comments do not change values. An implemented feature set to false is
-# disabled, not unused. Model profiles remain available for future assignments.
+# Operator settings; YAML catalogues are kept under sources/YAML.
 paths:
   # Relative runtime/mounted paths below are resolved against this deployment root.
   base_dir: /opt/nerdush
 
 telegram:
   # Layouts, state icons, localized paging labels and command templates.
-  formats_catalog_file: presentation/telegram.yml
+  formats_catalog_file: YAML/presentation/telegram.yml
   bot_token: null
   token_env: NERDUSH_TELEGRAM_BOT_TOKEN
   allowed_user_ids:
@@ -44,7 +39,7 @@ telegram:
     progress_refresh_seconds: 5
     progress_history_rows: 40
     progress_max_chars: 3800
-    progress_catalog_file: presentation/progress.yml
+    progress_catalog_file: YAML/presentation/progress.yml
     typing_enabled: true
 redis:
   url: redis://redis-stack:6379
@@ -78,7 +73,6 @@ checkmk:
   livestatus_socket: /var/run/live
   query_timeout_seconds: 10
   max_concurrent_queries: 64
-  # UNUSED_RUNTIME: only the manual semantic_catalog census CLI consumes this.
   semantic_census_limit: 100000
 # Public web search; credentials are supplied through TAVILY_API_KEY.
 web_search:
@@ -91,7 +85,6 @@ web_search:
   default_topic: general
   default_include_answer: false
   cache_freshness_seconds: 300.0
-# UNUSED_RUNTIME: no NetworkDiscoveryService or Discovery job is constructed.
 network_discovery:
   enabled: true
   fping_binary: fping
@@ -139,17 +132,18 @@ network_discovery:
 # Fixed Linux and SNMP/NETCONF collectors are connected to the common query
 # service. Other discovery and pfSense settings retain their legacy consumers.
 topology:
-  enabled: true
   bulk_inspection_concurrency: 4
   redis_prefix: nerdush:topology:v1
   generation_ttl_seconds: 1209600
   ansible_inventory_baseline: bot/recipes/hosts
+  collectors:
+    check_mk: true
+    ansible_facts: false
+    netconf: false
+    snmp: false
   enrichment:
-    enabled: true
-    standard_file: topology_spec/enrichment.yml
-    identity_store_key: nerdush:topology:v2:identity
+    standard_file: YAML/enrichment.yml
     source_priority: [checkmk, ansible_facts, netconf, snmp]
-    sources: {ansible_facts: true, netconf: true, snmp: true}
     include_inventory_hosts: true
     concurrency: 4
     host_timeout_seconds: 120
@@ -212,7 +206,6 @@ topology:
   # Hosts placed in the Git inventory [pfsense] group are collected over
   # direct read-only OpenSSH from /cf/conf/config.xml. Raw XML is never stored.
   pfsense_config_enabled: true
-  pfsense_config_tools_enabled: true
   pfsense_known_hosts_path: bot/recipes/ssh_keys/pfsense_known_hosts
   pfsense_config_timeout_seconds: 30
   pfsense_config_max_bytes: 4194304
@@ -235,13 +228,6 @@ topology:
     - evogene.secure
     - ocp4.internal
     - evogene.host
-  discovery_lock_ttl_seconds: 7200
-  discovery_heartbeat_ttl_seconds: 90
-  discovery_log_path: /proc/1/fd/1
-  discovery_schedule_enabled: true
-  discovery_schedule_timezone: Asia/Jerusalem
-  discovery_schedule_hour: 2
-  discovery_schedule_minute: 0
   service_probes_enabled: true
   service_probe_concurrency: 32
   service_probe_timeout_seconds: 5
@@ -348,7 +334,6 @@ llm:
       connections:
       - fireworks_primary
       priority: 10
-      mode: tool_agent  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -374,7 +359,6 @@ llm:
       connections:
       - fireworks_primary
       priority: 40
-      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -389,7 +373,6 @@ llm:
       connections:
       - openai_primary
       priority: 20
-      mode: tool_agent  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -407,7 +390,6 @@ llm:
       connections:
       - openai_primary
       priority: 51
-      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -425,7 +407,6 @@ llm:
       connections:
       - fireworks_primary
       priority: 55
-      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -450,7 +431,6 @@ llm:
       connections:
       - openai_primary
       priority: 60
-      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -468,7 +448,6 @@ llm:
       connections:
       - openai_primary
       priority: 70
-      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -486,7 +465,6 @@ llm:
       connections:
       - gemini_primary
       priority: 75
-      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -500,7 +478,6 @@ llm:
       connections:
       - gemini_primary
       priority: 75
-      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -514,7 +491,6 @@ llm:
       connections:
       - gemini_primary
       priority: 80
-      mode: plain_chat  # UNUSED_RUNTIME: validated metadata; does not control tools.
       context_length: 1000000
       max_output_tokens: 16384
       options:
@@ -542,26 +518,24 @@ llm:
     execution_levels:
       E0:
         models: *e0_models
-        system_prompt_files: &e0_prompts [prompts/base.yml, prompts/interpret.yml, prompts/e0.yml]
+        system_prompt_files: &e0_prompts [YAML/prompts/base.yml, YAML/prompts/interpret.yml, YAML/prompts/e0.yml]
       E1:
         models:
         - openai_gpt61_sol
         - gemini_38_flash_thinking
         - fireworks_deepseek-v4p1-flash_thinking
-        system_prompt_files: [prompts/base.yml, prompts/interpret.yml, prompts/e1.yml]
+        system_prompt_files: [YAML/prompts/base.yml, YAML/prompts/interpret.yml, YAML/prompts/e1.yml]
       E2:
         models:
         - openai_gpt6_astra
         - gemini_31_pro
         - fireworks_deepseek_v4_pro_0813
-        system_prompt_files: [prompts/base.yml, prompts/interpret.yml, prompts/e2.yml]
+        system_prompt_files: [YAML/prompts/base.yml, YAML/prompts/interpret.yml, YAML/prompts/e2.yml]
     # Execution layers precede the runtime-selected role/style and shared answer contract.
     system_prompt_files: *e0_prompts
     temperature: null
-    mode: tool_agent  # UNUSED_RUNTIME: executor always uses the registered tool agent.
     options: {}
   embeddings:
-    # UNUSED_RUNTIME: no incident-memory service; current stores select knowledge explicitly.
     incidents:
       primary: embedding_qwen_fireworks
       query_fallbacks: []
@@ -582,8 +556,8 @@ llm:
     keep_alive: -1
     context_length: 24576
 agent:
-  e0_contract_file: prompts/e0_contract.yml
-  interface_standard_file: standards/interface.yml
+  e0_contract_file: YAML/prompts/e0_contract.yml
+  interface_standard_file: YAML/standards/interface.yml
   # Configurable defaults belong here; YAML standards own allowed structures.
   interface_defaults:
     request:
@@ -604,9 +578,9 @@ agent:
         kind: text
         language: ''
   infrastructure_query:
-    protocol_file: standards/query.yml
-    action_catalog_file: standards/actions.yml
-    collector_catalog_file: standards/collectors.yml
+    protocol_file: YAML/standards/query.yml
+    action_catalog_file: YAML/standards/actions.yml
+    collector_catalog_file: YAML/standards/collectors.yml
     timezone: Asia/Jerusalem
     max_source_reads: 12
     max_targeted_hosts: 4
@@ -623,15 +597,15 @@ agent:
       snmp: 86400
   persona:
     enabled: true
-    catalog_file: prompts/roles/catalog.yml
-    styles_file: prompts/styles.yml
-    answer_file: prompts/answer.yml
+    catalog_file: YAML/prompts/roles/catalog.yml
+    styles_file: YAML/prompts/styles.yml
+    answer_file: YAML/prompts/answer.yml
     default_role: conversation
     default_style: neutral
   e0:
     max_draft_repairs: 1
     presentation:
-      catalog_file: presentation/answers.yml
+      catalog_file: YAML/presentation/answers.yml
       quantity_default_display_unit: GiB
       card_max_rows: 3
       quantity_decimal_places: 2
@@ -664,7 +638,7 @@ agent:
   # Full results share topology2_query retention bounds and result_ref rendering.
   livestatus_query:
     enabled: true
-    language_file: prompts/livestatus.yml
+    language_file: YAML/prompts/livestatus.yml
     socat_binary: socat
     timeout_seconds: 45
     timelimit_seconds: 30
@@ -681,12 +655,6 @@ agent:
   max_model_output_tokens: 4096
   # Explicit broker policy: do not rely on Pydantic defaults.
   context_broker:
-    # UNUSED_RUNTIME: no branch checks this flag; it does not disable routing/tools.
-    enabled: true
-    # UNUSED_CODE: no production reader for former expensive-host throttling.
-    min_expensive_host_interval_seconds: 60
-    # UNUSED_CODE: former collector fan-out is not constructed.
-    max_concurrent_collectors: 16
     # The unified infrastructure query tool tries available sources in this order.
     # Only registered capabilities run; remote reads require resolved host targets.
     evidence_source_priority: [redis, checkmk, snmp_netconf, ssh]
@@ -694,42 +662,23 @@ agent:
     # Redis sessions/checkpoints are independent of these switches.
     collector_sources:
       cache: true
-      # UNUSED_RUNTIME: only cache/checkmk are read by the active source policy.
-      redis: true
       checkmk: true
       snmp_netconf: true
       ssh: false
-      # UNUSED_RUNTIME: these source adapters remain outside the active query service.
-      network_discovery: false
-      network_probe: false
       web_search: true
-    # The active data contract is topology_spec; this catalogue is retained for CLI.
+    # The active data contract is YAML; this catalogue is retained for CLI.
     semantic_catalog:
-      # UNUSED_RUNTIME: file/raw key are retained for the manual semantic_catalog CLI.
-      file: semantic-fields.yml
+      file: YAML/semantic-fields.yml
       raw_catalog_key: nerdush:semantic-fields:raw:v1
-      # UNUSED_CODE: no scan uses this limit; topology2 declaration supplies the current schema.
-      redis_scan_count: 500
     evidence_part_tokens: 4096
-    # UNUSED_RUNTIME: executor uses agent.max_model_tool_calls for every E0 request.
-    investigation_model_tool_calls: 24
-    deep_model_tool_calls: 40
     reserved_evidence_part_tool_calls: 6
-    # UNUSED_CODE: no investigation workspace or automatic context escalation reader.
-    workspace_ttl_seconds: 604800
-    auto_select_larger_context: true
-    notify_on_partial_context: true
-    # UNUSED_RUNTIME: validated relative to each other, but no level-specific context selection.
-    investigation_min_context_tokens: 65536
-    deep_min_context_tokens: 131072
   response_language:
     enabled: true
     min_confidence: 0.60
     inherit_short_reference_language: true
     history_language_min_words: 3
     # Request-local context; explicit reply/translation language takes priority.
-    # Text is loaded from prompts/e0_contract.yml runtime_messages.
-    context_template: ''
+    # Text is loaded from YAML/prompts/e0_contract.yml runtime_messages.
     names:
       en: English
       ru: Russian
@@ -739,18 +688,16 @@ agent:
   nlp_routing:
     enabled: true
     rules_version: v2
-    compiled_rules_file_v5: nlp/compiled/actions.v5.yml
-    actions_dir: routing/nlp/actions
-    datasets_dir: routing/nlp/datasets
-    tool_catalog_file: routing/nlp/tool-catalog.v1.yml
+    compiled_rules_file_v5: YAML/routing/nlp/compiled/actions.v5.yml
+    actions_dir: YAML/routing/nlp/actions
+    datasets_dir: YAML/routing/nlp/datasets
+    tool_catalog_file: YAML/routing/nlp/tool-catalog.v1.yml
     compilation_report_file_v5: nlp/compiled/compilation-report.v5.json
     compilation_manifest_file_v5: nlp/compiled/compilation-manifest.v5.json
     compile_on_startup: true
     fail_on_compile_error: true
     emit_compilation_analysis: false
     matcher_mode: grammar_v5
-    # UNUSED_RUNTIME: compatibility value; startup has no warn/fail policy reader.
-    identity_index_startup_policy: warn
     asset_selector_allowlist:
       - monitoring.host_state
       - monitoring.service_state
@@ -835,14 +782,10 @@ agent:
   max_concurrent_requests: 2
   tool_result_encoding: compact
   conversation_segments:
-    # UNUSED_RUNTIME: manager/checkpointer/stores are constructed regardless of this flag.
-    enabled: true
     embedding_route: knowledge
     context_length: 1000000
     model_call_context_cap_tokens: 196608
     max_model_tool_result_tokens: 16384
-    # UNUSED_CODE: prefetch path has no production reader.
-    prefetch_model_budget_tokens: 16384
     max_output_tokens: 16384
     tool_result_reserve_tokens: 4096
     safety_margin_tokens: 2048
@@ -852,8 +795,6 @@ agent:
     per_message_overhead_tokens: 8
     automatic_retrieval_k: 3
     retrieval_candidate_k: 20
-    # UNUSED_CODE: automatic retrieval is current-session only; this toggle is never read.
-    cross_session_retrieval_enabled: true
     hnsw_m: 16
     hnsw_ef_construction: 200
     hnsw_ef_runtime: 50
@@ -898,21 +839,13 @@ agent:
       node_timeout_seconds:
         load_context: 60.0
         route_request: 30.0
-        resolve_target: 30.0  # UNUSED_RUNTIME: this graph node does not exist.
-        collect_evidence: 120.0  # UNUSED_RUNTIME: this graph node does not exist.
-        plan_context: 30.0  # UNUSED_RUNTIME: this graph node does not exist.
-        plan_response: 30.0  # UNUSED_RUNTIME: this graph node does not exist.
         prepare_prompt: 120.0
         respond: 600.0
-        delegate: 600.0  # UNUSED_RUNTIME: this graph node does not exist.
-        sanitize_output: 30.0  # UNUSED_RUNTIME: this graph node does not exist.
-        report_provenance: 30.0  # UNUSED_RUNTIME: this graph node does not exist.
       persistence_warning_seconds: 30.0
     retries:
       enabled: true
       node_max_attempts: 2
       provider_max_attempts: 2
-      tool_max_attempts: 2  # UNUSED_CODE: active tool execution does not read this.
       initial_delay_seconds: 0.25
       max_delay_seconds: 2.0
       rate_limit_max_delay_seconds: 20.0

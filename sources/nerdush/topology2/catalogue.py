@@ -244,7 +244,7 @@ def compile_catalogue(document: dict[str, Any], declaration: Declaration | None 
 @cache
 def default_catalogue() -> Catalogue:
     """Load the shipped single declaration once for standalone objects and readers."""
-    return load_catalogue(Path(__file__).resolve().parents[2] / "topology_spec" / "queries.yml")
+    return load_catalogue(Path(__file__).resolve().parents[2] / "YAML" / "queries.yml")
 
 
 def load_catalogue(path: Path, declaration: Declaration | None = None) -> Catalogue:
@@ -260,7 +260,7 @@ def load_catalogue(path: Path, declaration: Declaration | None = None) -> Catalo
 @cache
 def default_query_schema() -> Declaration:
     """Read typed response declarations from schema.yml, never from query templates."""
-    return load_declaration(Path(__file__).resolve().parents[2] / "topology_spec" / "schema.yml")
+    return load_declaration(Path(__file__).resolve().parents[2] / "YAML" / "schema.yml")
 
 
 @cache

@@ -132,7 +132,7 @@ class QuerySchema:
         from pathlib import Path
 
         from nerdush.prompts import load_prompt_file
-        guide = load_prompt_file(Path(__file__).resolve().parents[2] / "prompts/topology.yml")
+        guide = load_prompt_file(Path(__file__).resolve().parents[2] / "YAML/prompts/topology.yml")
         lines = [guide, "STATIC TYPE CATALOGUE (nested map/list values are traversed with GET):"]
         for name, spec in self.kinds.items():
             if name.endswith("Observation"):

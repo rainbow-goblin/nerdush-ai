@@ -6,9 +6,9 @@ validates a replacement before publishing it; configured static refresh does the
 same atomic replacement. Failure or cancellation retains the previous generation.
 There is no database projection or background Live-table ingestion.
 
-`topology_spec/schema.yml` owns record types, field meanings, units, applicability
+`YAML/schema.yml` owns record types, field meanings, units, applicability
 and normalization. `queries.yml` owns source collection and Live-property bindings.
-`prompts/topology.yml` defines the small direct-object query language; it is not a
+`YAML/prompts/topology.yml` defines the small direct-object query language; it is not a
 second inventory schema. Compatibility Live properties remain available to Python
 consumers and read the monitoring socket on demand.
 
