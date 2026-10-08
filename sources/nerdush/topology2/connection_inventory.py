@@ -121,7 +121,8 @@ def candidates(raw, resolved: dict, settings, standard: dict, generation: str) -
         if locator.casefold() in disabled:
             blocked.add(locator.casefold())
             continue
-        address = str(variables.get("ansible_host") or locator).strip()
+        explicit_address = str(variables.get("ansible_host") or "").strip()
+        address = explicit_address or locator
         matches = {name for name, row in raw.hosts.items()
                    if name.casefold() == locator.casefold() or (address and
                        str(row.get("address") or "").casefold() == address.casefold())}
@@ -141,9 +142,10 @@ def candidates(raw, resolved: dict, settings, standard: dict, generation: str) -
         used.add(name)
         if not matches and not settings.enrichment.include_inventory_hosts:
             continue
+        row = raw.hosts.get(name, {})
+        address = explicit_address or str(row.get("address") or "").strip() or locator
         if address in policy["excluded_addresses"]:
             continue
-        row = raw.hosts.get(name, {})
         values = {key: value for key, value in variables.items() if key in policy["connection_variables"]}
         values["ansible_host"] = address
         plan.targets.append(ConnectionTarget(name, locator, address, values, row, bool(matches),
@@ -204,8 +206,8 @@ async def probe_targets(plan: ConnectionInventory, settings, standard: dict) -> 
         async with semaphore:
             calls = {}
             if engine is not None:
-                calls["snmp"] = transports._probe_snmp(target.address, engine=engine,
-                    community=settings.snmp_community, version=settings.snmp_version, port=settings.snmp_port,
+                calls["snmp"] = transports.probe_snmp_host(target.address, host=target.name,
+                    settings=settings, engine=engine,
                     timeout_seconds=settings.service_probe_timeout_seconds, retries=settings.snmp_probe_retries)
             if settings.checkmk_agent_probe_enabled:
                 calls["checkmk_agent"] = transports._probe_checkmk_agent(target.address,

@@ -127,6 +127,7 @@ class EnrichmentPass:
         self.runtime_before = None
         self.source_aliases = {}
         self.source_classifications = {}
+        self.extension_captures = {}
 
     def classify(self, name):
         """Choose source classifications by the same configured observation priority."""
@@ -139,6 +140,9 @@ class EnrichmentPass:
     def add(self, name, source, payload, declaration, observed_at, *, complete=True):
         """Project acquired data and keep raw credentials/payloads out of state."""
         self.declaration = declaration
+        from .extensions import capture
+        self.extension_captures[(name, source)] = capture(source, payload, declaration,
+            observed_at, complete=complete, standard=self.standard, limits=getattr(self.policy, "extension_limits", None))
         classification = self.standard["classification"]
         platform = next((classification["platforms"].get(payload.get(field))
                          for field in classification["platform_fields"]
@@ -358,7 +362,8 @@ class EnrichmentPass:
         entries = captures(record, retained=current is None)
         if previous is not None and (current is None or not current["complete"]):
             def identity(row):
-                return (row.get("local_port"), row.get("neighbor_id") or row.get("neighbor_name"),
+                return (row.get("local_port"), row.get("local_port_id"), row.get("local_port_id_subtype"),
+                        row.get("local_port_number"), row.get("neighbor_id") or row.get("neighbor_name"),
                         row.get("neighbor_port"))
             present = {identity(entry["row"]) for entry in entries}
             entries.extend(entry for entry in captures(previous, retained=True)
@@ -435,6 +440,20 @@ class EnrichmentPass:
 
     def finish(self, snapshot):
         """Attach non-secret side tables without changing serialized graph records."""
+        from .extensions import retain
+        from .records import ExtensionSource, from_mapping
+        for asset, host in snapshot.hosts.items():
+            previous = self.previous.hosts.get(asset) if self.previous and host.name not in self.replaced_hosts else None
+            for source in self.policy.source_priority:
+                if source == "checkmk":
+                    continue
+                if self.source_states.get((host.name, source), {}).get("reason") == "hardware identity conflict":
+                    continue
+                current = self.extension_captures.get((host.name, source))
+                old = to_mapping(previous.extensions.get(source), self.declaration) if previous and source in previous.extensions else None
+                result = retain(current, old, self.declaration)
+                if result:
+                    host.extensions[source] = from_mapping(ExtensionSource, result)
         snapshot.inventory_observations = deepcopy(self.observations)
         snapshot.inventory_lldp = deepcopy(self.lldp)
         from .merge import read_path

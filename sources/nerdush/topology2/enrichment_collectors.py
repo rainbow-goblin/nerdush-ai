@@ -255,15 +255,26 @@ class BoundedSnmpService(snmp.SnmpInterfaceService):
         if payload.get("neighbors"):
             columns = {}
             for key in ("id", "subtype"):
-                answer = await self.query_subtree(host=target.name, address=target.address,
-                    root=self.standard["lldp_local"][key], limit=self.settings.snmp_tool_max_table_rows)
+                try:
+                    answer = await self.query_subtree(host=target.name, address=target.address,
+                        root=self.standard["lldp_local"][key], limit=self.settings.snmp_tool_max_table_rows)
+                except Exception as exc:  # noqa: BLE001 - local LLDP failure must not discard other branches
+                    answer = {}
+                    issues.append(f"snmp:lldp_local:{key}:{type(exc).__name__}")
                 if answer.get("error") or not answer.get("coverage", {}).get("complete"):
                     coverage["neighbors"] = False
+                    complete = False
                 columns[key] = {row["oid"].rsplit(".", 1)[-1]: row["value"] for row in answer.get("rows", [])}
             for row in payload["neighbors"]:
                 number = str(row.get("local_port_number") or "")
-                if columns["subtype"].get(number) == self.standard["lldp_local"]["interface_name_subtype"]:
-                    row["local_interface"] = columns["id"].get(number)
+                local_id = columns["id"].get(number)
+                subtype = snmp._integer(columns["subtype"].get(number))
+                if local_id is not None:
+                    row["local_port_id"] = local_id
+                if subtype is not None:
+                    row["local_port_id_subtype"] = subtype
+                if subtype == self.standard["lldp_local"]["interface_name_subtype"]:
+                    row["local_interface"] = local_id
         payload["_branch_complete"] = {
             "hardware.chassis": coverage.get("inventory", False),
             "hardware.modules": coverage.get("inventory", False),

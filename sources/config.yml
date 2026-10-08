@@ -148,6 +148,7 @@ topology:
     enabled: true
     standard_file: topology_spec/enrichment.yml
     identity_store_key: nerdush:topology:v2:identity
+    extension_limits: {objects: 256, fields: 2048, depth: 12, text: 16384}
     source_priority: [checkmk, ansible_facts, netconf, snmp]
     sources: {ansible_facts: true, netconf: true, snmp: true}
     include_inventory_hosts: true
@@ -246,11 +247,14 @@ topology:
   service_probe_concurrency: 32
   service_probe_timeout_seconds: 5
   snmp_probe_enabled: true
-  snmp_community: public
+  # Public Supermicro factory default for these exact hosts.
+  # Private overrides remain secret-safe; null/empty entries fail closed.
+  snmp_community:
+    default: public
+    sm-55-310: NETMAN
+    sm-55-314: NETMAN
   snmp_version: 2c
   snmp_port: 161
-  # sm-55-310/sm-55-314 have shown SNMP false negatives under this timeout;
-  # raise this before the timeout if that recurs.
   snmp_probe_retries: 0
   checkmk_agent_probe_enabled: true
   checkmk_agent_port: 6556

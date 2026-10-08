@@ -1,6 +1,6 @@
 # Nerdush AI
 
-Version **1.0.61** reads infrastructure inventory directly from the resident
+Version **1.0.75** reads infrastructure inventory directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
@@ -39,6 +39,6 @@ sessions, semantic cache, checkpoints and persistence remain.
 ## Documentation
 
 - [Runtime architecture](sources/docs/architecture.md)
-- [Release 1.0.61](sources/docs/releases/1.0.61.md)
+- [Release 1.0.75](sources/docs/releases/1.0.75.md)
 - [Topology declaration](sources/topology_spec/README.md)
 - [Prompt layers](sources/prompts/README.md)

@@ -116,11 +116,28 @@ class Declaration:
                     raise SchemaError(f"{name}: invalid quality relation")
         self.normalization = deepcopy(document.get("normalization") or {})
         self._check_normalization()
+        self.inventory_extensions = deepcopy(document.get("inventory_extensions") or {})
+        if self.inventory_extensions:
+            extension = self.inventory_extensions
+            for key in ("sensitive_field_pattern", "safe_fact_pattern", "sensitive_value_pattern"):
+                if not isinstance(extension.get(key), str):
+                    raise SchemaError(f"inventory_extensions.{key}: expected regex string")
+                try:
+                    re.compile(extension[key])
+                except re.error as exc:
+                    raise SchemaError(f"inventory_extensions.{key}: invalid regex") from exc
+            for key in ("checkmk_roots", "identity_fields"):
+                if not isinstance(extension.get(key), list) or any(not isinstance(value, str) for value in extension[key]):
+                    raise SchemaError(f"inventory_extensions.{key}: expected string list")
+            if not isinstance(extension.get("checkmk_profiles"), dict) or any(value not in self.normalization["profiles"] for value in extension["checkmk_profiles"].values()):
+                raise SchemaError("inventory_extensions.checkmk_profiles: unknown normalization profile")
+            if not isinstance(extension.get("additional_source_roots"), dict) or any(not isinstance(value, list) or any(not isinstance(item, str) for item in value) for value in extension["additional_source_roots"].values()):
+                raise SchemaError("inventory_extensions.additional_source_roots: expected string lists")
         self.host_classification = deepcopy(document.get("host_classification") or {})
         if self.host_classification:
             policy = self.host_classification
             expected = {"product_rules", "platform_values", "device_values", "virtual_manufacturers",
-                        "virtual_device_values", "physical_device_values", "rack_family", "rack_chassis"}
+                        "virtual_device_values", "physical_device_values", "rack_family", "rack_chassis", "hardware_evidence"}
             if set(policy) != expected:
                 raise SchemaError("invalid host classification standard")
             platforms = self.kinds["Host"]["fields"]["platform"]["values"]
@@ -131,6 +148,35 @@ class Declaration:
                            or ("device_type" in rule and rule["device_type"] not in devices)
                            for rule in policy["product_rules"])):
                 raise SchemaError("unknown host classification value")
+            evidence = policy["hardware_evidence"]
+            try:
+                if (not isinstance(evidence, dict) or set(evidence) != {"physical_vendors", "guest_roles", "host_roles", "rules"}
+                        or not isinstance(evidence["physical_vendors"], str) or not evidence["physical_vendors"]
+                        or not isinstance(evidence["rules"], list) or not evidence["rules"]):
+                    raise ValueError("invalid hardware evidence declaration")
+                re.compile(evidence["physical_vendors"])
+                for key in ("guest_roles", "host_roles"):
+                    if not isinstance(evidence[key], list) or not evidence[key] or any(not isinstance(item, str) or not item for item in evidence[key]):
+                        raise ValueError("invalid virtualization roles")
+                for rule in evidence["rules"]:
+                    if (not isinstance(rule, dict) or set(rule) - {"placement", "role", "known_vendor", "match"}
+                            or rule.get("placement") not in {"physical", "virtual"}
+                            or ("role" in rule and rule["role"] not in devices)
+                            or ("known_vendor" in rule and type(rule["known_vendor"]) is not bool)
+                            or not isinstance(rule.get("match"), dict) or not rule["match"]):
+                        raise ValueError("invalid hardware evidence rule")
+                    for field, condition in rule["match"].items():
+                        if field not in {"vendor", "model", "family", "form_factor", "text"} or not isinstance(condition, dict):
+                            raise ValueError("invalid hardware evidence field")
+                        if set(condition) == {"pattern"} and isinstance(condition["pattern"], str) and condition["pattern"]:
+                            re.compile(condition["pattern"])
+                        elif (set(condition) == {"values"} and isinstance(condition["values"], list) and condition["values"]
+                              and all(isinstance(item, str) and item for item in condition["values"])):
+                            pass
+                        else:
+                            raise ValueError("invalid hardware evidence condition")
+            except (ValueError, TypeError, re.error) as exc:
+                raise SchemaError(f"host classification: {exc}") from exc
         self.indexing = deepcopy(document.get("indexing") or {})
         self._check_indexing()
         self.identity = deepcopy(document.get("identity") or {})
@@ -225,7 +271,11 @@ class Declaration:
                     for rule in classification["rules"]:
                         if "key_pattern" in rule:
                             re.compile(rule["key_pattern"])
-                        if "source_field" in rule and not isinstance(rule.get("values"), list):
+                        if "source_pattern" in rule:
+                            if "source_field" not in rule or "values" in rule:
+                                raise ValueError(f"{name}: source pattern needs a field and no values")
+                            re.compile(rule["source_pattern"])
+                        elif "source_field" in rule and not isinstance(rule.get("values"), list):
                             raise ValueError(f"{name}: classification needs values")
         except (ValueError, TypeError, KeyError, AttributeError, re.error) as exc:
             raise SchemaError(f"normalization: {exc}") from exc
@@ -477,4 +527,3 @@ def load_declaration(path: str | Path) -> Declaration:
     if not isinstance(document, dict):
         raise SchemaError("schema.yml is not a mapping")
     return Declaration(document)
-

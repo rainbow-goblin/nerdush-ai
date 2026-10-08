@@ -40,6 +40,7 @@ sources:
           - name: Gather fixed read-only facts
             ansible.builtin.setup: {}
     projections:
+      virtualization: {kind: Virtualization, profile: ansible.virtualization}
       hardware.server: {kind: Server, profile: ansible.server}
       hardware.server.board: {kind: Board, profile: ansible.board}
       hardware.server.bios: {kind: Bios, profile: ansible.bios}
@@ -68,7 +69,7 @@ sources:
         profile: inventory.lldp
         mode: lldp
         from: ansible_net_neighbors
-        fields: {local_port: local_interface, neighbor_name: remote_system, neighbor_id: remote_chassis_id, neighbor_port: remote_port_id}
+        fields: {local_port: local_interface, neighbor_name: remote_system, neighbor_id: remote_chassis_id, neighbor_port: remote_port_id, neighbor_port_label: remote_port_description}
   snmp:
     groups: [snmp, junos, juniper, comware, supermicro]
     platforms: [junos, comware, supermicro]
@@ -83,7 +84,7 @@ sources:
     lldp_local:
       id: '1.0.8802.1.1.2.1.3.7.1.3'
       subtype: '1.0.8802.1.1.2.1.3.7.1.2'
-      interface_name_subtype: '5'
+      interface_name_subtype: 5
     projections:
       hardware.chassis: {kind: Chassis, profile: snmp.chassis, mode: chassis, from: components}
       hardware.modules: {kind: Module, profile: snmp.module, mode: modules, from: components, key: index}
@@ -93,4 +94,4 @@ sources:
         profile: inventory.lldp
         mode: lldp
         from: neighbors
-        fields: {local_port: local_interface, neighbor_name: remote_system, neighbor_id: remote_chassis, neighbor_port: remote_port}
+        fields: {local_port: local_interface, neighbor_name: remote_system, neighbor_id: remote_chassis, neighbor_port: remote_port, neighbor_port_label: remote_port_description, local_port_id: local_port_id, local_port_id_subtype: local_port_id_subtype, local_port_number: local_port_number}

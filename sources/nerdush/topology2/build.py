@@ -55,7 +55,8 @@ def _skip_category(reason: str) -> str:
 def classify(inventory: Any, labels: Any, declaration: Declaration | None = None) -> tuple[str, str | None, str]:
     """Use inventory and labels for platform/role; preserve unknown classifications."""
 
-    policy = (declaration or default_declaration()).host_classification
+    declaration = declaration or default_declaration()
+    policy = declaration.host_classification
     system = ipairs(inventory, "hardware/system")
     product = str(system.get("product") or "")
     labels = labels if isinstance(labels, dict) else {}
@@ -72,18 +73,20 @@ def classify(inventory: Any, labels: Any, declaration: Declaration | None = None
     if labels.get("cmk/device_type") in policy["device_values"]:
         device = labels["cmk/device_type"]
     manufacturer = system.get("manufacturer")
+    from .classification import _hardware_evidence
+    hardware_machine, hardware_role = _hardware_evidence("hardware.server", {"vendor": manufacturer, "model": product}, declaration)
     rack_server = bool(
         manufacturer and system.get("family") == policy["rack_family"]
         and ipairs(inventory, "hardware/chassis").get("type") == policy["rack_chassis"]
     )
-    if manufacturer in policy["virtual_manufacturers"] or device in policy["virtual_device_values"]:
+    if hardware_machine == "virtual" or manufacturer in policy["virtual_manufacturers"] or device in policy["virtual_device_values"]:
         machine = "virtual"
-    elif device in policy["physical_device_values"] or rack_server:
+    elif hardware_machine == "physical" or rack_server:
         machine = "physical"
     else:
         machine = "unknown"
-    if device is None and machine == "physical" and rack_server:
-        device = "server"
+    if device is None and machine == "physical":
+        device = hardware_role or ("server" if rack_server else None)
     return platform, device, machine
 
 
@@ -116,6 +119,8 @@ def build(
         snapshot = _build(raw, declaration, paths=paths, enrichment=enrichment)
         if enrichment is not None:
             enrichment.finish(snapshot)
+        from .classification import finalize_host_classification
+        finalize_host_classification(snapshot, declaration or (catalogue or default_catalogue()).declaration)
         snapshot.component_report = project_components(snapshot, catalogue or default_catalogue())
         from .quality import finalize_diagnostics
         finalize_diagnostics(snapshot, declaration or (catalogue or default_catalogue()).declaration)
@@ -169,6 +174,7 @@ def _build(
         with observation(host=name, path="hardware.ports"):
             ports_fragment = host_ports(inventory, attempted_at, declaration=declaration, platform=platform)
         previous_host = None
+        retained_header_fields = set()
         if enrichment is not None:
             anchor, ports_fragment, previous_host = enrichment.registration(
                 name, inventory, ports_fragment, platform, declaration, attempted_at)
@@ -184,7 +190,10 @@ def _build(
                     platform = previous_host.platform
                 if machine == "unknown":
                     machine = previous_host.machine_type
-                device = device or previous_host.device_type
+                    retained_header_fields.add("machine_type")
+                if not device and previous_host.device_type:
+                    device = previous_host.device_type
+                    retained_header_fields.add("device_type")
                 if criticality == "unknown":
                     criticality = previous_host.criticality
         else:
@@ -269,6 +278,10 @@ def _build(
                 _monitoring_target(snapshot, name, row, raw.services.get(name, []), criticality)
             continue
 
+        if retained_header_fields:
+            snapshot.inventory_origins.setdefault((name, ""), {}).update({field: {
+                "source": "previous_classification", "observed_at": None,
+                "attempted_at": attempted_at, "state": "partial"} for field in retained_header_fields})
         logger.debug("TOPOLOGY2 host registered host=%s anchor=%s asset=%s", name, anchor_kind, asset)
 
         for path, spec in paths.items():
@@ -309,6 +322,15 @@ def _build(
             if enrichment is not None and path != "hardware.ports":
                 fragment = enrichment.compose(name, fragment)
             _merge_branch(snapshot, fragment, declaration)
+        from .extensions import capture as capture_extensions
+        from .extensions import retain as retain_extensions
+        from .records import ExtensionSource
+        extension = capture_extensions("checkmk", inventory, declaration, attempted_at,
+            complete=inventory is not None, limits=getattr(enrichment.policy, "extension_limits", None) if enrichment else None) if inventory is not None else None
+        old_extension = to_mapping(previous_host.extensions.get("checkmk"), declaration) if previous_host and "checkmk" in previous_host.extensions else None
+        extension = retain_extensions(extension, old_extension, declaration)
+        if extension:
+            snapshot.hosts[asset].extensions["checkmk"] = from_mapping(ExtensionSource, extension)
         if enrichment is not None:
             for path in enrichment.extra_paths(name, paths):
                 if not declaration.path_applies(path, platform):
@@ -337,6 +359,9 @@ def _build(
                     neighbors = interface.lldp_neighbors if interface else ()
                     host.hardware.ports[key] = replace(port, lldp_neighbors=neighbors,
                                                        lldp_neighbor=neighbors[0] if len(neighbors) == 1 else None)
+        if enrichment is None:
+            from .classification import reconcile_host
+            reconcile_host(snapshot, asset, declaration)
         _subnets(snapshot, asset)
 
     return snapshot
@@ -436,4 +461,3 @@ def _merge_branch(snapshot: Snapshot, fragment: Fragment, declaration: Declarati
         host = snapshot.hosts.get(fragment.asset)
         logger.warning("TOPOLOGY2 fragment rejected host=%s asset=%s path=%s reason=%s",
                        host.name if host else "unknown", fragment.asset, fragment.path, exc)
-

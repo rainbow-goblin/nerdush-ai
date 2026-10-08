@@ -152,7 +152,7 @@ def test_malformed_normalization_rules_fail_at_schema_load(failure):
     elif failure == "field":
         profile["fields"]["invented"] = {"from": ["name"]}
     elif failure == "pattern":
-        profile["classification"]["rules"][0]["key_pattern"] = "["
+        doc["normalization"]["classifications"]["network_interface"]["rules"][0]["key_pattern"] = "["
     else:
         profile["fields"]["speed_mbps"]["steps"][0]["to_unit"] = "byte"
     with pytest.raises(SchemaError):

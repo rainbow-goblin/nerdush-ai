@@ -5,6 +5,7 @@ import ipaddress
 import logging
 import re
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any
 
 from pysnmp.hlapi.v3arch.asyncio import (
@@ -17,6 +18,8 @@ from pysnmp.hlapi.v3arch.asyncio import (
     UdpTransportTarget,
     get_cmd,
 )
+
+from .snmp_auth import SnmpAuthError, safe_snmp_error, select_snmp_auth
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +98,18 @@ def _pretty(value: Any) -> str:
     return str(pretty_print() if callable(pretty_print) else value)
 
 
+async def probe_snmp_host(address: str, *, host: str, settings, engine: SnmpEngine,
+                          timeout_seconds: float, retries: int = 0) -> dict[str, Any]:
+    """Use the same exact-host credential selection as every SNMP collector."""
+    try:
+        auth = select_snmp_auth(settings, host)
+    except SnmpAuthError:
+        return {"available": False, "error": "snmp_auth_secret_unavailable"}
+    return await _probe_snmp(address, engine=engine, community=auth.community,
+                             version=auth.version, port=auth.port,
+                             timeout_seconds=timeout_seconds, retries=retries)
+
+
 # Probe snmp.
 async def _probe_snmp(
     address: str,
@@ -128,13 +143,13 @@ async def _probe_snmp(
             timeout=timeout_seconds + 1.0,
         )
         if error_indication:
-            result["error"] = _pretty(error_indication)[:200]
+            result["error"] = safe_snmp_error(_pretty(error_indication), community)[:200]
             return result
         if error_status:
             detail = _pretty(error_status)
             if error_index:
                 detail = f"{detail} at index {int(error_index)}"
-            result["error"] = detail[:200]
+            result["error"] = safe_snmp_error(detail, community)[:200]
             return result
         values = [_pretty(var_bind[1]) for var_bind in var_binds]
         if not values:
@@ -148,7 +163,7 @@ async def _probe_snmp(
         result["error"] = "timeout"
         return result
     except Exception as exc:  # noqa: BLE001 - isolate one bounded probe failure
-        result["error"] = f"{type(exc).__name__}: {exc}"[:200]
+        result["error"] = safe_snmp_error(f"{type(exc).__name__}: {exc}", community)[:200]
         return result
 
 
@@ -235,7 +250,7 @@ async def probe_graph_hosts(
     concurrency: int,
     timeout_seconds: float,
     snmp_enabled: bool,
-    snmp_community: str,
+    snmp_community: str | Mapping[str, Any],
     snmp_version: str,
     snmp_port: int,
     snmp_retries: int = 0,
@@ -257,12 +272,11 @@ async def probe_graph_hosts(
             call_names = []
             if snmp_engine is not None:
                 calls.append(
-                    _probe_snmp(
-                        address,
+                    probe_snmp_host(
+                        address, host=name,
                         engine=snmp_engine,
-                        community=snmp_community,
-                        version=snmp_version,
-                        port=snmp_port,
+                        settings=SimpleNamespace(snmp_community=snmp_community,
+                            snmp_version=snmp_version, snmp_port=snmp_port),
                         timeout_seconds=timeout_seconds,
                         retries=snmp_retries,
                     )

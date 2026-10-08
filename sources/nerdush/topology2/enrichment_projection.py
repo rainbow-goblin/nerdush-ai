@@ -109,7 +109,7 @@ def _rows(payload: dict, spec: dict, source_spec: dict) -> list[tuple[str, dict]
             return [("", rows[0])] if len(rows) == 1 else []
         names = [str(row.get(spec.get("key", "name")) or "") for row in rows]
         keys = distinct_keys(names, rows)
-        return [(key, row) for key, row in zip(keys, rows, strict=True) if key]
+        return list(zip(keys, rows, strict=True))
     raise ValueError(f"unsupported projection mode {mode}")
 
 
@@ -127,20 +127,31 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
             root = "hardware.server"
         issues = branch_issues.setdefault(root, [])
         selected = {}
-        for key, row in _rows(payload, spec, source_spec):
-            normalized = normalize(row, spec["kind"], declaration, source=spec["profile"], platform=platform)
+        rows = _rows(payload, spec, source_spec)
+        normalized_rows = [normalize(row, spec["kind"], declaration,
+                                     source=spec["profile"], platform=platform) for _, row in rows]
+        # Allocate keys after normalization: canonical names may collide, and
+        # replacing an already disambiguated source key would silently drop rows.
+        keys = ([str(result.key or key) for (key, _), result in zip(rows, normalized_rows, strict=True)]
+                if spec["kind"] == "Interface" else [key for key, _ in rows])
+        if spec["kind"] == "Interface":
+            keys = distinct_keys(keys, [row for _, row in rows])
+        source_value = get_path(payload, spec.get("from", ""))
+        if isinstance(source_value, list) and any(not isinstance(row, dict) for row in source_value):
+            issues.append(f"{path}: source collection contains a non-record row")
+        for key, (_, row), normalized in zip(keys, rows, normalized_rows, strict=True):
             issues.extend(issue for issue in normalized.issues if issue not in normalized.excluded)
+            if mode not in {"record", "chassis", "root_mount"} and not key:
+                issues.append(f"{path}: source row has no stable collection key")
+                continue
             value = normalized.value
             if spec["kind"] == "Interface":
-                key = normalized.key or key
-                if not key:
-                    continue
                 addresses, address_issues = _addresses(row)
                 issues.extend(address_issues)
-                value = {**value, "name": key, "addresses": addresses}
+                value = {**value, "name": normalized.key or value.get("name") or key, "addresses": addresses}
                 if value.get("kind") == "physical":
                     port = normalize(row, "Port", declaration, source=spec["profile"], platform=platform).value
-                    port["name"] = key
+                    port["name"] = value["name"]
                     selected_port = branches.setdefault("hardware.ports", {})
                     selected_port[key] = port
                     branch_issues.setdefault("hardware.ports", []).extend(normalized.issues)
@@ -154,9 +165,12 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
                 selected[key] = value
         supplied_empty = mode == "map" and isinstance(get_path(payload, spec.get("from", "")), dict)
         supplied_empty = supplied_empty or (mode == "interfaces" and "ansible_interfaces" in payload)
-        supplied_empty = supplied_empty or (mode == "rows" and isinstance(get_path(payload, spec.get("from", "")), list))
+        supplied_empty = supplied_empty or (mode in {"rows", "modules"} and isinstance(get_path(payload, spec.get("from", "")), list))
         if spec["kind"] == "Interface" and (selected or supplied_empty):
             branches.setdefault("hardware.ports", {})
+            # Physical ports share this interface read's coverage. A malformed
+            # row cannot turn their empty projection into an authoritative clear.
+            branch_issues.setdefault("hardware.ports", []).extend(issues)
         if selected or supplied_empty:
             # Compose nested records into their existing writable owner branch.
             if root != path:

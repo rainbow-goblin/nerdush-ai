@@ -99,8 +99,22 @@ def chassis(tree: Any, subtree: str, declaration: Declaration | None = None, pla
     """Use explicit fields first, then only the declared known manufacturer formats."""
 
     description = _description(tree, "hardware.chassis", description_spec)
-    return _project(tree, subtree, "Chassis", "checkmk.chassis", declaration,
-                    supplement=description.values, supplement_issues=description.issues)
+    # Older Checkmk inventories attach enclosure identity to hardware/system;
+    # SMBIOS chassis type and enclosure-specific identity live at hardware/chassis.
+    # Prefer the native chassis observation and use the system only to fill gaps.
+    fallback = normalize(ipairs(tree, subtree), "Chassis", declaration, source="checkmk.chassis")
+    issues = [*description.issues, *(item for item in fallback.issues if item not in fallback.excluded)]
+    issues.extend(f"Chassis.{name}: structured inventory differs from parsed description"
+                  for name, value in fallback.value.items() if name in description.values and description.values[name] != value)
+    supplement = {**description.values, **fallback.value}
+    native = normalize(ipairs(tree, "hardware/chassis"), "Chassis", declaration, source="checkmk.chassis")
+    issues.extend(f"Chassis.{name}: hardware/chassis differs from hardware/system; chassis value retained"
+                  for name, value in native.value.items() if name in supplement and supplement[name] != value)
+    # Remove disagreements from the supplement after reporting them; _project's
+    # description-specific conflict wording does not apply to two structured nodes.
+    supplement = {name: value for name, value in supplement.items() if name not in native.value}
+    return _project(tree, "hardware/chassis", "Chassis", "checkmk.chassis", declaration,
+                    supplement=supplement, supplement_issues=tuple(issues))
 
 
 def os(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "",

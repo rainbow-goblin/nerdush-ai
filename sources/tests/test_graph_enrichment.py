@@ -91,7 +91,10 @@ def test_missing_checkmk_inventory_is_registered_from_facts(standard, settings):
     assert set(host.network.interfaces) == {"eno1", "veth1"}
     assert host.asset in snapshot.by_ip["192.0.2.1"]
     assert set(as_tree(snapshot)["root"]) == {"hosts", "monitoring_targets", "subnets"}
-    assert "ansible_facts" not in str(as_tree(snapshot))
+    # Source-specific evidence has a bounded typed extension envelope, not raw facts.
+    extensions = as_tree(snapshot)["root"]["hosts"][host.asset]["extensions"]
+    assert extensions["ansible_facts"]["source"] == "ansible_facts"
+    assert all("fields" in obj for obj in extensions["ansible_facts"]["objects"].values())
 
 
 def test_new_uuid_does_not_change_existing_mac_asset(standard, settings):

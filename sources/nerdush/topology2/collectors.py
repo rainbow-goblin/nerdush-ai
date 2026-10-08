@@ -175,13 +175,32 @@ def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: st
                   "row_shape", diagnostics[-1], row)
             continue
         local = clean(row.get("local_port"))
-        matches = by_name.get(local, set()) or ({local} if local in interfaces else by_index.get(local, set()))
-        if not matches and (mac := normalize_mac(local)):
+        subtype = row.get("local_port_id_subtype")
+        local_id = clean(row.get("local_port_id"))
+        # A typed LLDP local ID has its own namespace. In particular the
+        # LLDP-MIB local-port number is never an IF-MIB ifIndex.
+        if subtype is not None:
+            local = local_id or local
+            matches = (by_name.get(local, set()) or ({local} if local in interfaces else set())) if subtype == 5 else set()
+        else:
+            matches = by_name.get(local, set()) or ({local} if local in interfaces else by_index.get(local, set()))
+        if not matches and subtype in (None, 3) and (mac := normalize_mac(local)):
             matches = by_mac.get(mac, set())
             physical = matches & ports.keys()
             if len(physical) == 1:
                 matches = physical
         neighbour: dict[str, Any] = {"source_row": index}
+        if local_id:
+            neighbour["local_port_id"] = local_id
+        for field in ("local_port_id_subtype", "local_port_number"):
+            raw = row.get(field)
+            if type(raw) is int and raw >= 0:
+                neighbour[field] = raw
+            elif isinstance(raw, str) and raw.isdecimal():
+                neighbour[field] = int(raw)
+        label = clean(row.get("neighbor_port_label"))
+        if label:
+            neighbour["port_label"] = label
         system = clean(row.get("neighbor_name"))
         if system:
             neighbour["reported_system"] = system
@@ -242,4 +261,3 @@ def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: st
         value={"interfaces": interfaces, "lldp_unresolved": unresolved}, rejected=rejected,
         reason="; ".join(dict.fromkeys(diagnostics)),
     )
-

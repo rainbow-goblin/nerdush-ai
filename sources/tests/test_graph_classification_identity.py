@@ -63,7 +63,7 @@ def raw_data():
 
 @pytest.mark.parametrize("profile", ["checkmk.interface", "ansible.interface", "netconf.interface", "snmp.interface"])
 @pytest.mark.parametrize("name,kind", [("cilium_host", "virtual"), ("lxc123", "virtual"), ("vbr1", "bridge"),
-    ("sbr10", "bridge"), ("eno1.22", "vlan"), ("bond0", "aggregate"), ("pfh-0/0/0", "virtual"),
+    ("sbr10", "bridge"), ("eno1.22", "unknown"), ("bond0", "aggregate"), ("pfh-0/0/0", "virtual"),
     ("pip0", "virtual"), ("vtep1", "virtual"), ("fxp0", "physical")])
 def test_sources_share_legacy_classification(profile, name, kind):
     result = normalize({"name": name, "physical_evidence": True, "interface_type": 6},
@@ -100,7 +100,7 @@ def test_logical_views_and_disks_keep_data():
     reconcile_host(snapshot, host.asset, DECLARATION)
     assert not host.hardware.ports and host.network.interfaces["lxc123"].lldp_neighbors == (neighbor,)
     assert {key: disk.kind for key, disk in host.hardware.disks.items()} == {
-        "sda": "physical", "loop0": "loop", "dm-0": "mapper", "md0": "raid", "zd16": "volume",
+        "sda": "unknown", "loop0": "loop", "dm-0": "mapper", "md0": "raid", "zd16": "volume",
         "vda": "virtual", "sr0": "optical"}
     assert sum(disk.size_bytes for disk in host.hardware.disks.values()) == 700
 

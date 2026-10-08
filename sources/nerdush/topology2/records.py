@@ -59,6 +59,45 @@ class Timezone:
 
 
 @record
+class ExtensionValue:
+    value_type: str
+    observed_at: str | None = None
+    text: str | None = None
+    integer: int | None = None
+    number: float | None = None
+    boolean: bool | None = None
+    size: int | None = None
+
+
+@record
+class ExtensionObject:
+    source_path: str
+    fields: dict[str, ExtensionValue] = field(default_factory=dict)
+    complete: bool = True
+    issues: tuple[str, ...] = ()
+
+
+@record
+class ExtensionSource:
+    source: str
+    capture_complete: bool
+    observed_at: str | None = None
+    attempted_at: str
+    state: str
+    complete: bool
+    objects: dict[str, ExtensionObject] = field(default_factory=dict)
+    issues: tuple[str, ...] = ()
+
+
+@record
+class Virtualization:
+    role: str | None = None
+    type: str | None = None
+    guest_technologies: tuple[str, ...] = ()
+    host_technologies: tuple[str, ...] = ()
+
+
+@record
 class HostedOn:
     host: str
     provider: str
@@ -83,6 +122,7 @@ class Bios:
 
 @record
 class Server:
+    family: str | None = None
     vendor: str | None = None
     model: str | None = None
     serial: str | None = None
@@ -95,14 +135,15 @@ class Server:
 
 @record
 class Chassis:
+    type: str | None = None
     vendor: str | None = None
     model: str | None = None
     serial: str | None = None
     description: str | None = None
 
     def __post_init__(self) -> None:
-        if not (self.vendor or self.model or self.serial):
-            raise RecordError("a chassis needs a vendor, model or serial")
+        if not (self.vendor or self.model or self.serial or self.type):
+            raise RecordError("a chassis needs identity or reported type")
 
 
 @record
@@ -117,6 +158,7 @@ class Module:
 
 @record
 class Cpu(ComponentLiveProperties):
+    architecture: str | None = None
     checkmk_descriptions: tuple[str, ...] = ()
     model: str | None = None
     sockets: int | None = None
@@ -199,6 +241,9 @@ class ManagementAddress:
 
 @record
 class LldpNeighbor:
+    local_port_id: str | None = None
+    local_port_id_subtype: int | None = None
+    local_port_number: int | None = None
     system: str | None = None
     chassis_id: str | None = None
     port: str | None = None
@@ -218,6 +263,7 @@ class LldpNeighbor:
 
 @record
 class Port(ComponentLiveProperties):
+    snmp_type: int | None = None
     mac: str | None = None
     name: str | None = None
     reported_mac: str | None = None
@@ -370,6 +416,7 @@ class Address:
 
 @record
 class Interface(ComponentLiveProperties):
+    snmp_type: int | None = None
     name: str | None = None
     reported_mac: str | None = None
     issues: tuple[str, ...] = ()
@@ -493,6 +540,8 @@ class Host(HostLiveProperties):
     os: Os | None = None
     timezone: Timezone | None = None
     hosted_on: HostedOn | None = None
+    virtualization: Virtualization | None = None
+    extensions: dict[str, ExtensionSource] = field(default_factory=dict)
     hardware: Hardware = field(default_factory=Hardware)
     storage: Storage = field(default_factory=Storage)
     network: NetworkSection = field(default_factory=NetworkSection)
@@ -540,7 +589,7 @@ class Subnet:
 
 
 BRANCH_TYPES: dict[str, type] = {
-    "os": Os, "timezone": Timezone, "hosted_on": HostedOn,
+    "os": Os, "timezone": Timezone, "hosted_on": HostedOn, "virtualization": Virtualization, "extensions": ExtensionSource,
     "hardware": Hardware, "hardware.server": Server, "hardware.chassis": Chassis,
     "hardware.cpu": Cpu, "hardware.memory": Memory,
     "hardware.modules": Module, "hardware.controllers": Controller,
@@ -556,6 +605,7 @@ BRANCH_TYPES: dict[str, type] = {
 }
 # Branches whose value is a mapping of records keyed by an identifier.
 KEYED_BRANCHES = {
+    "extensions",
     "hardware.modules", "hardware.controllers", "hardware.disks", "hardware.ports",
     "storage.raid", "storage.raid_disks", "storage.zfs", "storage.mounts",
     "network.interfaces", "network.vlans", "network.aggregates", "network.routing",
@@ -649,4 +699,3 @@ def to_mapping(value: Any, declaration: Declaration | None = None) -> Any:
     if isinstance(value, (list, tuple)):
         return [to_mapping(item, declaration) for item in value]
     return value
-

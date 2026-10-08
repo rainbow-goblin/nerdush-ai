@@ -313,12 +313,20 @@ class NetworkDiscoverySettings(BaseModel):
         return self
 
 
+class InventoryExtensionLimits(BaseModel):
+    objects: int = Field(ge=1)
+    fields: int = Field(ge=1)
+    depth: int = Field(ge=1)
+    text: int = Field(ge=1)
+
+
 class GraphEnrichmentSettings(BaseModel):
     """Operator policy for static graph enrichment; values come from config.yml."""
 
     enabled: bool
     standard_file: str
     identity_store_key: str | None = None
+    extension_limits: InventoryExtensionLimits | None = None
     source_priority: list[Literal["checkmk", "ansible_facts", "netconf", "snmp"]]
     sources: dict[Literal["ansible_facts", "netconf", "snmp"], bool]
     include_inventory_hosts: bool
@@ -342,6 +350,8 @@ class GraphEnrichmentSettings(BaseModel):
 
 class TopologySettings(BaseModel):
     """Canonical topology and generated Ansible inventory settings."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
 
     bulk_inspection_concurrency: int = Field(default=4, ge=1, le=32)
     enabled: bool = True
@@ -457,7 +467,7 @@ class TopologySettings(BaseModel):
     service_probe_concurrency: int = Field(default=32, ge=1, le=256)
     service_probe_timeout_seconds: float = Field(default=5.0, ge=0.5, le=60.0)
     snmp_probe_enabled: bool = True
-    snmp_community: str = "public"
+    snmp_community: str | dict[str, SecretStr | None] = "public"
     snmp_version: Literal["1", "2c"] = "2c"
     snmp_port: int = Field(default=161, ge=1, le=65_535)
     snmp_probe_retries: int = Field(default=0, ge=0, le=5)
@@ -1564,6 +1574,8 @@ class ProfilingSettings(BaseModel):
 
 
 class Settings(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     paths: RuntimePathsSettings = Field(default_factory=RuntimePathsSettings)
     telegram: TelegramSettings
     redis: RedisSettings

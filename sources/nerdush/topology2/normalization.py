@@ -106,7 +106,7 @@ def normalize(
                 mapped[name] = selected
         classification = profile.get("classification")
         if classification:
-            mapped[classification["field"]] = classify_record(value, key, classification, platform)
+            mapped[classification["field"]] = classify_record({**value, **mapped}, key, classification, platform)
         value = mapped
     result = _record(value, kind, declaration, issues, path or kind)
     if profile and isinstance(result, dict):
@@ -272,13 +272,25 @@ def _operation(value: Any, spec: dict, row: dict, rules: dict) -> Any:
 def classify_record(row: dict, key: str | None, spec: dict, platform: str) -> str:
     """Classify equipment from shared declared rules and source evidence."""
 
+    # Canonical retained ifType and source aliases describe the same evidence.
+    # Keep the input immutable and do not coerce strings/bools to numeric types.
+    if "interface_type" not in row:
+        reported_type = row.get("snmp_type", row.get("port_type", _MISSING))
+        if reported_type is not _MISSING:
+            row = {**row, "interface_type": reported_type}
     for rule in spec["rules"]:
         if rule.get("platforms") and platform not in rule["platforms"]:
             continue
         if "key_pattern" in rule and not re.search(rule["key_pattern"], key or ""):
             continue
-        if "source_field" in rule and _get(row, rule["source_field"]) not in rule["values"]:
-            continue
+        if "source_field" in rule:
+            observed = _get(row, rule["source_field"])
+            if "source_pattern" in rule:
+                if not isinstance(observed, str) or not re.search(rule["source_pattern"], observed):
+                    continue
+            elif not any(type(observed) is type(value) and observed == value for value in rule["values"]):
+                # Python considers True == 1; source evidence must retain its type.
+                continue
         return rule["value"]
     return spec["default"]
 
@@ -339,4 +351,3 @@ def _field(value: Any, spec: dict, declaration: Declaration, issues: list[str], 
         except ValueError:
             return value
     return value
-

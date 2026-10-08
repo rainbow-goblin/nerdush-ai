@@ -4,7 +4,9 @@ import asyncio
 import ipaddress
 import re
 import time
+from contextvars import ContextVar
 from datetime import datetime, timezone
+from functools import wraps
 from typing import Any
 
 from pysnmp.hlapi.v3arch.asyncio import (
@@ -21,6 +23,33 @@ from pysnmp.hlapi.v3arch.asyncio import (
 )
 
 from nerdush.config import TopologySettings
+
+from .snmp_auth import SnmpAuth, SnmpAuthError, safe_snmp_error, select_snmp_auth
+
+# Bind once per query, without mutating the shared service or transport object.
+# The settings identity prevents unrelated nested services inheriting the auth.
+_QUERY_AUTH: ContextVar[tuple[Any, SnmpAuth] | None] = ContextVar("snmp_query_auth", default=None)
+
+
+def _auth(settings: TopologySettings) -> SnmpAuth:
+    current = _QUERY_AUTH.get()
+    return current[1] if current is not None and current[0] is settings else select_snmp_auth(settings)
+
+
+def _host_auth(method):
+    @wraps(method)
+    async def query(self, *, host, **kwargs):
+        try:
+            auth = select_snmp_auth(self.settings, host)
+        except SnmpAuthError:
+            return {"error": "snmp_auth_secret_unavailable", "host": host}
+        token = _QUERY_AUTH.set((self.settings, auth))
+        try:
+            return await method(self, host=host, **kwargs)
+        finally:
+            _QUERY_AUTH.reset(token)
+    return query
+
 
 # Named subtrees keep collection platform-neutral. The vendor profile resolves
 # sysObjectID on the target rather than assuming a particular manufacturer.
@@ -45,7 +74,7 @@ SNMP_PROFILES = {
     'lldp': '1.0.8802.1.1.2',
 }
 _NUMERIC_OID_RE = re.compile(r'^(?:[0-9]+\.)+[0-9]+$')
-_PRIVATE_FIELD_RE = re.compile(r'password|secret|community|private[-_ ]?key|auth(?:entication)?[-_ ]?key', re.I)
+_PRIVATE_FIELD_RE = re.compile(r'password|secret|community|private[-_ ]?key|auth(?:entication)?[-_ ]?key', re.IGNORECASE)
 
 
 # Produce validated subtree for discovery observations.
@@ -56,9 +85,8 @@ def _validated_subtree(root: str, cursor: str) -> tuple[str, str]:
         '1.3.6.1.2.1.', '1.3.6.1.4.1.', '1.0.8802.1.1.2.',
     ))):
         raise ValueError('root must be a numeric standard or enterprise MIB subtree')
-    if cursor:
-        if not _NUMERIC_OID_RE.fullmatch(cursor) or not cursor.startswith(root + '.'):
-            raise ValueError('cursor must be an OID within the requested subtree')
+    if cursor and (not _NUMERIC_OID_RE.fullmatch(cursor) or not cursor.startswith(root + '.')):
+        raise ValueError('cursor must be an OID within the requested subtree')
     return root, cursor
 
 IF_NAME_OID = '1.3.6.1.2.1.31.1.1.1.1'
@@ -124,6 +152,7 @@ class SnmpInterfaceService:
         self.settings = settings
         self._semaphore = asyncio.Semaphore(settings.snmp_tool_global_concurrency)
 
+    @_host_auth
     async def query_subtree(
         self, *, host: str, address: str, profile: str = '',
         root: str = '', cursor: str = '', limit: int = 128,
@@ -146,7 +175,7 @@ class SnmpInterfaceService:
         try:
             target_class = Udp6TransportTarget if ':' in address else UdpTransportTarget
             target = await target_class.create(
-                (address, self.settings.snmp_port),
+                (address, _auth(self.settings).port),
                 timeout=self.settings.snmp_tool_timeout_seconds,
                 retries=self.settings.snmp_tool_retries,
             )
@@ -178,7 +207,7 @@ class SnmpInterfaceService:
                         'value': '<redacted>' if value and _PRIVATE_FIELD_RE.search(value) else value,
                     })
         except (TimeoutError, OSError, RuntimeError) as exc:
-            return {'error': 'snmp_subtree_failed', 'host': host, 'detail': str(exc)[:300]}
+            return {'error': 'snmp_subtree_failed', 'host': host, 'detail': safe_snmp_error(exc, _auth(self.settings).community)[:300]}
         finally:
             engine.close_dispatcher()
         # The extra OID is a lookahead: the returned cursor never skips a row.
@@ -191,6 +220,7 @@ class SnmpInterfaceService:
         }
 
     # Produce query inventory for discovery observations.
+    @_host_auth
     async def query_inventory(self, *, host: str, address: str) -> dict[str, Any]:
         try:
             target_address = str(ipaddress.ip_address(address))
@@ -203,7 +233,7 @@ class SnmpInterfaceService:
                 else UdpTransportTarget
             )
             target = await target_class.create(
-                (target_address, self.settings.snmp_port),
+                (target_address, _auth(self.settings).port),
                 timeout=self.settings.snmp_tool_timeout_seconds,
                 retries=self.settings.snmp_tool_retries,
             )
@@ -214,14 +244,14 @@ class SnmpInterfaceService:
         except Exception as exc:  # noqa: BLE001 - transport/agent failure
             return {
                 'error': 'snmp_transport_error', 'host': host,
-                'address': target_address, 'detail': str(exc)[:300],
+                'address': target_address, 'detail': safe_snmp_error(exc, _auth(self.settings).community)[:300],
             }
         finally:
             engine.close_dispatcher()
         collected_epoch = time.time()
         return {
             'host': host, 'address': target_address,
-            'source': 'snmp-v1' if self.settings.snmp_version == '1' else 'snmp-v2c',
+            'source': 'snmp-v1' if _auth(self.settings).version == '1' else 'snmp-v2c',
             'operation': 'inventory',
             'collected_at': datetime.fromtimestamp(collected_epoch, tz=timezone.utc).isoformat(),
             'collected_epoch': collected_epoch,
@@ -236,6 +266,7 @@ class SnmpInterfaceService:
             },
         }
 
+    @_host_auth
     async def query_standard(
         self, *, host: str, address: str, operation: str
     ) -> dict[str, Any]:
@@ -255,7 +286,7 @@ class SnmpInterfaceService:
                 else UdpTransportTarget
             )
             target = await target_class.create(
-                (target_address, self.settings.snmp_port),
+                (target_address, _auth(self.settings).port),
                 timeout=self.settings.snmp_tool_timeout_seconds,
                 retries=self.settings.snmp_tool_retries,
             )
@@ -284,7 +315,7 @@ class SnmpInterfaceService:
         except Exception as exc:  # noqa: BLE001 - bounded transport/agent errors
             return {
                 'error': 'snmp_transport_error', 'host': host,
-                'address': target_address, 'detail': str(exc)[:300],
+                'address': target_address, 'detail': safe_snmp_error(exc, _auth(self.settings).community)[:300],
             }
         finally:
             engine.close_dispatcher()
@@ -349,7 +380,7 @@ class SnmpInterfaceService:
                 index_parts = row['index'].split('.')
                 if len(index_parts) == 3:
                     row['local_port_number'] = index_parts[1]
-        if self.settings.snmp_version == '1' and fields:
+        if _auth(self.settings).version == '1' and fields:
             # GETBULK is unavailable in v1; keep GETs bounded per row.
             for row in rows:
                 readings = await _get(
@@ -418,6 +449,7 @@ class SnmpInterfaceService:
         return identity, components
 
     # Produce query interfaces for discovery observations.
+    @_host_auth
     async def query_interfaces(
         self, *, host: str, address: str, fallback_from: str = ''
     ) -> dict[str, Any]:
@@ -434,7 +466,7 @@ class SnmpInterfaceService:
                 else UdpTransportTarget
             )
             target = await target_class.create(
-                (target_address, self.settings.snmp_port),
+                (target_address, _auth(self.settings).port),
                 timeout=self.settings.snmp_tool_timeout_seconds,
                 retries=self.settings.snmp_tool_retries,
             )
@@ -445,7 +477,7 @@ class SnmpInterfaceService:
         except Exception as exc:  # noqa: BLE001 - bounded transport failures
             return {
                 'error': 'snmp_transport_error', 'host': host,
-                'address': target_address, 'detail': str(exc)[:300],
+                'address': target_address, 'detail': safe_snmp_error(exc, _auth(self.settings).community)[:300],
             }
         finally:
             engine.close_dispatcher()
@@ -453,7 +485,7 @@ class SnmpInterfaceService:
         collected_epoch = time.time()
         return {
             'host': host, 'address': target_address,
-            'source': 'snmp-v1' if self.settings.snmp_version == '1' else 'snmp-v2c',
+            'source': 'snmp-v1' if _auth(self.settings).version == '1' else 'snmp-v2c',
             'fallback_from': fallback_from or None, 'operation': 'interfaces',
             'collected_at': datetime.fromtimestamp(
                 collected_epoch, tz=timezone.utc
@@ -531,7 +563,7 @@ class SnmpInterfaceService:
 # Produce community for discovery observations.
 def _community(settings: TopologySettings) -> CommunityData:
     return CommunityData(
-        settings.snmp_community, mpModel=0 if settings.snmp_version == '1' else 1
+        _auth(settings).community, mpModel=0 if _auth(settings).version == '1' else 1
     )
 
 
@@ -552,7 +584,7 @@ async def _walk_column(
 ):
     prefix = root + '.'
     cursor = start_oid or root
-    if settings.snmp_version != '1':
+    if _auth(settings).version != '1':
         async for indication, status, error_index, bindings in bulk_walk_cmd(
             engine, _community(settings), target, ContextData(),
             0, min(16, limit) if limit is not None else 16,
@@ -607,7 +639,7 @@ async def _get(
     error_indication, error_status, error_index, response = await get_cmd(
         engine, _community(settings), target, ContextData(), *var_binds, lookupMib=False
     )
-    if settings.snmp_version == '1' and 'nosuchname' in _pretty(error_status).lower():
+    if _auth(settings).version == '1' and 'nosuchname' in _pretty(error_status).lower():
         # SNMPv1 rejects the entire multi-varbind GET when one optional MIB
         # column is absent; collect the remaining columns individually.
         values: list[Any] = []
@@ -628,13 +660,15 @@ async def _get(
 
 # Produce raise snmp error for discovery observations.
 def _raise_snmp_error(error_indication: Any, error_status: Any, error_index: Any) -> None:
+    current = _QUERY_AUTH.get()
+    community = current[1].community if current is not None else ''
     if error_indication:
-        raise RuntimeError(_pretty(error_indication)[:200])
+        raise RuntimeError(safe_snmp_error(_pretty(error_indication), community)[:200])
     if error_status:
         detail = _pretty(error_status)
         if error_index:
             detail = f'{detail} at index {int(error_index)}'
-        raise RuntimeError(detail[:200])
+        raise RuntimeError(safe_snmp_error(detail, community)[:200])
 
 
 # Produce pretty for discovery observations.

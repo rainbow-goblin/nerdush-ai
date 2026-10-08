@@ -18,66 +18,99 @@ normalization:
     network_interface:
       field: kind
       rules:
-      - platforms:
-        - junos
-        key_pattern: ^(esi$|gr-\d+/\d+/\d+$|pf[eh]-\d+/\d+/\d+$)
-        value: virtual
-      - key_pattern: ^NULL\d+$
-        value: virtual
+      # Source-reported logical roles take precedence over naming conventions.
       - source_field: port_type
-        values:
-        - 24
+        values: [24]
         value: virtual
-      - key_pattern: ^(bond|ae|lagg|team|po)\d+$|^Bridge-Aggregation\d+$
-        value: aggregate
-      - key_pattern: \.|^vlan(?:\d+)?$|^Vlan-interface\d+$
+      - source_field: interface_type
+        values: [24, 131]
+        value: virtual
+      - source_field: interface_type
+        values: [135, 136]
         value: vlan
-      - key_pattern: ^(vbr|vmbr|br|virbr|fwbr)|^sbr\d+$
+      - source_field: interface_type
+        values: [161]
+        value: aggregate
+      - source_field: interface_type
+        values: [209]
         value: bridge
-      - platforms:
-        - junos
-        key_pattern: ^(fxp0|me0|em0)$
+      - platforms: [junos]
+        key_pattern: '^(esi$|gr-\d+/\d+/\d+(?:\.\d+)?$|pf[eh]-\d+/\d+/\d+$|lo\d+(?:\.\d+)?$)'
+        value: virtual
+      - key_pattern: '^NULL\d+$'
+        value: virtual
+      - key_pattern: '^(bond|ae|lagg|team|po)\d+$|^Bridge-Aggregation\d+$'
+        value: aggregate
+      - key_pattern: '^vlan(?:\d+)?$|^Vlan-interface\d+$'
+        value: vlan
+      # A Junos logical unit is not necessarily an 802.1Q VLAN.
+      - platforms: [linux, freebsd, pfsense]
+        key_pattern: '^(?!lo\d*(?:\.|$))[A-Za-z][\w/+-]*\.\d+$'
+        value: vlan
+      - key_pattern: '^(vbr|vmbr|br|virbr|fwbr)|^sbr\d+$'
+        value: bridge
+      - platforms: [junos]
+        key_pattern: '^(fxp0|me0|em0)$'
         value: physical
-      - platforms:
-        - junos
-        key_pattern: ^(em|me|fxp|cbp)\d+$
+      - platforms: [junos]
+        key_pattern: '^(em|me|fxp|cbp)\d+$'
         value: virtual
       - platforms: [freebsd, pfsense]
         key_pattern: '^(bge|ix)\d+$'
         value: physical
-      - key_pattern: ^(lo\d*$|enc0|pflog0|pfsync0|ovpns\d|docker|veth|cali|lxc|vnet|tap|tun|fwpr|fwln|cilium|vxlan|nflog|nfqueue|usbus|pfe_|dsc$|gre$|ipip$|lsi$|mtun$|pimd$|pime$|pip\d*$|vtep|jsrv|bme|irb$|vme$|loopback_|tunnel_|ppp_|ethernet_|isatap|teredo)
+      - key_pattern: '^(lo\d*(?:\.\d+)?$|enc0|pflog0|pfsync0|ovpns\d|docker|veth|cali|lxc|vnet|tap|tun|fwpr|fwln|cilium|vxlan|nflog|nfqueue|usbus|pfe_|dsc$|gre$|ipip$|lsi$|mtun$|pimd$|pime$|pip\d*$|vtep|jsrv|bme|irb(?:\.\d+)?$|vme$|loopback_|tunnel_|ppp_|ethernet_|isatap|teredo)'
         value: virtual
+      - platforms: [junos]
+        key_pattern: '\.\d+$'
+        value: unknown
       - source_field: physical_evidence
-        values:
-        - true
+        values: [true]
         value: physical
       - source_field: interface_type
-        values:
-        - 6
+        values: [6]
         value: physical
       default: unknown
     disk_device:
       field: kind
-      default: physical
+      default: unknown
       rules:
-      - key_pattern: ^loop\d+$
-        value: loop
-      - key_pattern: ^dm-\d+$
-        value: mapper
-      - key_pattern: ^md\d+(?:p\d+)?$
-        value: raid
-      - key_pattern: ^zd\d+(?:p\d+)?$
-        value: volume
-      - key_pattern: ^sr\d+$
-        value: optical
-      - key_pattern: ^(?:vd|xvd)[a-z]+\d*$
-        value: virtual
+      # Block names and rotational medium alone do not prove physical hardware.
       - source_field: type
         values: [virtual]
         value: virtual
       - source_field: type
         values: [optical]
         value: optical
+      - source_field: model
+        source_pattern: '(?i)\b(?:logical[ _-]+volume|logical[ _-]+drive|PERC(?:[ _-]|$)|MR[ _-]?[0-9]|MegaRAID)'
+        value: raid
+      - source_field: model
+        source_pattern: '(?i)\b(?:virtual[ _-]+disk|VMware|QEMU|VBOX|VirtIO)\b'
+        value: virtual
+      - source_field: vendor
+        source_pattern: '(?i)^(?:VMware|QEMU|VBOX|VirtIO)(?:\b|_)'
+        value: virtual
+      - source_field: bus
+        values: [virtio]
+        value: virtual
+      - source_field: bus
+        values: [raid]
+        value: raid
+      - key_pattern: '^loop\d+$'
+        value: loop
+      - key_pattern: '^dm-\d+$'
+        value: mapper
+      - key_pattern: '^md\d+(?:p\d+)?$'
+        value: raid
+      - key_pattern: '^zd\d+(?:p\d+)?$'
+        value: volume
+      - key_pattern: '^sr\d+$'
+        value: optical
+      - key_pattern: '^(?:vd|xvd)[a-z]+\d*$'
+        value: virtual
+      - source_field: physical_evidence
+        values: [true]
+        value: physical
   reconciliation:
     identity_fields:
     - mac
@@ -103,6 +136,7 @@ normalization:
         steps: [{op: interface_name}]
         fallback: {field: index, prefix: if}
       fields:
+        snmp_type: {from: [interface_type, port_type], steps: [{op: positive_int}]}
         mac: {from: [phys_address], steps: [{op: mac}]}
         reported_mac: {from: [phys_address]}
         snmp_index: {from: [index], steps: [{op: positive_int}]}
@@ -116,6 +150,7 @@ normalization:
     checkmk.server:
       kinds: [Server]
       fields:
+        family: {from: [family], reject_placeholder: true}
         vendor: {from: [manufacturer, vendor], reject_placeholder: true}
         model: {from: [model, model_name, product], reject_placeholder: true, steps: [{op: reject_prefix, prefixes: ['Linux ', 'FreeBSD ', 'Windows ', 'pfSense ', 'TrueNAS']}]}
         version: {from: [version], reject_placeholder: true}
@@ -130,6 +165,7 @@ normalization:
     checkmk.chassis:
       kinds: [Chassis]
       fields:
+        type: {from: [type, form_factor]}
         vendor: {from: [manufacturer, vendor], reject_placeholder: true}
         model: {from: [model, model_name], reject_placeholder: true}
         serial: {from: [serial, serial_number], reject_placeholder: true}
@@ -143,6 +179,7 @@ normalization:
     checkmk.cpu:
       kinds: [Cpu]
       fields:
+        architecture: {from: [architecture, arch], reject_placeholder: true}
         model: {from: [model], reject_placeholder: true}
         sockets: {from: [cpus], steps: [{op: positive_int}]}
         cores_per_socket: {from: [cores_per_cpu], steps: [{op: positive_int}]}
@@ -185,9 +222,17 @@ normalization:
         serial: {from: [serial], reject_placeholder: true}
         size_bytes: {from: [size], steps: [{op: nonnegative_int}]}
       classification: {use: disk_device}
+    ansible.virtualization:
+      kinds: [Virtualization]
+      fields:
+        role: {from: [ansible_virtualization_role], reject_placeholder: true}
+        type: {from: [ansible_virtualization_type], reject_placeholder: true}
+        guest_technologies: {from: [ansible_virtualization_tech_guest]}
+        host_technologies: {from: [ansible_virtualization_tech_host]}
     ansible.server:
       kinds: [Server]
       fields:
+        family: {from: [ansible_product_family], reject_placeholder: true}
         vendor: {from: [ansible_system_vendor], reject_placeholder: true}
         model: {from: [ansible_product_name], reject_placeholder: true}
         serial: {from: [ansible_product_serial], reject_placeholder: true}
@@ -209,6 +254,7 @@ normalization:
     ansible.cpu:
       kinds: [Cpu]
       fields:
+        architecture: {from: [ansible_architecture], reject_placeholder: true}
         model: {from: [ansible_processor], steps: [{op: last_text}]}
         sockets: {from: [ansible_processor_count], steps: [{op: positive_int}]}
         cores_per_socket: {from: [ansible_processor_cores], steps: [{op: positive_int}]}
@@ -295,6 +341,7 @@ normalization:
       kinds: [Port, Interface]
       key: {from: [name], steps: [{op: interface_name}]}
       fields:
+        snmp_type: {from: [interface_type, port_type], steps: [{op: positive_int}]}
         mac: {from: [mac], steps: [{op: mac}]}
         reported_mac: {from: [mac]}
         snmp_index: {from: [index], steps: [{op: positive_int}]}
@@ -311,7 +358,10 @@ normalization:
         reported_chassis_id: {from: [remote_chassis_id, remote_chassis]}
         chassis_id: {from: [remote_chassis_id, remote_chassis], steps: [{op: mac}]}
         port: {from: [remote_port_id, remote_port]}
-        port_label: {from: [remote_port_description, remote_description]}
+        port_label: {from: [remote_port_description]}
+        local_port_id: {from: [local_port_id]}
+        local_port_id_subtype: {from: [local_port_id_subtype], steps: [{op: parse_int}, {op: positive_int}]}
+        local_port_number: {from: [local_port_number], steps: [{op: parse_int}, {op: nonnegative_int}]}
     inventory.root_mount:
       kinds: [SystemDisk]
       fields:
@@ -354,6 +404,7 @@ host_classification:
   - supermicro
   - pfsense
   device_values:
+  - workstation
   - server
   - vm
   - switch
@@ -371,6 +422,71 @@ host_classification:
   - firewall
   rack_family: Server
   rack_chassis: Rack Mount Chassis
+  hardware_evidence:
+    physical_vendors: '\b(dell|hewlett|hpe|hp|lenovo|ibm|fujitsu|supermicro|gigabyte|intel|asrock|asus|cisco|apple|netapp|synology|qnap)\b'
+    guest_roles: [guest, virtual, container]
+    host_roles: [host]
+    rules:
+    - placement: virtual
+      match:
+        text: {pattern: '\b(vmware|qemu|virtualbox|kvm|xen|bochs|bhyve|parallels)\b'}
+    - placement: virtual
+      match:
+        vendor: {pattern: 'microsoft'}
+        model: {values: [virtual machine]}
+    - placement: virtual
+      match:
+        vendor: {pattern: 'innotek'}
+    - placement: virtual
+      match:
+        vendor: {values: [amazon ec2, openstack foundation]}
+    - placement: virtual
+      match:
+        model: {values: [google compute engine]}
+    - placement: virtual
+      match:
+        model: {pattern: '\b(vsrx|vmx|vqfx|csr1000v|nexus9000v)\b'}
+    - placement: physical
+      role: switch
+      match:
+        text: {pattern: 'juniper'}
+        model: {pattern: '\b(qfx|ex)\d+'}
+    - placement: physical
+      role: firewall
+      match:
+        text: {pattern: 'juniper'}
+        model: {pattern: '\bsrx\d+'}
+    - placement: physical
+      role: storage
+      known_vendor: true
+      match:
+        model: {pattern: '\b(powerstore|powervault|unity|alletra|nimble|fas\d+|aff\s*[ac]?\d+|ds\d+\+?|rs\d+\+?)\b'}
+    - placement: physical
+      role: server
+      known_vendor: true
+      match:
+        model: {pattern: '\b(poweredge|proliant|primergy|thinksystem|system x|super server|superserver|(?:sys|as)-\d+[a-z0-9-]*|ucs [cb]\d+)\b'}
+    - placement: physical
+      role: workstation
+      known_vendor: true
+      match:
+        model: {pattern: '\b(thinkpad|thinkcentre|thinkstation|optiplex|latitude|precision|elitebook|elitedesk|prodesk|zbook|macbook|imac)\b'}
+    - placement: physical
+      role: server
+      known_vendor: true
+      match:
+        form_factor: {values: [rack mount chassis, rack mount, rack, blade, blade enclosure, main server chassis, '17', '23', '28', '29']}
+    - placement: physical
+      role: server
+      known_vendor: true
+      match:
+        family: {values: [server]}
+        form_factor: {values: [tower, mini tower, '6', '7']}
+    - placement: physical
+      role: workstation
+      known_vendor: true
+      match:
+        form_factor: {values: [desktop, low profile desktop, mini tower, laptop, notebook, portable, '3', '4', '6', '8', '9', '10']}
 
 # MAC is a fallback after a valid UUID/serial. Interface order is evidence,
 # while a MAC's numerical value and monitoring state never define "first".
@@ -510,6 +626,40 @@ indexing:
       fields:
       - serial
 
+inventory_extensions:
+  sensitive_field_pattern: (?:password|passwd|secret|credential|community|token|api.?key|access.?key|auth.?key|authentication|authorization|cookie|session.?id|bearer|private.?key|authorized.?key|ssh.?key|certificate|ansible_env|environment|connection|ssh_args|become|config)
+  safe_fact_pattern: ^ansible_(?:architecture|machine|system|distribution.*|kernel.*|os_family|hostname|fqdn|domain|nodename|product_.*|system_vendor|form_factor|chassis_.*|board_.*|bios_.*|processor.*|virtualization_.*|memtotal_mb|swaptotal_mb|memory_mb|devices|device_links|mounts|interfaces|all_ipv[46]_addresses|default_ipv[46]|dns|net_.*)$
+  sensitive_value_pattern: '-----BEGIN .*PRIVATE KEY-----|(?:password|token|community)\s*[=:]|[a-z][a-z0-9+.-]*://[^/\s@:]+:[^/\s@]+@'
+  checkmk_roots:
+  - hardware
+  - software
+  - network
+  - networking
+  checkmk_profiles:
+    hardware/system: checkmk.server
+    hardware/chassis: checkmk.chassis
+    hardware/cpu: checkmk.cpu
+    software/os: checkmk.os
+    software/bios: checkmk.bios
+  additional_source_roots:
+    snmp:
+    - sys_description
+    - sys_object_id
+    - system_name
+  identity_fields:
+  - serial
+  - serial_number
+  - uuid
+  - product_uuid
+  - mac
+  - index
+  - name
+  - fsnode
+  - mount
+  - path
+  - id
+  - wwn
+
 kinds:
 
   Host:
@@ -524,7 +674,7 @@ kinds:
       identity_mac:       {type: mac, description: "Canonical fallback MAC identity anchor; numerical MAC order does not establish identity priority."}
       platform:         {type: enum, values: [linux, freebsd, windows, junos, comware, supermicro, pfsense, unknown], required: true, description: "Classified operating system/device platform; unknown means classification was unavailable."}
       machine_type:     {type: enum, values: [physical, virtual, unknown], required: true, description: "Physical or virtual machine classification; unknown is explicit uncertainty. Physical does not imply the server role; switches and firewalls can also be physical."}
-      device_type:      {type: enum, values: [server, vm, switch, firewall, storage], description: "Classified infrastructure role, independent of platform and monitoring state."}
+      device_type:      {type: enum, values: [server, vm, switch, firewall, storage, workstation], description: "Classified infrastructure role, independent of platform and monitoring state."}
       criticality:      {type: str, required: true, description: "Static criticality classification reported or assigned during registration."}
       checkmk_address:  {type: ipv4, description: "Validated IPv4 monitoring address; not every reported monitoring address is an IPv4."}
       checkmk_group:    {type: str, description: "Selected primary Checkmk group; use checkmk_groups for all memberships."}
@@ -535,6 +685,8 @@ kinds:
       reported_checkmk_address: {type: str, description: "Original Checkmk address text, including DNS names or unsupported/invalid address forms."}
       os:               {type: Os, description: "Operating system inventory branch."}
       timezone:         {type: Timezone, description: "Static timezone inventory branch."}
+      extensions: {type: 'map[str -> ExtensionSource]', description: "Source-scoped queryable unmapped inventory evidence with explicit completeness and provenance."}
+      virtualization: {type: Virtualization, description: "Reported virtualization role and technologies, independent of hardware identity and workload role."}
       hosted_on:        {type: HostedOn, description: "Reported virtualization host/provider relation."}
       hardware:         {type: Hardware, description: "Hardware inventory and monitored component identities."}
       storage:          {type: Storage, description: "Storage inventory and monitored component identities."}
@@ -560,6 +712,45 @@ kinds:
     fields:
       name:        {type: str, required: true, description: "Reported timezone name/identifier."}
       utc_offset:  {type: str, required: true, pattern: '^[+-]\d{2}:\d{2}$', description: "Reported UTC offset formatted as signed HH:MM; static capture, not a timezone conversion service."}
+
+  ExtensionValue:
+    description: "A typed scalar or container marker at an escaped JSON pointer within an inventory object."
+    fields:
+      observed_at: {type: str, description: "Original capture time for this leaf or container marker; retained values keep their timestamp."}
+      value_type: {type: enum, values: [str, int, float, bool, 'null', map, list], required: true, description: "Original scalar/container type; null and empty containers are preserved."}
+      text: {type: text, description: "Original string value, including empty strings, without normalization."}
+      integer: {type: int, description: "Original exact integer value."}
+      number: {type: float, description: "Original finite numeric value."}
+      boolean: {type: bool, description: "Original boolean value."}
+      size: {type: int, description: "Original container size."}
+
+  ExtensionObject:
+    description: "Unmapped inventory leaves belonging to one source object. Paths use JSON pointer escaping."
+    fields:
+      source_path: {type: str, required: true, description: "Source object identity/path; never a guessed canonical identity."}
+      fields: {type: 'map[str -> ExtensionValue]', required: true, description: "Typed values keyed by escaped source-relative paths."}
+      complete: {type: bool, required: true, description: "False when sensitive data, unsupported values or safety limits prevent complete preservation."}
+      issues: {type: 'list[str]', description: "Explicit preservation gaps without excluded values."}
+
+  ExtensionSource:
+    description: "One source inventory capture, kept separate to prevent cross-source last-wins collisions."
+    fields:
+      source: {type: str, required: true, description: "Acquisition source name."}
+      capture_complete: {type: bool, required: true, description: "Acquisition completeness, independent of extension safety/adapter gaps."}
+      observed_at: {type: str, description: "Original capture time; unknown for Checkmk inventory. Retained captures keep their time."}
+      attempted_at: {type: str, required: true, description: "Time this source was attempted."}
+      state: {type: enum, values: [ok, partial], required: true, description: "Preservation coverage of this source capture."}
+      complete: {type: bool, required: true, description: "Whether all selected source evidence was preserved without gaps."}
+      objects: {type: 'map[str -> ExtensionObject]', required: true, description: "Source objects indexed by their original inventory path."}
+      issues: {type: 'list[str]', description: "Excluded source roots or other source coverage gaps, with no secret values."}
+
+  Virtualization:
+    description: "Explicit guest and host virtualization evidence; nested hypervisors may report both."
+    fields:
+      role: {type: str, description: "Reported virtualization role; absence is not proof of physical placement."}
+      type: {type: str, description: "Reported virtualization technology."}
+      guest_technologies: {type: 'list[str]', description: "Technologies hosting this guest, including nested evidence."}
+      host_technologies: {type: 'list[str]', description: "Virtualization technologies provided by this host."}
 
   HostedOn:
     description: "Reported virtualization placement; host name is a reference, not an embedded host."
@@ -595,6 +786,7 @@ kinds:
     description: "System product and firmware identity from inventory."
     platforms: [linux, freebsd, windows, pfsense]
     fields:
+      family: {type: str, description: "Reported system product family."}
       vendor:        {type: str, description: "Source-reported manufacturer/vendor."}
       model:         {type: str, description: "Source-reported product/model identifier."}
       serial:        {type: str, placeholder_reject: true, description: "Source-reported serial identity; uniqueness must not be assumed without resolving all candidates."}
@@ -623,9 +815,10 @@ kinds:
   Chassis:
     description: "Network appliance or management chassis identity."
     platforms: [junos, comware, supermicro]
-    require_one_of: [[vendor, model, serial]]
+    require_one_of: [[vendor, model, serial, type]]
     complete_fields: [vendor, model, serial]
     fields:
+      type: {type: str, description: "Reported chassis/form factor type."}
       vendor:  {type: str, description: "Source-reported manufacturer/vendor."}
       model:   {type: str, description: "Source-reported product/model identifier."}
       serial:  {type: str, placeholder_reject: true, description: "Source-reported serial identity; uniqueness must not be assumed without resolving all candidates."}
@@ -645,9 +838,10 @@ kinds:
 
   Cpu:
     description: "CPU inventory and monitoring binding; static capacities differ from current utilization. Physical cores are sockets multiplied by cores_per_socket; logical threads also multiply threads_per_core. Missing factors remain unknown. vcpus is a separate reported virtual/logical count."
-    require_one_of: [[model, sockets, cores_per_socket, threads_per_core, vcpus, checkmk_descriptions]]
+    require_one_of: [[architecture, model, sockets, cores_per_socket, threads_per_core, vcpus, checkmk_descriptions]]
     complete_fields: [model]
     fields:
+      architecture: {type: str, description: "Reported processor architecture."}
       checkmk_descriptions: {type: "list[str]", description: "Retained CPU inventory description strings; not metric values."}
       model:             {type: str, description: "Source-reported product/model identifier."}
       sockets:           {type: int, description: "Reported physical CPU socket count."}
@@ -721,6 +915,7 @@ kinds:
   Port:
     description: "Hardware port inventory with LLDP observations; Live may bind to a Checkmk interface service."
     fields:
+      snmp_type: {type: int, description: "Reported IANA ifType used as classification evidence."}
       name:              {type: str, description: "Name identifying this object in its containing graph branch."}
       reported_mac:      {type: str, description: "Original unnormalized MAC text, retained even when it cannot yield a valid canonical MAC."}
       issues:            {type: 'list[str]', description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."}
@@ -764,6 +959,9 @@ kinds:
     description: "Reported LLDP peer information, retaining canonical and original values; not proof of bidirectional connectivity."
     require_one_of: [[system, chassis_id, reported_chassis_id, port, reported_system]]
     fields:
+      local_port_id: {type: str, description: "Raw LLDP local port ID in the namespace identified by its subtype."}
+      local_port_id_subtype: {type: int, range: [1, 7], description: "LLDP local port ID subtype; not an ifIndex."}
+      local_port_number: {type: int, description: "Raw LLDP local table number; never assumed to be ifIndex."}
       system:              {type: str, ref: Host.name, description: "Resolved/canonical LLDP system name reference, when available."}
       chassis_id:          {type: mac, repair: none, description: "Canonical LLDP chassis MAC identifier, when valid."}
       port:                {type: str, description: "Reported port identifier or endpoint port number according to the containing type."}
@@ -869,6 +1067,7 @@ kinds:
   Interface:
     description: "L3 interface inventory with addresses and optional subnet reference; separate from a hardware port."
     fields:
+      snmp_type: {type: int, description: "Reported IANA ifType used as classification evidence."}
       name:              {type: str, description: "Name identifying this object in its containing graph branch."}
       reported_mac:      {type: str, description: "Original unnormalized MAC text, retained even when it cannot yield a valid canonical MAC."}
       issues:            {type: 'list[str]', description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."}
@@ -2332,4 +2531,3 @@ kinds:
     description: Unordered set of candidate asset keys; queried/serialized as a deterministic list of strings. Iterate
       it as a collection, retaining all candidates.
     fields: {}
-
