@@ -1,4 +1,4 @@
-# Cypher infrastructure queries (1.0.90)
+# Cypher infrastructure queries (1.0.91)
 
 The public `query_infrastructure` interface accepts `query`, `parameters` and
 `freshness`. It executes a documented **read-only Cypher subset** on resident

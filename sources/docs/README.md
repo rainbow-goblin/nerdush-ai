@@ -15,9 +15,13 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
-Version [1.0.90](releases/1.0.90.md) adds configurable [full prompt diagnostics](prompt-logging.md),
-including tool/schema inputs and assembly provenance. It retains the 30-second
-infrastructure cache and repeat-query fixes from 1.0.89. It uses
+Version [1.0.91](releases/1.0.91.md) enforces a shared structured final-answer
+contract, validates selected infrastructure results and delivers complete
+requested tables from retained rows, independently of model previews. It reduces
+duplicate prompt instructions and makes the full persona catalogue optional.
+It retains configurable [full prompt diagnostics](prompt-logging.md), including
+tool/schema inputs and assembly provenance, and the 30-second infrastructure
+cache and repeat-query fixes from 1.0.89. It uses
 read-only [Cypher](cypher.md) within the
 [topology2 executor architecture](architecture.md). The
 [1.0.65 integrated understanding](releases/1.0.65.md) moves interpretation into the main call and removes the separate classifier/cache;

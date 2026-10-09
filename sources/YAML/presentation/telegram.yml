@@ -87,6 +87,7 @@ templates:
     Last activity: {updated_at}
     Turns: {turn_count}
     Requests on this worker: {observed} observed; {failed} failed before turn persistence
+    {answer_contract}
     LLM calls: {llm_calls}
     Tokens: {total_tokens:,} total; {prompt_tokens:,} prompt; {completion_tokens:,} completion
     Prompt cache: {cached_tokens:,}/{prompt_tokens:,} ({cache_ratio:.1%}, {cache_class}); uncached {uncached_tokens:,}
@@ -94,6 +95,7 @@ templates:
     Last model: {last_model}
     Last request: {last_total:,} total; {last_prompt:,} prompt; {last_cached:,} cached ({last_ratio:.1%}); {last_completion:,} completion
     {active_requests}
+  commands.answer_contract: 'Answer contract on this worker: {failed} failed; last {status}; repairs {repairs}; rendered rows {rows}'
   elapsed.seconds: '{seconds:.1f}s'
   elapsed.minutes: '{minutes}m {seconds}s'
   elapsed.hours: '{hours}h {minutes}m {seconds}s'
@@ -697,6 +699,11 @@ table:
   cell_separator: ' | '
   separator_cell: '---'
 table_rendering:
+  default_table_delivery: all
+  auto_continue_all: true
+  require_rows_patterns:
+    - '\b(?:show|list|display)\b[^\n]*\binventory\b'
+    - '\b(?:покажи|выведи|сделай)\b[^\n]*\bинвентар\w*'
   layout: auto
   deduplicate_columns: true
   # Explicit semantic aliases; equal unrelated numbers never establish equivalence.

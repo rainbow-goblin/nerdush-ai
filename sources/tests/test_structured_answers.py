@@ -37,12 +37,10 @@ class FinishingModel(ScriptedModel):
                 content="",
                 tool_calls=[
                     {
-                        "name": "query_topology",
+                                "name": "query_infrastructure",
                         "id": "query",
                         "args": {
-                            "request": {
-                                "query": "GET hosts\nColumns: name AS host, hardware.memory.usable_bytes AS ram\nOrderBy: name"
-                            }
+                            "query": "MATCH (h:Host) RETURN h.name AS host,h.hardware.memory.usable_bytes AS ram ORDER BY host"
                         },
                     }
                 ],
@@ -52,13 +50,7 @@ class FinishingModel(ScriptedModel):
                 "terminal tool must avoid a third model call"
             )
             result = json.loads(evidence.content)
-            message = AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "finish_answer",
-                        "id": "finish",
-                        "args": {
+            message = self._final_message({
                             "content": {"paragraphs": ["Selected inventory."]},
                             "presentation": {
                                 "kind": "table",
@@ -66,10 +58,7 @@ class FinishingModel(ScriptedModel):
                                 "delivery": "all",
                                 "result_refs": [result["result_ref"]],
                             },
-                        },
-                    }
-                ],
-            )
+                        })
         return ChatResult(generations=[ChatGeneration(message=message)])
 
 
@@ -96,9 +85,10 @@ async def test_terminal_answer_keeps_full_rows_after_source_release_and_avoids_e
     assert sessions.append_turn.await_args.args[2] == answer
 
 
-async def test_explicit_all_delivers_37_rows_without_repeating_page_question():
+async def test_explicit_all_delivers_78_rows_across_batches_without_repeating_page_question():
     message, update, context, container, runtime = telegram_environment()
-    rows = [{"host": f"node-{i:02d}", "ip": f"192.0.2.{i}"} for i in range(37)]
+    container.settings.telegram.message_formats.table_rendering.max_messages_per_batch = 2
+    rows = [{"host": f"node-{i:02d}", "ip": f"192.0.2.{i}"} for i in range(78)]
     from types import SimpleNamespace
 
     service = SimpleNamespace(
@@ -118,21 +108,21 @@ async def test_explicit_all_delivers_37_rows_without_repeating_page_question():
         update, context=context, container=container, text=answer
     )
     sent = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
-    assert "node-36" in sent and "37" in sent
+    assert "node-77" in sent and "78" in sent
     assert (
         "Show all" not in sent and runtime.pending_reply("telegram:123:0:456") is None
     )
 
 
-async def test_large_all_request_still_requires_delivery_choice():
+async def test_large_explicit_all_request_completes_without_another_delivery_choice():
     message, update, context, container, runtime = telegram_environment()
     text = "| Host | IP |\n|---|---|\n" + "\n".join(
         f"| node-{i} | 192.0.2.1 |" for i in range(1001)
     )
     answer = RenderedAnswer(text, delivery="all")
-    assert not await _deliver_reply(
+    assert await _deliver_reply(
         update, context=context, container=container, text=answer
     )
-    pending = runtime.pending_reply("telegram:123:0:456")
-    assert pending.shown == 0 and pending.total == 1001
-    assert "Found" in message.reply_text.await_args.args[0]
+    assert runtime.pending_reply("telegram:123:0:456") is None
+    assert "node-1000" in "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    assert "Show all" not in message.reply_text.await_args.args[0]

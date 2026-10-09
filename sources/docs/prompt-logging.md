@@ -81,3 +81,14 @@ To explain different answers, compare the full snapshots for both requests:
 source/component hashes, actual messages and history, tool schemas, selected
 model/options, generated Cypher arguments in tool calls, and returned evidence.
 Logging does not change prompt instructions, query semantics or result caching.
+
+## Answer schema and persona catalogue
+
+The final `AnswerDraftTransport` function schema is generated from
+`YAML/standards/interface.yml` and bound alongside ordinary tools. Full logging
+records the actual schema and tool choice in invocation parameters. The system
+prompt does not carry a second internal answer-field catalogue.
+`agent.persona.include_catalog_in_prompt=false` omits role/style descriptions
+from normal execution while retaining selected profiles and the `/persona` menu.
+Set it to `true` to include the full recognition catalogue; component logging
+tracks the exact chosen assembly in either mode.

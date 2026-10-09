@@ -124,6 +124,11 @@ def selection_context(archive: dict) -> dict:
                          "column_metadata": result.get("observations", {}).get("columns", {}),
                          "collected_at": result.get("collected_at"),
                          "observed_at": result.get("observed_at"),
+                         "execution_status": result.get("execution_status"),
+                         "availability": result.get("availability"),
+                         "coverage": {key: result.get("coverage", {}).get(key) for key in ("objects", "fields", "predicates")},
+                         "freshness": {"status": result.get("freshness", {}).get("status")},
+                         "retained_rows": len(result.get("rows", [])),
                          "query_complete": result.get("query_complete")}
                         for reference, result in results.items()],
             "presentation": archive.get("presentation", {})}

@@ -76,6 +76,10 @@ enums:
 tool_schemas:
   query_infrastructure: InfrastructureCall
   search_web: WebSearchCall
+model_answer:
+  schema: AnswerDraft
+  fields: [content, presentation]
+  description: Final explanation and selection of retained infrastructure results.
 model_delivery:
   encoding: json
   fields:
@@ -109,12 +113,15 @@ model_delivery:
   - preview
   - observations
   - diagnostics
+  - columns
   coverage_fields:
   - objects
   - fields
   - predicates
   - scope
   - missing_fields
+  - field_counts
+  - matched_field_counts
   freshness_fields:
   - status
   - evaluated_at

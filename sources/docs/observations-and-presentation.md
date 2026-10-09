@@ -55,18 +55,26 @@ measurement/acquisition times and explicit failure records.
 
 ## Final answer and delivery
 
-`finish_answer` is a terminal tool whose arguments use the existing AnswerDraft
-contract. It selects returned `presentation.result_refs`, optional columns and
-explanatory content. `return_direct` ends the model/tool loop; rendering does
-not require another model call. Instructions live in `YAML/prompts/finish_answer.yml`, selected by
-`agent.e0.finish_answer_file` in `config.yml`.
-Natural conversational answers and the previous structured final-answer path
-remain supported. There is no universal requirement to answer in JSON.
+Every model final answer uses LangChain `ToolStrategy` with an
+`AnswerDraftTransport` schema derived from `YAML/standards/interface.yml`.
+The same schema is used for OpenAI and reserve providers; tool choice requires
+a function call. The framework returns `structured_response` and ends the loop
+without an extra model call. The runtime decodes it to the shared internal
+`AnswerDraft`. Dynamic maps are transported as key/value arrays; runtime
+diagnostics are excluded. There is no separately registered `finish_answer`
+tool or legacy prompt file. Instructions live in `YAML/prompts/answer.yml`.
+Ordinary prose, code and steps use the same schema with empty infrastructure
+references and are rendered naturally.
 
 Only explicitly selected results are attached. Intermediate discovery results
-are never automatically appended. Invalid or expired references preserve the
-explanation and disclose the unavailable result; unavailable columns normalize
-to valid selected fields rather than discarding the entire answer.
+are never automatically appended. References, columns and scalar fact paths
+are validated before rendering. Requested tables and inventories must select
+ready references and include rows, even when the preview has zero rows.
+`agent.e0.max_draft_repairs` bounds correction attempts. The repair prompt
+contains the failed checks and a compact retained-selection catalogue; it does
+not require another source read. Exhaustion produces an explicit answer-assembly
+failure rather than a successful-looking explanation without the requested table.
+This validates declared structure and references, not every sentence of prose.
 
 Final selected results, including original rows, units, observation times and
 coverage, are archived in the session Redis database. Only results referenced
@@ -100,13 +108,24 @@ not attach a table. Sums and averages must come from Stats, not manual addition
 in model prose. This binds declared facts to evidence; it does not semantically
 validate every arbitrary sentence written by the model.
 
-`presentation.query` supplies a local `GET result` final view with Filter,
-OrderBy, Stats and Limit, without another model call. This supports actual top-N
-selections and global aggregates. Global Stats omit Columns; projected Columns
-group the calculation. Compatible comparison results are unioned before display.
-Unknown optional tool arguments are normalized before `finish_answer` validation,
-preserving valid explanations and declarations; an internal terminal tool error
-cannot be accepted as ordinary user-facing prose.
+Model transformations run in `query_infrastructure` before final presentation:
+use Cypher `WHERE`, `ORDER BY`, aggregates and explicit `LIMIT`. A complete
+retained selection can be transformed with `CALL topology.result($ref) YIELD row`.
+An already suitable selection is referenced directly. Executable
+`presentation.query` is not part of the model schema. Legacy `GET result` and
+final-view helpers remain available to compatibility consumers.
+
+Infrastructure tool delivery preserves execution, availability, coverage,
+freshness, preview, references and columns under budget reduction. After
+metadata compaction, rows are added again while they fit. The full retained
+result is unchanged; an impossible minimum envelope raises an explicit budget
+failure. Older tool messages use the same envelope rather than legacy evidence
+stubs. Previous-selection prompts retain compact coverage and freshness axes.
+
+The orchestration trace, turn receipt and worker `/chat_status` expose
+completion status (`valid`, `repaired`, `failed`, or deterministic), repair
+count and rendered-row count. `TELEGRAM_DELIVERY` includes `request_id` and
+actual shown/total counts, allowing answer assembly and delivery to be correlated.
 
 Collection counts distinguish unknown coverage without losing confirmed matches:
 `count_where` remains strict, `count_known_where` counts true predicates and
@@ -134,15 +153,16 @@ table policies and delivery intent into Telegram. The policies survive streamed
 graph responses and freeing source results. Telegram does not re-run source
 comparisons on rounded cells. A plain-string fallback remains available.
 
-`presentation.delivery=page` delivers the configured first page;
-`presentation.delivery=all` is accepted only when the original user message
-explicitly requests full output using `table_rendering.full_delivery_patterns`
-from YAML. Such a request also selects all delivery when the model omits it.
-Complete output delivers the selected complete rows within the
-existing message-per-batch cap. The configured large-result threshold still
-asks for a delivery choice. Further rows remain retained, and cancellation on
-session changes still interrupts an active send or rate-limit wait. Complete
-selection and complete Telegram delivery are separate facts.
+Delivery mode is determined from the original user message and YAML policy.
+`table_rendering.full_delivery_patterns` authorize `all`; explicit table or
+inventory patterns use `default_table_delivery` (shipped as `all`). Other requests
+use `page`. A model declaration alone does not override that policy.
+With `auto_continue_all: true`, complete output continues through cancellable
+batches, each respecting the message cap and rate-limit handling. Explicit
+finite page requests remain bounded. The large-result threshold asks for a
+delivery choice only in page mode. Session changes interrupt an active send or
+rate-limit wait. Complete selection and complete Telegram delivery remain
+separate facts, with actual delivered counts in the correlated trace.
 
 ## Appearance
 

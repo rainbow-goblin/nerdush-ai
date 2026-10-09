@@ -56,12 +56,12 @@ def test_shared_prompt_layers_have_one_answer_rule_and_no_legacy_tool_names():
         "YAML/prompts/base.yml", "YAML/prompts/interpret.yml", "YAML/prompts/e0.yml",
         "YAML/prompts/e0_contract.yml", "YAML/prompts/answer.yml",
     ], relative_to=ROOT)
-    assert prompt.count("Return AnswerDraft JSON for every final answer") == 1
+    assert prompt.count("Finish every task through the supplied") == 1
     assert "query_topology" not in prompt
     assert "query_livestatus" not in prompt
     assert "query_monitoring_problems" not in prompt
     assert "presentation.query" not in prompt
-    assert "execution_status, coverage, freshness and preview independently" in prompt
-    assert "The runtime owns budgets" in prompt
-    assert "The tool owns identity resolution" in prompt
+    assert "For alphabetically sorted host classification" not in prompt
+    assert "RESULTS AND EVIDENCE" not in prompt
+    assert "The runtime owns budgets" not in prompt
 

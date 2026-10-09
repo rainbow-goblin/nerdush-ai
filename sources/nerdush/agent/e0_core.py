@@ -6,12 +6,12 @@ import hashlib
 import json
 import logging
 
+from langchain.agents.structured_output import StructuredOutputError
 from langchain_core.messages import (
     AIMessage,
     HumanMessage,
     RemoveMessage,
     SystemMessage,
-    ToolMessage,
 )
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
@@ -26,8 +26,9 @@ from nerdush.presentation.answer import render_answer
 from nerdush.prompts import prompt_component
 from nerdush.observability.llm_logging import prompt_component_context
 
+from .answer_contract import selection_catalog, validate_answer
 from .context import ConversationContext
-from .model_pipeline import selected_model_candidate
+from .model_pipeline import AnswerStructureError, selected_model_candidate
 from .progress import progress_operation
 from .runtime_context import AgentRuntimeContext
 from .topology2_tool import graph_scope
@@ -177,7 +178,7 @@ class E0Nodes:
 
     def _response_tools(self, state: dict) -> list:
         """Budget the same available schemas the primary model receives."""
-        return list(self.model_tools)
+        return [*self.model_tools, self.settings.interface_standard.answer_transport_model]
 
     def _execution_prompt_components(self, state: dict) -> list[dict]:
         """Mirror prompt assembly using loaded bytes and selected persona only."""
@@ -360,27 +361,23 @@ class E0Nodes:
             message_count=len(messages) + 1,
         )
         standard = self.settings.e0_declaration.standard
-        draft, selected = None, None
-        from .output_sanitization import sanitize_model_output
+        draft, selected, completion_status = None, None, "failed"
 
         for repair in range(self.settings.e0.max_draft_repairs + 1):
             components = self._execution_prompt_components(state) + state["response_plan"].get("prompt_components", [])
-            with prompt_component_context(components):
-                result = await agent.ainvoke(
-                    {"messages": messages},
-                    config={"recursion_limit": self.settings.max_tool_iterations * 2 + 2},
-                    context=await self._runtime_context(state["thread_id"]),
-                )
-            selected = selected_model_candidate(result["messages"])
-            last = result["messages"][-1]
-            # Infrastructure failures are execution metadata, never model prose.
-            text = "" if isinstance(last, ToolMessage) and last.status == "error" else sanitize_model_output(content_text(last.content))
             try:
+                with prompt_component_context(components):
+                    result = await agent.ainvoke(
+                        {"messages": messages},
+                        config={"recursion_limit": self.settings.max_tool_iterations * 2 + 2},
+                        context=await self._runtime_context(state["thread_id"]),
+                    )
+                messages = result["messages"]
+                selected = selected_model_candidate(messages)
                 with progress_operation("answer_check", attempt=repair + 1):
-                    # The same YAML model represents prose, structured answers,
-                    # and deterministic actions. Normalization retains usable
-                    # content and reports unsupported declarations separately.
-                    draft = standard.normalize_answer(text)
+                    if result.get("structured_response") is None:
+                        raise ValueError("structured_answer_required")
+                    draft = standard.decode_answer_transport(result["structured_response"])
                     if (
                         not any(p.strip() for p in draft.content.paragraphs)
                         and not draft.content.caveats
@@ -389,39 +386,49 @@ class E0Nodes:
                         and not draft.presentation.result_refs
                     ):
                         raise ValueError("empty_answer_draft")
-                    for diagnostic in draft.diagnostics:
-                        logger.info("ANSWER_NORMALIZED code=%s path=%s", diagnostic.code, diagnostic.path)
+                    errors = validate_answer(draft, self.query_service, scope=graph_scope(),
+                                             user_text=state["user_text"],
+                                             formats=self.settings.e0.presentation.message_formats)
+                    if errors:
+                        raise ValueError(";".join(errors))
+                completion_status = "repaired" if repair else "valid"
                 break
-            except (ValueError, TypeError) as exc:
+            except (ValueError, TypeError, StructuredOutputError) as exc:
+                if isinstance(exc, AnswerStructureError):
+                    messages = exc.messages
+                    selected = selected_model_candidate(messages)
+                elif isinstance(exc, StructuredOutputError):
+                    # Remove rejected final tool calls rather than leaving an
+                    # unmatched tool-call ID in the provider transcript.
+                    raw = getattr(exc, "ai_message", None)
+                    if raw is not None and content_text(raw.content).strip():
+                        messages = [*messages, AIMessage(content=raw.content)]
+                error = str(exc) if not isinstance(exc, StructuredOutputError) else "invalid_structured_answer"
                 logger.warning(
-                    "E0_OUTPUT_REPAIR request_id=%s attempt=%s error_type=%s",
-                    current_request_id(), repair + 1, type(exc).__name__,
+                    "E0_OUTPUT_REPAIR request_id=%s attempt=%s error_type=%s errors=%s",
+                    current_request_id(), repair + 1, type(exc).__name__, error,
                 )
                 if repair == self.settings.e0.max_draft_repairs:
-                    # Exhausted structural repair has no authority to discard a
-                    # successfully normalized explanation or bound evidence.
-                    if draft is None or not (
-                        draft.content.paragraphs or draft.content.blocks
-                        or draft.content.facts or draft.presentation.result_refs
-                    ):
-                        draft = standard.normalize_answer({"content": {"caveats": [
-                            self.settings.e0.presentation.message_formats.label(
-                                "observations.answer_unavailable", state.get("detected_language", "en")
-                            )
-                        ]}})
+                    draft = standard.normalize_answer({"content": {"caveats": [
+                        self.settings.e0.presentation.message_formats.label(
+                            "observations.answer_unavailable", state.get("detected_language", "en")
+                        )]}, "diagnostics": [{"code": "answer_contract_failed", "path": "", "value": error}]})
                 else:
                     with progress_operation("retry_wait", reason="answer_structure", attempt=repair + 2,
                                             delay_seconds=0):
                         pass
                     messages = [
-                        *result["messages"],
-                        HumanMessage(content=self.settings.e0_declaration.runtime_messages["answer_repair"]),
+                        *messages,
+                        HumanMessage(content=self.settings.e0_declaration.runtime_messages["answer_repair"].format(
+                            errors=error, results=json.dumps(selection_catalog(self.query_service, graph_scope()), ensure_ascii=False))),
                     ]
         return {
             "draft": draft.model_dump(),
             "response_plan": {
                 "selected_model": list(selected) if selected else [],
                 "execution_level": level,
+                "completion_status": completion_status,
+                "answer_repairs": repair,
             },
         }
 
@@ -443,9 +450,11 @@ class E0Nodes:
         formats = self.settings.e0.presentation.message_formats
         draft.presentation.delivery = authorize_delivery(state["user_text"], formats)
         explicit_table = request_matches(state["user_text"], formats.table_rendering.preserve_columns_patterns)
+        rows_requested = explicit_table or request_matches(state["user_text"], formats.table_rendering.require_rows_patterns)
         draft.presentation.preserve_columns |= explicit_table
-        if explicit_table and draft.presentation.result_refs:
+        if rows_requested and draft.presentation.result_refs:
             draft.presentation.kind = "table"
+            draft.presentation.include_rows = True
 
     async def _present_answer_node(self, state: dict) -> dict:
         draft = self.settings.e0_declaration.standard.normalize_answer(state["draft"])
@@ -467,7 +476,15 @@ class E0Nodes:
         record_final_response(
             response_chars=len(answer), purpose=draft.presentation.purpose,
             include_rows=draft.presentation.include_rows, **metadata,
+            completion_status=state.get("response_plan", {}).get("completion_status", "deterministic"),
+            answer_repairs=state.get("response_plan", {}).get("answer_repairs", 0),
+            selected_result_refs=list(answer.result_refs), table_count=len(answer.tables),
+            rendered_rows=sum(table.rows for table in answer.tables),
         )
+        self.request_timings.record_answer(
+            state["request_id"], completion_status=state.get("response_plan", {}).get("completion_status", "deterministic"),
+            answer_repairs=state.get("response_plan", {}).get("answer_repairs", 0),
+            rendered_rows=sum(table.rows for table in answer.tables))
         return {
             "answer": answer,
             "draft": draft.model_dump(),

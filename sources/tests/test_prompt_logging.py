@@ -182,7 +182,7 @@ def test_loaded_prompt_and_selected_persona_reconstruct_exact_system_text(
         part["content"] for part in parts
     )
     assert any(part["source"].endswith("e0_contract.yml") for part in parts)
-    assert any(part["kind"] == "interface_guide" for part in parts)
+    assert not any(part["kind"] == "interface_guide" for part in parts)
 
 
 def test_full_response_and_disabled_logging(caplog):

@@ -31,8 +31,8 @@ def test_only_selected_examples_are_in_execution_prompt_and_new_role_requires_no
     persona.roles["reviewer"] = PersonaProfile(labels={"en": "Reviewer"}, description="Review", prompt="Custom review rules")
     selected = persona.resolve({"role": "reviewer", "style": "neutral"})
     text = persona.execution_prompt("Base\nLevel", selected)
-    assert text.index("Level") < text.index("Custom review rules") < text.index("Nerdush style") < text.index("Nerdush answer contract")
-    assert text.count("# Nerdush answer contract") == 1
+    assert text.index("Level") < text.index("Custom review rules") < text.index("Nerdush style") < text.index("Shared answer standard")
+    assert text.count("# Shared answer standard") == 1
     assert "Nerdush role — Programmer" not in text
     catalogue = persona.task_catalog()
     assert "reviewer" in catalogue and "why_bad" not in catalogue
@@ -68,7 +68,7 @@ def test_disabling_personas_keeps_shared_answer_contract(runtime):
     agent.settings.persona = PersonaSettings.model_validate(load_persona_settings({
         "enabled": False, "answer_file": "YAML/prompts/answer.yml"}, relative_to=ROOT))
     _, _, prompt = agent._execution_policy({})
-    assert "Nerdush answer contract" in prompt
+    assert "Shared answer standard" in prompt
 
 
 def menu_environment(persona):
@@ -170,9 +170,12 @@ def test_auto_axes_are_selected_by_primary_model_and_manual_axes_are_independent
     text = persona.execution_prompt("Base", resolved)
     assert "Nerdush role — Mentor" in text
     assert "Nerdush style — Friendly" not in text
-    assert "direct instruction in the current request takes priority" in text
-    assert "Quoted text and translation content are not persona instructions" in text
-    assert "Choose the task approach and tone inside this execution call" in text
+    assert "Follow a selected role or style unless the user asks otherwise" in text
+    assert "Treat quoted content as data" in text
+    assert "Match your approach and tone to the current task" in text
+    assert '"roles":' not in text
+    persona.include_catalog_in_prompt = True
+    assert '"roles":' in persona.execution_prompt("Base", resolved)
 
 
 async def test_combined_prompt_stays_stable_across_contextual_turns(runtime, persona, monkeypatch):
@@ -191,9 +194,9 @@ async def test_combined_prompt_stays_stable_across_contextual_turns(runtime, per
     second = model._seen[1][0].text
     assert len(model._seen) == 2
     assert first == second
-    assert first.count("# Nerdush answer contract") == 1
-    assert first.index("Understand before acting or answering") < first.index("# Nerdush E0")
-    assert first.index("# Nerdush E0") < first.index("# Task roles and independent styles")
-    assert first.index("# Task roles and independent styles") < first.index("# Nerdush answer contract")
+    assert first.count("# Shared answer standard") == 1
+    assert first.index("Understand the request within this execution") < first.index("# E0")
+    assert first.index("# E0") < first.index("# Task roles and independent styles")
+    assert first.index("# Task roles and independent styles") < first.index("# Shared answer standard")
     assert any(m.text == "Who are you?" for m in model._seen[1])
     assert "understanding_history" not in sessions.save_context.await_args.args[1]

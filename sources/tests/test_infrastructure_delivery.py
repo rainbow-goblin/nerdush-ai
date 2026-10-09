@@ -99,3 +99,78 @@ async def test_compact_configuration_keeps_infrastructure_standard_arrays(settin
     assert returned["rows"] == rows and returned["issues"] == issues
     assert isinstance(returned["diagnostics"], list)
     settings.interface_standard.query_result_model.model_validate(returned)
+
+
+def test_metadata_compaction_refills_rows_and_keeps_selection_counts(settings):
+    from nerdush.agent.infrastructure_delivery import retained_result_delivery
+    result = settings.interface_standard.normalize_result({"result_ref": "fleet-78", "columns": ["host", "ip"],
+        "rows": [{"host": f"node-{index:02d}", "ip": None} for index in range(50)], "total_rows": 78,
+        "preview_complete": False, "execution_status": "complete", "availability": "present",
+        "coverage": {"objects": "complete", "fields": "partial", "predicates": "complete", "missing_fields": ["ip"]},
+        "freshness": {"status": "unknown"}, "observations": {"groups": {
+            str(index): {"evidence_id": str(index), "source": "ssh", "reason": "large metadata " * 1000}
+            for index in range(100)}, "default_evidence_ids": ["0"]}})
+    original = json.dumps(result)
+    with tool_request_scope("refill", interface_standard=settings.interface_standard, chars_per_token=3) as state:
+        entry = remember_entry(name="query_infrastructure", arguments={}, payload=original,
+                               payload_chars=len(original), baseline_chars=len(original), encoding="json", visible_to_model=True)
+        delivered = json.loads(retained_result_delivery(original, entry, state, available_tokens=6000))
+        assert delivered["rows"] == result["rows"]
+        assert delivered["preview"]["returned_rows"] == 50 and delivered["preview"]["total_rows"] == 78
+        assert delivered["preview"]["complete"] is False
+        assert delivered["columns"] == ["host", "ip"]
+        assert delivered["coverage"]["objects"] == "complete" and delivered["coverage"]["fields"] == "partial"
+        assert delivered["freshness"]["status"] == "unknown"
+        assert delivered["diagnostics"][-1]["code"] == "model_metadata_reduced"
+        assert entry.payload == original
+
+
+def test_impossible_envelope_budget_fails_explicitly(settings):
+    from nerdush.agent.infrastructure_delivery import retained_result_delivery
+    from nerdush.agent.budget_middleware import ModelInputBudgetExceeded
+    result = settings.interface_standard.normalize_result({"result_ref": "saved", "rows": []})
+    payload = json.dumps(result)
+    with tool_request_scope("tiny", interface_standard=settings.interface_standard) as state:
+        entry = remember_entry(name="query_infrastructure", arguments={}, payload=payload,
+                               payload_chars=len(payload), baseline_chars=len(payload), encoding="json", visible_to_model=True)
+        with pytest.raises(ModelInputBudgetExceeded, match="result contract"):
+            retained_result_delivery(payload, entry, state, available_tokens=1)
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_older_already_reduced_tool_message_keeps_independent_axes(settings, failed):
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from nerdush.agent.infrastructure_delivery import retained_result_delivery
+    from nerdush.agent.model_pipeline import _fit_tool_messages
+    from nerdush.agent.budget_middleware import ModelInputBudgetMiddleware
+    result = settings.interface_standard.normalize_result({"result_ref": None if failed else "older-result", "columns": ["host", "detail"],
+        "rows": [] if failed else [{"host": str(index), "detail": "x" * 1000} for index in range(50)], "total_rows": 0 if failed else 78,
+        "execution_status": "failed" if failed else "complete", "availability": "unknown" if failed else "present",
+        "coverage": {"objects": "unknown" if failed else "complete", "fields": "partial", "predicates": "complete"},
+        "freshness": {"status": "unknown"}, "observations": {"groups": {
+            str(index): {"evidence_id": str(index), "source": "ssh", "reason": "x" * 5000}
+            for index in range(300 if failed else 0)}, "default_evidence_ids": []}})
+    payload = json.dumps(result)
+    with tool_request_scope("older", interface_standard=settings.interface_standard, chars_per_token=3) as state:
+        args = {"query": "MATCH (h:Host) RETURN h.name AS host"}
+        entry = remember_entry(name="query_infrastructure", arguments=settings.interface_standard.resolve_call("query_infrastructure", args), payload=payload,
+                               payload_chars=len(payload), baseline_chars=len(payload), encoding="json", visible_to_model=True)
+        delivered = retained_result_delivery(payload, entry, state, available_tokens=3000)
+        policy = settings.conversation_segments.model_copy(update={"context_length": 6000,
+            "model_call_context_cap_tokens": 6000, "safety_margin_tokens": 0, "max_output_tokens": 256,
+            "tool_result_reserve_tokens": 512, "chars_per_token": 3, "per_message_overhead_tokens": 0})
+        budget = ModelInputBudgetMiddleware(policy, [])
+        exchange = [AIMessage(content="", tool_calls=[{"id": "old", "name": "query_infrastructure", "args": args}]),
+                    ToolMessage(content=delivered, tool_call_id="old", name="query_infrastructure")]
+        filler_tokens = budget.remaining_tokens(exchange) - 412
+        messages = [HumanMessage(content="x" * (filler_tokens * 3)), *exchange]
+        compacted = _fit_tool_messages(messages, budget)
+        assert compacted[2].content != delivered
+        envelope = json.loads(compacted[2].content)
+        assert envelope.get("result_ref") == result.get("result_ref") and envelope["columns"] == ["host", "detail"]
+        assert envelope["execution_status"] == result["execution_status"] and envelope["availability"] == result["availability"]
+        assert envelope["coverage"]["objects"] == result["coverage"]["objects"] and envelope["coverage"]["fields"] == "partial"
+        assert envelope["freshness"]["status"] == "unknown" and envelope["preview"]["total_rows"] == result["preview"]["total_rows"]
+        assert "evidence-window-reference" not in compacted[2].content
+        assert budget.remaining_tokens(compacted) >= 512
+        settings.interface_standard.query_result_model.model_validate(envelope)

@@ -611,6 +611,7 @@ agent:
       snmp: 86400
   persona:
     enabled: true
+    include_catalog_in_prompt: false
     catalog_file: YAML/prompts/roles/catalog.yml
     styles_file: YAML/prompts/styles.yml
     answer_file: YAML/prompts/answer.yml

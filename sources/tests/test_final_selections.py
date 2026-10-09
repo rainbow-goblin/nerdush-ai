@@ -48,7 +48,7 @@ class PlanModel(ScriptedModel):
         action = self.actions[self._step]
         self._step += 1
         payload = next((json.loads(m.content) for m in reversed(messages)
-                        if isinstance(m, ToolMessage) and m.name == "query_topology"), {})
+                        if isinstance(m, ToolMessage) and m.name == "query_infrastructure"), {})
 
         def resolve(value):
             if value == "@result":
@@ -60,16 +60,18 @@ class PlanModel(ScriptedModel):
                 return [resolve(item) for item in value]
             return value
 
-        return ChatResult(generations=[ChatGeneration(message=AIMessage(content="", tool_calls=[{
-            "name": action["name"], "id": f"call-{self._step}", "args": resolve(action["args"])}]))])
+        args = resolve(action["args"])
+        message = self._final_message(args) if action["name"] == "answer" else AIMessage(content="", tool_calls=[{
+            "name": action["name"], "id": f"call-{self._step}", "args": args}])
+        return ChatResult(generations=[ChatGeneration(message=message)])
 
 
 def query_action(query, **request):
-    return {"name": "query_topology", "args": {"request": {"query": query, **request}}}
+    return {"name": "query_infrastructure", "args": {"query": query, **request}}
 
 
 def finish_action(**presentation):
-    return {"name": "finish_answer", "args": {
+    return {"name": "answer", "args": {
         "content": {}, "presentation": {"result_refs": ["@result"], **presentation}}}
 
 
@@ -86,7 +88,7 @@ async def test_followup_restores_full_previous_selection_across_worker_restart(r
     redis = SharedRedis()
     agent.selection_archive = SelectionArchive(service.limits, redis)
     first_model = install(agent, [query_action(
-        "GET hosts\nColumns: name AS host, hardware.memory.usable_bytes AS ram\nOrderBy: name"),
+        "MATCH (h:Host) RETURN h.name AS host,h.hardware.memory.usable_bytes AS ram ORDER BY host"),
         finish_action(kind="table", purpose="list", delivery="all")])
     first = await agent.respond("telegram:1:2:selection", "RAM inventory", request_id="first")
     original_ref = first.result_refs[0]
@@ -97,8 +99,8 @@ async def test_followup_restores_full_previous_selection_across_worker_restart(r
 
     agent.selection_archive = SelectionArchive(service.limits, redis)
     service.repository._resident = None  # Any fresh graph lookup would fail.
-    model = install(agent, [query_action("GET result\nFilter: ram > 300",
-                                         operation="result", result_ref="previous"),
+    model = install(agent, [query_action("CALL topology.result($ref) YIELD row WHERE row.ram>300 RETURN row.host AS host,row.ram AS ram",
+                                         parameters={"ref": "previous"}),
                             finish_action(kind="table", purpose="list")])
     followup = await agent.respond("telegram:1:2:selection", "Which of those exceed 300?",
                                   request_id="second", progress_callback=(lambda event: None) if stream else None)
@@ -107,7 +109,7 @@ async def test_followup_restores_full_previous_selection_across_worker_restart(r
     archive = await agent.selection_archive.load("telegram:1:2:selection")
     assert archive["results"][original_ref] == original
     selected = archive["results"][followup.result_refs[0]]
-    assert selected["input_provenance"][0]["result_ref"] == original_ref
+    assert selected["source_dependencies"][0]["result_ref"] == original_ref
     assert selected["observations"]["groups"] == original["observations"]["groups"]
     assert selected["selection_reuse"] == {"kind": "session"}
     assert "previously selected data" in followup
@@ -127,8 +129,8 @@ async def test_followup_restores_full_previous_selection_across_worker_restart(r
 async def test_only_explicit_final_result_is_archived(runtime):
     agent, _, _, _ = runtime
     agent.settings.max_model_tool_calls = 12
-    model = install(agent, [query_action("GET hosts\nColumns: name"),
-                            query_action("GET hosts\nColumns: name\nFilter: name = beta"),
+    model = install(agent, [query_action("MATCH (h:Host) RETURN h.name AS name"),
+                            query_action("MATCH (h:Host) WHERE h.name='beta' RETURN h.name AS name"),
                             finish_action(kind="table")])
     answer = await agent.respond("telegram:1:2:final", "Show beta", request_id="final")
     archive = await agent.selection_archive.load("telegram:1:2:final")
@@ -151,7 +153,7 @@ async def test_nlp_answer_uses_same_full_delivery_and_explicit_table_policy(runt
 
 async def test_explicit_table_overrides_model_card_and_preserves_requested_values(runtime):
     agent, _, _, _ = runtime
-    install(agent, [query_action("GET hosts\nColumns: name AS host, platform"),
+    install(agent, [query_action("MATCH (h:Host) RETURN h.name AS host,h.platform AS platform"),
                     finish_action(kind="card", purpose="details")])
     answer = await agent.respond("telegram:1:2:table", "Show hosts in a table")
     assert answer.presentation["kind"] == "table"
@@ -167,26 +169,26 @@ def test_plain_model_table_does_not_infer_equality_from_rounded_strings():
 
 
 @pytest.mark.parametrize("user_text,delivery", [("RAM inventory", "page"), ("List all RAM inventory", "all")])
-async def test_terminal_extra_arguments_preserve_answer_without_repair(runtime, user_text, delivery):
+async def test_terminal_extra_arguments_require_bounded_repair(runtime, user_text, delivery):
     agent, _, _, _ = runtime
+    args = agent.standard.encode_answer_transport({"content": {"paragraphs": ["Inventory ready."]},
+        "presentation": {"kind": "table", "result_refs": ["@result"]}})
+    args.update({"urls": ["https://example.invalid"], "response_time": 0.1})
+    rejected = {"name": agent.standard.answer_transport_model.__name__, "args": args}
     finish = finish_action(kind="table", purpose="list", delivery="all")
-    finish["args"].update({"urls": ["https://example.invalid"], "response_time": 0.1})
-    finish["args"]["content"].update({"paragraphs": "Inventory ready.", "unknown": "ignored"})
-    finish["args"]["presentation"]["columns"] = [
-        {"unit": "bytes"}, {"key": "host", "label": "Host"}]
-    model = install(agent, [query_action("GET hosts\nColumns: name AS host"), finish])
+    finish["args"]["content"] = {"paragraphs": ["Inventory ready."]}
+    model = install(agent, [query_action("MATCH (h:Host) RETURN h.name AS host"), rejected, finish])
     answer = await agent.respond("telegram:1:2:normalize", user_text)
     assert all(text in answer for text in ("Inventory ready.", "alpha", "beta", "gamma"))
     assert not any(text in answer for text in ("validation error", "urls", "response_time"))
-    assert len(model._seen) == 2 and answer.delivery == delivery
+    assert len(model._seen) == 3 and answer.delivery == delivery
 
 
-async def test_inline_top_n_materializes_exact_final_rows_without_third_call(runtime):
+async def test_cypher_top_n_materializes_exact_final_rows_without_third_call(runtime):
     agent, _, _, service = runtime
     model = install(agent, [query_action(
-        "GET hosts\nColumns: name AS host, hardware.memory.usable_bytes AS ram"),
-        finish_action(kind="table", purpose="list",
-                      query="GET result\nOrderBy: ram desc\nLimit: 2")])
+        "MATCH (h:Host) RETURN h.name AS host,h.hardware.memory.usable_bytes AS ram ORDER BY ram DESC LIMIT 2"),
+        finish_action(kind="table", purpose="list")])
     answer = await agent.respond("telegram:1:2:top", "Show the two largest hosts")
     assert "alpha" in answer and "beta" in answer and "gamma" not in answer
     archive = await agent.selection_archive.load("telegram:1:2:top")
@@ -196,15 +198,14 @@ async def test_inline_top_n_materializes_exact_final_rows_without_third_call(run
     assert len(model._seen) == 2 and not service.results
 
 
-async def test_inline_stats_facts_are_computed_and_archived_without_rows(runtime):
+async def test_cypher_stats_facts_are_computed_and_archived_without_rows(runtime):
     agent, _, _, _ = runtime
-    finish = finish_action(kind="text", purpose="overview", include_rows=False,
-                          query="GET result\nStats: sum ram AS total_bytes\nStats: avg ram AS average_bytes")
+    finish = finish_action(kind="text", purpose="overview", include_rows=False)
     finish["args"]["content"]["facts"] = [
         {"result_ref": "@result", "key": "rows.0.total_bytes", "label": "Total", "unit": "bytes", "display_unit": "bytes"},
         {"result_ref": "@result", "key": "rows.0.average_bytes", "label": "Average", "unit": "bytes", "display_unit": "bytes"}]
     model = install(agent, [query_action(
-        "GET hosts\nColumns: name AS host, hardware.memory.usable_bytes AS ram"), finish])
+        "MATCH (h:Host) RETURN sum(h.hardware.memory.usable_bytes) AS total_bytes,avg(h.hardware.memory.usable_bytes) AS average_bytes"), finish])
     answer = await agent.respond("telegram:1:2:stats", "Total and average RAM?")
     assert "768 bytes" in answer and "256.0 bytes" in answer
     assert "alpha" not in answer and "beta" not in answer and len(model._seen) == 2

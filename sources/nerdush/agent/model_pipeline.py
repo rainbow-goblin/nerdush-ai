@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
+from langchain.agents.structured_output import StructuredOutputError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langgraph.errors import GraphBubbleUp
@@ -16,7 +17,7 @@ from nerdush.observability import (
     current_request_id,
     record_model_attempt,
 )
-from nerdush.tool_runtime import current_tool_state
+from nerdush.tool_runtime import current_tool_state, lookup_entry
 
 from .budget_middleware import ModelInputBudgetExceeded, ModelInputBudgetMiddleware
 from .output_sanitization import sanitize_model_response
@@ -32,6 +33,14 @@ _MODEL_CONNECTION_KEY = "nerdush_model_connection"
 
 class ModelOutputMissing(RuntimeError):
     """The provider returned no usable assistant response."""
+
+
+class AnswerStructureError(ValueError):
+    """Carry the completed tool transcript into bounded answer repair."""
+
+    def __init__(self, messages, reason="structured_answer_required"):
+        super().__init__(reason)
+        self.messages = messages
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +122,43 @@ def _fit_tool_messages(messages: list, budget: ModelInputBudgetMiddleware) -> li
         except (TypeError, ValueError):
             decoded = None
         if isinstance(decoded, dict):
+            if tool_name == "query_infrastructure":
+                from .infrastructure_delivery import retained_result_delivery
+                from .paging import estimate_tokens
+                entry = None
+                for saved in state.entries.values():
+                    if saved.name != tool_name:
+                        continue
+                    try:
+                        original = json.loads(saved.payload)
+                    except (TypeError, ValueError):
+                        continue
+                    if (saved.payload == content or isinstance(original, dict) and decoded.get("result_ref")
+                            and original.get("result_ref") == decoded["result_ref"]):
+                        entry = saved
+                        break
+                if entry is None and state.interface_standard is not None:
+                    call = next((call for previous in reversed(result[:index]) if isinstance(previous, AIMessage)
+                                 for call in previous.tool_calls if call.get("id") == message.tool_call_id), None)
+                    if call is not None:
+                        try:
+                            entry = lookup_entry(tool_name, state.interface_standard.resolve_call(tool_name, call["args"]))
+                        except (TypeError, ValueError):
+                            pass
+                if entry is not None:
+                    desired = estimate_tokens(content, chars_per_token=state.chars_per_token) - (
+                        target - budget.remaining_tokens(result))
+                    try:
+                        replacement = retained_result_delivery(content, entry, state,
+                                                               available_tokens=max(0, desired))
+                    except ModelInputBudgetExceeded:
+                        # Preserve the standard envelope; the normal final budget
+                        # check reports an impossible input size explicitly.
+                        continue
+                    result[index] = message.model_copy(update={"content": replacement})
+                    continue
+                # An infrastructure envelope must never become a legacy stub.
+                continue
             if decoded.get("evidence_ref"):
                 refs.append(str(decoded["evidence_ref"]))
             loaded = decoded.get("loaded", [])
@@ -161,6 +207,8 @@ def _response_ai_message(response: ModelResponse) -> AIMessage | None:
 
 # Ensure response present.
 def _ensure_response_present(response: ModelResponse) -> None:
+    if response.structured_response is not None:
+        return
     message = _response_ai_message(response)
     if message is None:
         raise ModelOutputMissing("model call returned no assistant message")
@@ -225,6 +273,7 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
         *,
         budget_settings: ConversationSegmentSettings,
         tools: list,
+        answer_schema: type | None = None,
         retry_settings: RetrySettings | None = None,
     ) -> None:
         super().__init__()
@@ -233,6 +282,7 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
         self.candidates = list(candidates)
         self.budget_settings = budget_settings
         self.retry_settings = retry_settings or RetrySettings(provider_max_attempts=1)
+        self.answer_schema = answer_schema
     # Produce awrap model call for the agent's evidence workflow.
     async def awrap_model_call(
         self,
@@ -249,7 +299,7 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                                         reason=classify_failure(last_exception, component="provider").code):
                     pass
             budget = ModelInputBudgetMiddleware(
-                self.budget_settings, request.tools, context_length=candidate.context_length,
+                self.budget_settings, [*request.tools, *([self.answer_schema] if self.answer_schema else [])], context_length=candidate.context_length,
                 max_output_tokens=candidate.max_output_tokens)
             messages = _candidate_messages(
                 request.messages,
@@ -298,9 +348,26 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                 with progress_operation("model_call", model=call_candidate.api_model_name or call_candidate.model_name,
                                         connection=call_candidate.connection_name, call=model_call_index,
                                         attempt=provider_attempt) as measured:
-                    response = sanitize_model_response(await handler(bound_request))
+                    try:
+                        response = sanitize_model_response(await handler(bound_request))
+                    except StructuredOutputError as exc:
+                        raw = getattr(exc, "ai_message", None)
+                        rejected = AIMessage(content=json.dumps({"rejected_answer":
+                            raw.tool_calls if raw is not None and raw.tool_calls else getattr(raw, "content", "")},
+                            ensure_ascii=False))
+                        raise AnswerStructureError([*bound_request.messages, rejected],
+                                                   "invalid_structured_answer") from exc
                     _ensure_response_present(response)
                     message = _response_ai_message(response)
+                    if response.structured_response is not None and message is not None and any(
+                            call["name"] in {getattr(tool, "name", "") for tool in bound_request.tools}
+                            for call in message.tool_calls):
+                        raise AnswerStructureError([*bound_request.messages,
+                                                    AIMessage(content="Final answer mixed with data acquisition.")],
+                                                   "final_answer_must_follow_data_tools")
+                    if (bound_request.response_format is not None and response.structured_response is None
+                            and message is not None and not message.tool_calls):
+                        raise AnswerStructureError([*bound_request.messages, *response.result])
                     measured["tools"] = len(message.tool_calls) if message else 0
                     return response
 

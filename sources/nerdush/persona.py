@@ -32,6 +32,7 @@ class PersonaSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     enabled: bool = False
+    include_catalog_in_prompt: bool = False
     catalog_file: str | None = None
     styles_file: str | None = None
     answer_file: str | None = None
@@ -79,7 +80,8 @@ class PersonaSettings(BaseModel):
 
     def execution_prompt(self, base: str, resolved: dict) -> str:
         """Supply YAML-owned guidance and selected profiles before the answer standard."""
-        guidance = "\n".join(filter(None, [self.execution_guidance, self.task_catalog()]))
+        guidance = "\n".join(filter(None, [self.execution_guidance,
+                                         self.task_catalog() if self.include_catalog_in_prompt else ""]))
         profiles = [self.roles[resolved["role"]].prompt] if resolved["role"] in self.roles else []
         if resolved["style"] in self.styles:
             profiles.append(self.styles[resolved["style"]].prompt)
@@ -87,7 +89,8 @@ class PersonaSettings(BaseModel):
 
     def execution_components(self, resolved: dict) -> list[dict]:
         """Describe only the selected profiles, in the exact execution order."""
-        guidance = "\n".join(filter(None, [self.execution_guidance, self.task_catalog()]))
+        guidance = "\n".join(filter(None, [self.execution_guidance,
+                                         self.task_catalog() if self.include_catalog_in_prompt else ""]))
         component = prompt_component(
             self.guidance_component.get("source", "persona.catalog"),
             guidance,

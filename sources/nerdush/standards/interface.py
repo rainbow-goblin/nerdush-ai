@@ -102,6 +102,82 @@ class InterfaceStandard:
         self.observation_model = self.models["Observation"]
         self.forms = AnswerForms(self)
         self.lql = deepcopy(self.document.get("lql", {}))
+        self.answer_transport_model = self._build_answer_transport()
+
+    def _build_answer_transport(self) -> type[BaseModel]:
+        """Derive a closed, required-field wire schema from the shared declarations.
+
+        Dynamic maps become key/value arrays. Runtime diagnostics are excluded by
+        the YAML projection, not redeclared as model-authored evidence.
+        """
+        projection = self.document["model_answer"]
+        cache = {}
+
+        def annotation(spec, path):
+            if "ref" in spec:
+                value = model(spec["ref"])
+            elif spec.get("type") == "array":
+                value = list[annotation(spec["items"], path + "Item")]
+            elif spec.get("type") == "map":
+                item = create_model(path + "Entry", __config__=ConfigDict(extra="forbid"),
+                                    key=(str, ...), value=(annotation(spec["values"], path + "Value"), ...))
+                value = list[item]
+            else:
+                value = self._annotation(spec)
+            return value | None if spec.get("nullable") else value
+
+        def model(name):
+            if name in cache:
+                return cache[name]
+            specs = self._fields(name)
+            if name == projection["schema"]:
+                specs = {key: specs[key] for key in projection["fields"]}
+            fields = {}
+            for key, spec in specs.items():
+                # Constraints unsupported by strict providers are validated again
+                # by the authoritative internal model after wire decoding.
+                fields[key] = (annotation(spec, name + key.title()),
+                               Field(description=spec.get("description")))
+            cache[name] = create_model(name + "Transport", __config__=ConfigDict(extra="forbid"),
+                                       __module__=__name__,
+                                       __doc__=projection["description"] if name == projection["schema"] else None,
+                                       **fields)
+            return cache[name]
+
+        return model(projection["schema"])
+
+    def _answer_wire_value(self, spec: dict, value, *, decode: bool):
+        if value is None:
+            return None
+        if "ref" in spec:
+            specs = self._fields(spec["ref"])
+            return {key: self._answer_wire_value(specs[key], item, decode=decode)
+                    for key, item in value.items() if key in specs}
+        if spec.get("type") == "array":
+            return [self._answer_wire_value(spec["items"], item, decode=decode) for item in value]
+        if spec.get("type") == "map":
+            if decode:
+                keys = [item["key"] for item in value]
+                if len(set(keys)) != len(keys):
+                    raise ValueError("duplicate_answer_map_key")
+                return {item["key"]: self._answer_wire_value(spec["values"], item["value"], decode=True)
+                        for item in value}
+            return [{"key": key, "value": self._answer_wire_value(spec["values"], item, decode=False)}
+                    for key, item in value.items()]
+        return value
+
+    def encode_answer_transport(self, value) -> dict:
+        """Encode a validated internal draft for provider tests and adapters."""
+        draft = self.answer_model.model_validate(value).model_dump()
+        spec = self.document["model_answer"]
+        return self._answer_wire_value({"ref": spec["schema"]},
+                                      {key: draft[key] for key in spec["fields"]}, decode=False)
+
+    def decode_answer_transport(self, value) -> BaseModel:
+        """Validate the wire shape and recover the single internal AnswerDraft."""
+        value = self.answer_transport_model.model_validate(value).model_dump()
+        decoded = self._answer_wire_value({"ref": self.document["model_answer"]["schema"]}, value, decode=True)
+        return self.answer_model.model_validate(decoded)
 
     def choices(self, name: str) -> list[str]:
         """Return a copy of the single declared enum, preventing accidental mutation."""

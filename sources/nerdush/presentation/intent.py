@@ -11,6 +11,10 @@ def request_matches(text: str, patterns: list[str]) -> bool:
 
 
 def authorize_delivery(text: str, formats) -> str:
-    """Full delivery requires an explicit instruction in the original user message."""
-    return "all" if request_matches(
-        text, formats.table_rendering.full_delivery_patterns) else "page"
+    """Apply configured delivery defaults to an explicitly requested selection."""
+    policy = formats.table_rendering
+    if request_matches(text, policy.full_delivery_patterns):
+        return "all"
+    if request_matches(text, [*policy.preserve_columns_patterns, *policy.require_rows_patterns]):
+        return policy.default_table_delivery
+    return "page"

@@ -76,6 +76,7 @@ def test_next_25_then_all_has_exact_ranges_and_never_calls_agent():
 def test_large_result_asks_before_sending_rows_and_reuses_retained_selection():
     async def exercise():
         message, update, context, container, runtime = environment()
+        container.settings.telegram.message_formats.table_rendering.auto_continue_all = False
         assert not await _deliver_reply(update, context=context, container=container, text=table(1000))
         pending = runtime.pending_reply("telegram:123:0:456")
         assert (pending.total, pending.shown) == (1000, 0)

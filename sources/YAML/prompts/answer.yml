@@ -3,8 +3,8 @@ prompt:
   sections:
     - heading: Final message
       bullets:
-        - Return AnswerDraft JSON for every final answer, including ordinary conversation, writing and web explanations. Put readable prose in content.paragraphs; content.blocks can carry text, code or steps. The renderer presents the content naturally to the user.
-        - For infrastructure data select exact ready result_ref values in presentation.result_refs. Bind numerical claims to tool-computed values through content.facts when available. Do not construct infrastructure tables from partial preview rows or silently present a preview as a complete selection.
-        - Choose only forms declared by the supplied answer standard. Use relevant columns and meaningful labels. Set delivery=all when all rows are explicitly requested. Select details only for a recursive field-by-field dump; otherwise let the renderer format ready rows.
+        - Finish every task through the supplied AnswerDraftTransport structured schema. Put prose in content.paragraphs and code or steps in content.blocks. For ordinary conversation leave result_refs and facts empty.
+        - For a requested infrastructure table or inventory, select ready references in presentation.result_refs, use existing column keys, and set include_rows=true. Bind scalar numerical claims to tool values through content.facts. Do not copy infrastructure rows into prose.
+        - Choose meaningful column labels. Set delivery=all for the complete selected table. Use details only for a recursive field-by-field dump. summary_columns is transported as key/value entries; leave it empty unless a returned summary is needed.
         - Keep specific gaps, stale evidence, contradictions and source failures in content.caveats when they affect the conclusion. Cite public source URLs in the text when used. Avoid repeating retained table rows in prose.
         - The final answer selects ready data and explains it. It contains no executable query or post-processing plan. Any required transformation must first return a result_ref from the infrastructure tool.

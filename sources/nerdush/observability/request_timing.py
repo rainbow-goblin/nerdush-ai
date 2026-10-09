@@ -14,6 +14,7 @@ class RequestTiming:
     phases: dict[str, float] = field(default_factory=dict)
     total_seconds: float | None = None
     success: bool | None = None
+    answer_contract: dict[str, object] = field(default_factory=dict)
 
     # Add the requested value.
     def add(self, phase: str, seconds: float) -> None:
@@ -56,6 +57,14 @@ class RequestTimingRegistry:
             self._completed.append(item)
             return item
 
+    def record_answer(self, request_id: str, *, completion_status: str, answer_repairs: int, rendered_rows: int) -> None:
+        """Distinguish successful turn persistence from successful answer assembly."""
+        with self._lock:
+            item = self._active.get(request_id)
+            if item is not None:
+                item.answer_contract = {"completion_status": completion_status,
+                                        "answer_repairs": answer_repairs, "rendered_rows": rendered_rows}
+
     # Produce recent for request diagnostics.
     def recent(self, limit: int = 10) -> tuple[RequestTiming, ...]:
         if limit < 1:
@@ -70,6 +79,8 @@ class RequestTimingRegistry:
             return {
                 "observed": len(items),
                 "failed": sum(item.success is False for item in items),
+                "contract_failed": sum(item.answer_contract.get("completion_status") == "failed" for item in items),
+                "last_answer_contract": dict(items[-1].answer_contract) if items else {},
                 "last_failed_request_id": next(
                     (item.request_id for item in reversed(items) if item.success is False),
                     "",

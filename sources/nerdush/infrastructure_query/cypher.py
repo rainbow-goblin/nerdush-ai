@@ -238,6 +238,8 @@ class CypherRequest:
             for source in item.get("source_attempts", []))) or (["resident"] if self.uses_resident else [])
         result["source_dependencies"] = [{"result_ref": item.get("result_ref"), "source": item.get("source")}
                                          for item in self.inputs]
+        if any(item.get("selection_reuse") for item in self.inputs):
+            result["selection_reuse"] = {"kind": "session"}
         if self.resident and self.uses_resident:
             result["generation"] = self.resident.generation
             failures = getattr(self.resident.snapshot, "source_failures", {})
@@ -271,6 +273,15 @@ class CypherRequest:
         """Preserve every operand's origin through filtering, joining and aggregation."""
         observations = result["observations"]
         observations.setdefault("row_overrides", {})
+        if self.inputs and not self.uses_resident:
+            # Local transformations and source projections inherit actual input
+            # observations; executing them is not another inventory observation.
+            observations["groups"] = {}
+            observations["default_evidence_ids"] = list(dict.fromkeys(
+                reference for item in self.inputs
+                for reference in item.get("observations", {}).get("default_evidence_ids", [])))
+            for override in observations["row_overrides"].values():
+                override.pop("evidence_ids", None)
         for item in self.inputs:
             observations["groups"].update(deepcopy(item.get("observations", {}).get("groups", {})))
         origins = {}
@@ -315,7 +326,7 @@ class CypherRequest:
             ids, _ = references(frame.selection)
             selection_ids.extend(ids)
         attach(result, self.service.graph.observation_policy, static_cells)
-        observations["selection"] = {"evidence_ids": list(dict.fromkeys(selection_ids))}
+        observations.setdefault("selection", {})["evidence_ids"] = list(dict.fromkeys(selection_ids))
         observations["assessments"] = assess_groups(observations["groups"])
 
 

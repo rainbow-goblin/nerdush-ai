@@ -604,6 +604,10 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         llm_calls=llm_calls, total_tokens=total_tokens, prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens, cached_tokens=cached_tokens, cache_ratio=cache_ratio,
         cache_class=cache_class, uncached_tokens=uncached_tokens, prompt_volume=prompt_volume,
+        answer_contract=formats.render("commands.answer_contract", failed=recent_attempts.get("contract_failed", 0),
+            status=recent_attempts.get("last_answer_contract", {}).get("completion_status", "n/a"),
+            repairs=recent_attempts.get("last_answer_contract", {}).get("answer_repairs", 0),
+            rows=recent_attempts.get("last_answer_contract", {}).get("rendered_rows", 0)),
         last_model=last_model,
         last_total=last_total, last_prompt=last_prompt, last_cached=last_cached,
         last_ratio=last_ratio, last_completion=last_completion, active_requests=formats.separators['line'].join(request_lines)), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
@@ -1688,7 +1692,7 @@ async def _send_reply_page(update: Update, text: str, timeout: float, formats: M
             markdown_to_plain_text(text), **kwargs)
 
 
-async def _send_pending(update: Update, reply: PendingReply, count: int | None,
+async def _send_pending_batch(update: Update, reply: PendingReply, count: int | None,
                         timeout: float) -> None:
     """Bound every send batch, retaining atomic-row fragments and interrupting waits."""
     limit = reply.formats.table_rendering.max_messages_per_batch
@@ -1732,6 +1736,19 @@ async def _send_pending(update: Update, reply: PendingReply, count: int | None,
             if isinstance(message_id, int):
                 reply.message_ids.append(message_id)
             sent_count += 1
+
+
+async def _send_pending(update: Update, reply: PendingReply, count: int | None,
+                        timeout: float) -> None:
+    """Complete an all request in cancellable batches; retain explicit pages."""
+    while True:
+        before = (reply.position, len(reply.fragments), len(reply.observation_fragments), len(reply.message_ids))
+        await _send_pending_batch(update, reply, count, timeout)
+        after = (reply.position, len(reply.fragments), len(reply.observation_fragments), len(reply.message_ids))
+        if (reply.complete or reply.cancel_event.is_set() or count is not None
+                or not reply.formats.table_rendering.auto_continue_all or before == after):
+            break
+        await asyncio.sleep(0)
     if not reply.complete and not reply.cancel_event.is_set():
         _, _, _, _, _, next_label, all_label, _ = labels(reply.language, reply.formats)
         if reply.large_selection and reply.shown == 0:
@@ -1805,13 +1822,13 @@ async def _deliver_reply(update: Update, *, context, container, text: str,
             max_results=setting("reply_pending_max_results"))
     # Deliver a useful initial prose section; tables continue counting exact rows.
     count = None if reply.delivery == "all" else reply.page_rows if reply.tabular else setting("reply_prose_page_blocks")
-    if runtime is not None and reply.large_selection:
+    if runtime is not None and reply.large_selection and reply.delivery != "all":
         count = 0
     await _send_pending(update, reply, count if runtime is not None else None,
                         setting("reply_timeout_seconds"))
     if reply.complete and runtime is not None:
         runtime.clear_reply(_conversation_id(update))
-    logger.info("TELEGRAM_DELIVERY %s", json.dumps({"response_chars": len(text),
+    logger.info("TELEGRAM_DELIVERY %s", json.dumps({"request_id": request_id, "response_chars": len(text),
         "delivery_mode": "chat" if reply.complete else "chat_paged",
         "total_rows_or_blocks": reply.total, "shown_rows_or_blocks": reply.shown,
         "source": "agent" if request_id else "deterministic"}))

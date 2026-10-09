@@ -1,14 +1,15 @@
 # Nerdush AI
 
-Version **1.0.90** reads infrastructure inventory directly from the resident
+Version **1.0.91** reads infrastructure inventory directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
 The existing NLP action IDs execute through these same data sources. Unmatched
-requests use the semantic intent cache and optional classifier, then one primary
-model/tool loop with ordered provider fallback. Role and style do not select data
-tools. The primary model can correct routing with `request_tools` inside the same
-turn; ordinary conversation makes no data call and needs no JSON envelope.
+requests use the primary model/tool loop with ordered provider fallback. Role and
+style do not select data tools. Model final answers use a structured schema
+derived from the shared YAML standard; the renderer presents ordinary prose
+naturally. Infrastructure references, columns and requested row delivery are
+checked before rendering, with bounded correction of invalid answers.
 
 ## Queries and results
 
@@ -30,13 +31,15 @@ Alphabetical classification uses declared machine_type, device_type and
 checkmk_address fields. Label/equality indexes are reused; all computations
 preserve null uncertainty and original per-cell source evidence.
 See [the Cypher reference](sources/docs/cypher.md) and
-[release 1.0.90](sources/docs/releases/1.0.90.md).
+[release 1.0.91](sources/docs/releases/1.0.91.md).
 
 Complete selections are retained by request-scoped `result_ref`; model preview
 limits do not reduce the displayed selection. Telegram monitoring output uses
 compact blockquotes: state circle, host, age and service/details. Paging waits for
-an explicit continuation and uses retained rows without another model/source call.
-Other inventory tables keep their existing formatting.
+an explicit continuation in page mode and uses retained rows without another
+model/source call. Explicit table/inventory requests default to complete delivery
+in cancellable batches, independently of model preview size. Delivery policy and
+automatic continuation are configurable in `YAML/presentation/telegram.yml`.
 
 ## Configuration and deployment
 
@@ -77,4 +80,3 @@ sessions, semantic cache, checkpoints and persistence remain.
 - [Collector declarations and source graph](sources/docs/topology-sources.md)
 - [Topology declaration](sources/YAML/README.md)
 - [Prompt layers](sources/prompts/README.md)
-

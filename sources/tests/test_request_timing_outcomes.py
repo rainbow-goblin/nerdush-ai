@@ -10,5 +10,6 @@ def test_failed_request_is_visible_without_persisted_turn() -> None:
     registry.finish("successful-request", success=True)
     assert registry.thread_summary("thread:1") == {
         "observed": 2, "failed": 1,
+        "contract_failed": 0, "last_answer_contract": {},
         "last_failed_request_id": "failed-request",
     }

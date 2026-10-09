@@ -40,6 +40,34 @@ def test_schema_changes_propagate_without_python_field_lists(tmp_path):
     schema = standard.answer_model.model_json_schema()
     assert "caption" in schema["$defs"]["Presentation"]["properties"]
     assert "compact" in schema["$defs"]["Presentation"]["properties"]["kind"]["enum"]
+    wire = standard.answer_transport_model.model_json_schema()
+    assert "caption" in wire["$defs"]["PresentationTransport"]["properties"]
+    assert "compact" in wire["$defs"]["PresentationTransport"]["properties"]["kind"]["enum"]
+
+
+def test_answer_transport_is_closed_required_and_roundtrips_dynamic_maps():
+    standard = load_standard(STANDARD, configured_defaults())
+    draft = standard.answer_model.model_validate({"presentation": {"summary_columns": {
+        "fleet": [{"key": "host", "label": "Host"}]}}, "content": {"paragraphs": ["Evidence"]}})
+    wire = standard.encode_answer_transport(draft.model_dump())
+    assert wire["presentation"]["summary_columns"][0]["key"] == "fleet"
+    assert standard.decode_answer_transport(wire) == draft
+
+    def closed(node):
+        if isinstance(node, dict):
+            if node.get("type") == "object":
+                assert node["additionalProperties"] is False
+                assert set(node["required"]) == set(node["properties"])
+            assert "default" not in node
+            for value in node.values():
+                closed(value)
+        elif isinstance(node, list):
+            for value in node:
+                closed(value)
+    closed(standard.answer_transport_model.model_json_schema())
+    wire["presentation"]["summary_columns"].append(deepcopy(wire["presentation"]["summary_columns"][0]))
+    with pytest.raises(ValueError, match="duplicate_answer_map_key"):
+        standard.decode_answer_transport(wire)
 
 
 def test_unknown_forms_preserve_content_and_original_diagnostics():

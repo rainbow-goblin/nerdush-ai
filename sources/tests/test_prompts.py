@@ -53,10 +53,10 @@ def test_fireworks_reasoning_is_explicit_not_inferred(monkeypatch) -> None:
 def test_profiles_share_one_valid_multilingual_answer_contract(name):
     root = Path(__file__).parents[1] / "YAML/prompts"
     text = compose_prompt_files([f"{name}.yml", "answer.yml"], relative_to=root)
-    assert text.count("# Nerdush answer contract") == 1
+    assert text.count("# Shared answer standard") == 1
     rendered = load_prompt_file(root / "answer.yml")
-    assert "Do not wrap those answers in JSON" in rendered
-    assert "result_ref" in rendered and "supplied infrastructure and web tools" in rendered
+    assert "structured schema" in rendered
+    assert "result_ref" in rendered and "content.paragraphs" in rendered
 
 
 def test_prompt_includes_report_cycles(tmp_path):
@@ -80,11 +80,9 @@ def test_loaded_executor_has_integrated_understanding_before_execution(monkeypat
     settings = load_settings(root / "config.yml")
     for level in ("E0", "E1", "E2"):
         prompt = settings.llm.defaults.execution_levels[level].system_prompt
-        assert prompt.index("Understand before acting or answering") < prompt.index(f"# Nerdush {level}")
+        assert prompt.index("Understand the request within this execution") < prompt.index(f"# {level}")
         assert "ROUTING ONLY" not in prompt
         assert "recommended_conversation_level" not in prompt
-        assert "Do not emit a separate classification" in prompt
-        assert "continuation that depends on prior dialogue" in prompt
-        for language in ("EN", "RU", "HE", "ES", "PT"):
-            assert f"{language}:" in prompt
+        assert "Do not emit separate classification" in prompt
+        assert "A continuation inherits only the relevant earlier selection" in prompt
     assert not hasattr(settings.llm.defaults, "routing_prompt")

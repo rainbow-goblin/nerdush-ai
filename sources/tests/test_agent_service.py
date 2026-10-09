@@ -39,14 +39,34 @@ class ScriptedModel(BaseChatModel):
     preview_size: int | None = None
     query_plan: dict | None = None
     answer_presentation: dict | None = None
+    unstructured_reply: bool = False
+    repair_answer: bool = False
     _seen: list = PrivateAttr(default_factory=list)
+    _standard: object = PrivateAttr(default=None)
+    _bound_tools: list = PrivateAttr(default_factory=list)
+    _bind_options: dict = PrivateAttr(default_factory=dict)
 
     @property
     def _llm_type(self):
         return "scripted-e0"
 
     def bind_tools(self, tools, **kwargs):
+        self._bound_tools = tools
+        self._bind_options = kwargs
         return self
+
+    def _final_message(self, draft):
+        if self._standard is None:
+            self._standard = load_settings(Path(__file__).parents[1] / "config.yml").agent.interface_standard
+        try:
+            args = self._standard.encode_answer_transport(draft)
+        except ValueError:
+            args = self._standard.encode_answer_transport(self._standard.normalize_answer(draft).model_dump())
+            if draft.get("presentation", {}).get("kind"):
+                args["presentation"]["kind"] = draft["presentation"]["kind"]
+        return AIMessage(content="", tool_calls=[{
+            "name": self._standard.answer_transport_model.__name__, "id": "answer",
+            "args": args}])
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         self._seen.append(list(messages))
@@ -56,19 +76,31 @@ class ScriptedModel(BaseChatModel):
                 "query": "MATCH (h:Host) RETURN h.name AS host,h.hardware.memory.usable_bytes AS ram ORDER BY host"}
             arguments = {"query": plan["query"]}
             message = AIMessage(content="", tool_calls=[{"name": "query_infrastructure", "id": "q1", "args": arguments}])
-        elif self.plain_reply:
-            message = AIMessage(content=self.plain_reply)
+        elif self.plain_reply and not (self.repair_answer and any(
+                isinstance(m, HumanMessage) and "final answer contract failed" in str(m.content) for m in messages)):
+            if self.unstructured_reply or isinstance(self.plain_reply, str) and self.plain_reply.startswith('{"content":') and not self.plain_reply.endswith("}"):
+                message = AIMessage(content=self.plain_reply)
+            else:
+                try:
+                    draft = json.loads(self.plain_reply) if isinstance(self.plain_reply, str) else None
+                except ValueError:
+                    draft = None
+                if not isinstance(draft, dict):
+                    text = self.plain_reply if isinstance(self.plain_reply, str) else "\n".join(block.get("text", "") for block in self.plain_reply)
+                    draft = {"content": {"paragraphs": [text]}}
+                message = self._final_message(draft)
         elif self.malformed:
             message = AIMessage(content="<b>not the requested contract</b>")
         elif self.query:
-            payload = json.loads(next(m.content for m in reversed(messages) if isinstance(m, ToolMessage)))
-            message = AIMessage(content=json.dumps({
+            payload = json.loads(next(m.content for m in reversed(messages)
+                                      if isinstance(m, ToolMessage) and m.name == "query_infrastructure"))
+            message = self._final_message({
                 "content": {"paragraphs": ["SQL values."]},
                 "presentation": {"kind": "table", "result_refs": [payload["result_ref"]],
                     **(self.answer_presentation or {})},
-            }))
+            })
         else:
-            message = AIMessage(content=AnswerDraft(content=AnswerContent(paragraphs=["Привет."])).model_dump_json())
+            message = self._final_message({"content": {"paragraphs": ["Привет."]}})
         return ChatResult(generations=[ChatGeneration(message=message)])
 
 
@@ -207,8 +239,8 @@ async def test_invalid_model_contract_does_not_escape_as_markup(runtime):
     agent, model, sessions, _ = runtime
     model.malformed = True
     answer = await agent.respond("telegram:1:2:s", "hello")
-    assert "not the requested contract" in answer
-    assert len(model._seen) == 1  # one substantive answer
+    assert "not the requested contract" not in answer
+    assert len(model._seen) == 2  # bounded repair, then explicit failure
     sessions.append_turn.assert_awaited_once()
 
 
@@ -329,9 +361,10 @@ async def test_conversation_does_not_accept_broken_json_as_plain_text(runtime):
 async def test_plain_infrastructure_answer_still_requires_evidence_contract(runtime):
     agent, model, _, _ = runtime
     model.plain_reply = "Every server is healthy."
+    model.unstructured_reply = True
     answer = await agent.respond("telegram:1:2:infra", "Server status")
-    assert answer == model.plain_reply
-    assert len(model._seen) == 1
+    assert model.plain_reply not in answer
+    assert len(model._seen) == 2
 
 
 async def test_unavailable_result_preserves_explanation_with_explicit_gap(runtime):
@@ -339,9 +372,8 @@ async def test_unavailable_result_preserves_explanation_with_explicit_gap(runtim
     model.plain_reply = AnswerDraft(content=AnswerContent(paragraphs=["Intro"]),
         presentation=Presentation(result_refs=["unknown-result"])).model_dump_json()
     answer = await agent.respond("telegram:1:2:bad-reference", "Who are you?")
-    assert "Intro" in answer and "unknown-result" in answer
-    assert "unavailable" in answer
-    assert len(model._seen) == 1
+    assert "Intro" not in answer and "unknown-result" not in answer
+    assert len(model._seen) == 2
 
 
 async def test_plain_markdown_link_does_not_trigger_json_repair(runtime):
@@ -373,15 +405,13 @@ async def test_structured_explanation_without_selected_refs_is_not_expanded(runt
 
 
 
-async def test_unknown_answer_form_preserves_text_refs_and_bound_fact(runtime):
-    """A form typo normalizes locally without erasing the selected evidence."""
+async def test_unknown_answer_form_is_repaired_or_fails_explicitly(runtime):
     agent, model, _, _ = runtime
     model.query = True
     model.answer_presentation = {"kind": "unsupported_form"}
     answer = await agent.respond("t", "RAM inventory")
-    assert "SQL values." in answer
-    assert all(host in answer for host in ("alpha", "beta", "gamma"))
-    assert len(model._seen) == 2
+    assert "SQL values." not in answer
+    assert len(model._seen) == 3
 
 
 async def test_presentation_only_reads_retained_results(runtime):

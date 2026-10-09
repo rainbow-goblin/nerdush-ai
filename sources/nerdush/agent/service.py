@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 
 from langchain.agents import create_agent
+from langchain.agents.structured_output import ToolStrategy
 from langchain.agents.middleware import ModelCallLimitMiddleware
 from langchain_core.messages import (
     AIMessage,
@@ -20,6 +21,7 @@ from langchain_core.messages import (
     RemoveMessage,
     SystemMessage,
 )
+from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
@@ -123,8 +125,9 @@ class AgentService(E0Nodes):
         from nerdush.memory.selections import SelectionArchive
         self.selection_archive = SelectionArchive(settings.topology2_query, getattr(sessions, "redis", None))
         self.schema_hash = hashlib.sha256(
-            (query_service.schema.description() + settings.livestatus_query.language_description
-             + str(settings.livestatus_query.enabled) + str("search_web" in tool_names)).encode()
+            json.dumps([convert_to_openai_tool(tool) for tool in
+                        [*self.model_tools, self.standard.answer_transport_model]],
+                       ensure_ascii=False, sort_keys=True).encode()
         ).hexdigest()
         self.nlp_router = nlp_router
         self.request_timings = request_timings or RequestTimingRegistry()
@@ -485,6 +488,8 @@ class AgentService(E0Nodes):
             self._agents[cache_key] = create_agent(
                 model=pipeline[0].model,
                 tools=active_tools,
+                response_format=ToolStrategy(self.settings.interface_standard.answer_transport_model,
+                                             handle_errors=False),
                 name=f"nerdush-{candidates[0].model_name}-pipeline",
                 context_schema=AgentRuntimeContext,
                 middleware=[
@@ -497,6 +502,7 @@ class AgentService(E0Nodes):
                         budget_settings=self.settings.conversation_segments,
                         retry_settings=self.resilience.retries,
                         tools=active_tools,
+                        answer_schema=self.settings.interface_standard.answer_transport_model,
                     ),
                 ],
             )

@@ -1995,9 +1995,9 @@ def load_settings(path: str | Path | None = None) -> Settings:
     agent["e0_declaration"] = declaration
     interface_components = []
     contract_prompt = load_prompt_file(declaration_path, components=interface_components)
-    answer_guide = standard.answer_guide()
-    interface_components.append(prompt_component(str(standard_path), answer_guide, kind="interface_guide"))
-    interface_prompt = contract_prompt + "\n\n" + answer_guide
+    # The actual generated answer schema is bound by create_agent. Do not send
+    # a second, internal-format type catalogue in the system prompt.
+    interface_prompt = contract_prompt
     defaults.setdefault("prompt_components", [prompt_component("llm.defaults.system_prompt", defaults["system_prompt"])])
     defaults["system_prompt"] += "\n\n" + interface_prompt
     defaults["prompt_components"].extend(interface_components)

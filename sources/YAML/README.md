@@ -3,7 +3,8 @@
 Topology2 owns its runtime code in `nerdush/topology2/` and its declarative standard
 in `YAML/`. The latter is a specification directory, not another resident
 graph: `schema.yml` defines types and meanings, while `queries.yml` defines collection
-bindings. `YAML/prompts/topology.yml` defines the direct-object query language.
+bindings. `YAML/prompts/e0_contract.yml` defines the active Cypher tool contract;
+`YAML/prompts/topology.yml` remains a compatibility description for the old tool.
 Cross-domain response rules belong in YAML prompts/configuration; Python
 contains generic execution and rendering algorithms, not hardware- or device-specific
 answer templates.
@@ -12,7 +13,7 @@ and measurements remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.90
+## Current runtime: 1.0.91
 
 Collector declarations use enrichment version 2; schema version 14 and dump
 format 8 expose `hosts.<asset>.sources.<collector>` and `resolution`. See
@@ -45,6 +46,11 @@ independent retention of each acquired result. Release
 [1.0.90](../docs/releases/1.0.90.md) adds configurable full prompt logging and
 records the loaded/rendered YAML layers and selected persona components without
 changing their instructions. See [prompt diagnostics](../docs/prompt-logging.md).
+Release [1.0.91](../docs/releases/1.0.91.md) derives the model final-answer schema
+from `standards/interface.yml`, checks selected references and requested rows,
+and completes Telegram delivery in cancellable batches. Active query examples
+belong to the infrastructure tool description; final-answer instructions belong
+to `prompts/answer.yml`. The full role/style catalogue is optional in model calls.
 
 The resident topology object supplies inventory to `query_infrastructure` using
 `MATCH`, `WHERE`, `WITH`, `RETURN` and explicit source `CALL` procedures.

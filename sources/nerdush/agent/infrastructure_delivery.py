@@ -11,6 +11,7 @@ import json
 from copy import deepcopy
 
 from nerdush.agent.paging import estimate_tokens
+from nerdush.agent.budget_middleware import ModelInputBudgetExceeded
 
 
 def retained_result_delivery(payload: str, entry, state, *, available_tokens: int) -> str:
@@ -25,7 +26,8 @@ def retained_result_delivery(payload: str, entry, state, *, available_tokens: in
     envelope = {key: deepcopy(decoded[key]) for key in policy["fields"] if key in decoded}
     envelope["rows"] = []
     preview = deepcopy(decoded["preview"])
-    preview.update(returned_rows=0, complete=False, status="partial")
+    empty_complete = bool(preview["complete"] and not decoded.get("rows", []) and preview["total_rows"] == 0)
+    preview.update(returned_rows=0, complete=empty_complete, status="complete" if empty_complete else "partial")
     envelope["preview"] = preview
     envelope.setdefault("diagnostics", []).append({
         "code": "model_preview_reduced", "path": "rows",
@@ -63,30 +65,38 @@ def retained_result_delivery(payload: str, entry, state, *, available_tokens: in
         while not fits(envelope) and observations.get("groups"):
             groups = observations["groups"]
             kept = list(groups)[:len(groups) // 2]
+            # A retained origin must not refer to an omitted parent origin.
+            while True:
+                linked = [key for key in kept if not groups[key].get("parent_evidence_id")
+                          or groups[key]["parent_evidence_id"] in kept]
+                if linked == kept:
+                    break
+                kept = linked
             observations["groups"] = {key: groups[key] for key in kept}
             observations["default_evidence_ids"] = [
                 key for key in observations.get("default_evidence_ids", []) if key in observations["groups"]
             ]
-        for key in ("scope", "missing_fields"):
+        for key in ("scope", "field_counts", "matched_field_counts"):
             if not fits(envelope):
                 envelope["coverage"].pop(key, None)
         if not fits(envelope):
             observations.pop("selection", None)
-    else:
-        # Prefix rows can accompany full metadata when they fit. No filtering,
-        # aggregation or transformation of the retained selection occurs here.
-        original_overrides = decoded.get("observations", {}).get("row_overrides", {})
-        for index, row in enumerate(decoded.get("rows", [])):
-            candidate = deepcopy(envelope)
-            candidate["rows"].append(row)
-            if str(index) in original_overrides:
-                candidate.setdefault("observations", {}).setdefault("row_overrides", {})[str(index)] = original_overrides[str(index)]
-            candidate["preview"]["returned_rows"] = len(candidate["rows"])
-            candidate["preview"]["complete"] = bool(decoded["preview"]["complete"] and len(candidate["rows"]) == len(decoded["rows"]))
-            candidate["preview"]["status"] = "complete" if candidate["preview"]["complete"] else "partial"
-            if not fits(candidate):
-                break
-            envelope = candidate
-        envelope["diagnostics"][-1]["value"]["delivered_rows"] = len(envelope["rows"])
+    if not fits(envelope):
+        raise ModelInputBudgetExceeded("remaining input budget cannot fit the infrastructure result contract")
+    # Retry rows AFTER metadata compaction too. Preview reduction never changes
+    # the retained selection, coverage or original freshness assessment.
+    original_overrides = decoded.get("observations", {}).get("row_overrides", {})
+    for index, row in enumerate(decoded.get("rows", [])):
+        candidate = deepcopy(envelope)
+        candidate["rows"].append(row)
+        if not metadata_reduced and str(index) in original_overrides:
+            candidate.setdefault("observations", {}).setdefault("row_overrides", {})[str(index)] = original_overrides[str(index)]
+        candidate["preview"]["returned_rows"] = len(candidate["rows"])
+        candidate["preview"]["complete"] = bool(decoded["preview"]["complete"] and len(candidate["rows"]) == len(decoded["rows"]))
+        candidate["preview"]["status"] = "complete" if candidate["preview"]["complete"] else "partial"
+        candidate["diagnostics"][-1]["value"]["delivered_rows"] = len(candidate["rows"])
+        if not fits(candidate):
+            break
+        envelope = candidate
     entry.model_result_complete = bool(envelope["preview"]["complete"] and not metadata_reduced)
     return encode(envelope)
