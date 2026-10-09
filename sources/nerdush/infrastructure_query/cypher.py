@@ -238,6 +238,9 @@ class CypherRequest:
         result = executor.result(frames)
         result.pop("_frames", None)
         result["columns"] = list(output)
+        for column, kind in output.items():
+            if kind in self.schema.schema.kinds and not any(row.get(column) is not None for row in result["rows"]):
+                result["column_semantics"].setdefault(column, {})["record_kind"] = kind
         result["source_attempts"] = list(dict.fromkeys(source for item in self.inputs
             for source in item.get("source_attempts", []))) or (["resident"] if self.uses_resident else [])
         result["source_dependencies"] = [{"result_ref": item.get("result_ref"), "source": item.get("source")}

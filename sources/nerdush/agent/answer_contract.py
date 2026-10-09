@@ -34,6 +34,10 @@ def selection_catalog(service, scope: str) -> list[dict]:
     results = {ref: item[2] for ref, item in service.results.items() if item[1] == scope}
     results.update(service.inherited_results.get(scope, {}))
     return [{"result_ref": ref, "columns": result.get("columns", []),
+             "scalar_keys": [key for key, value in result.get("rows", [{}])[0].items()
+                             if value is None or not isinstance(value, (dict, list)) or
+                             isinstance(value, dict) and set(value) == {"decimal"}]
+                            if len(result.get("rows", [])) == 1 else [],
              "rows": len(result.get("rows", [])),
              "execution_status": result.get("execution_status"), "availability": result.get("availability"),
              "coverage": {key: result.get("coverage", {}).get(key) for key in ("objects", "fields", "predicates")},
@@ -52,12 +56,20 @@ def validate_answer(draft, service, *, scope: str, user_text: str, formats) -> l
             selections[ref] = service.result(ref, scope=scope)
         except QueryError:
             errors.append("unknown_result_ref:" + ref)
+    for ref in {*draft.presentation.result_columns, *draft.presentation.result_titles}:
+        if ref not in draft.presentation.result_refs:
+            errors.append("unselected_result_view:" + ref)
+    selected_keys = {key for ref in draft.presentation.result_refs if ref in selections
+                     for key in [*selections[ref].get("columns", []),
+                                 *(key for row in selections[ref].get("rows", []) for key in row)]}
+    errors.extend("unknown_column:" + column.key for column in draft.presentation.columns if column.key not in selected_keys)
     for ref in draft.presentation.result_refs:
         result = selections.get(ref)
         if result is None:
             continue
         keys = set(result.get("columns", [])) | {key for row in result.get("rows", []) for key in row}
-        errors.extend("unknown_column:" + column.key for column in draft.presentation.columns if column.key not in keys)
+        columns = draft.presentation.result_columns.get(ref, [])
+        errors.extend("unknown_column:" + column.key for column in columns if column.key not in keys)
         for name, columns in draft.presentation.summary_columns.items():
             summary = result.get("summaries", {}).get(name)
             if summary is None:

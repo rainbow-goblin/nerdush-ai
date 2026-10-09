@@ -1459,6 +1459,17 @@ class LivestatusQuerySettings(BaseModel):
     max_error_bytes: int = Field(default=4096, ge=256, le=65536)
 
 
+class RecordOverviewField(BaseModel):
+    """A declared display projection, independent of model-selected aliases."""
+
+    model_config = ConfigDict(extra="forbid")
+    path: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*$")
+    labels: dict[str, str]
+    operation: Literal["value", "count"] = "value"
+    unit: Literal["bytes"] | None = None
+    display_unit: str | None = None
+
+
 class PresentationSettings(BaseModel):
     model_config = {"extra": "forbid"}
     quantity_default_display_unit: str | None = None
@@ -1468,6 +1479,7 @@ class PresentationSettings(BaseModel):
     catalog_file: str | None = None
     field_labels: dict[str, dict[str, str]] = Field(default_factory=dict)
     value_labels: dict[str, dict[str, dict[str, str]]] = Field(default_factory=dict)
+    record_overviews: dict[str, list[RecordOverviewField]] = Field(default_factory=dict)
     card_max_rows: int = Field(default=3, ge=1, le=20)
 
 
@@ -2047,4 +2059,7 @@ def load_settings(path: str | Path | None = None) -> Settings:
         QuerySchema(default_catalogue()).description().encode()
     ).hexdigest()
 
-    return Settings.model_validate(data)
+    settings = Settings.model_validate(data)
+    from nerdush.presentation.overview import validate_record_overviews
+    validate_record_overviews(settings.agent.e0.presentation, QuerySchema(default_catalogue()))
+    return settings

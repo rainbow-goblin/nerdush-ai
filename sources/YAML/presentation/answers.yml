@@ -295,3 +295,152 @@ value_labels:
       he: 🟢 OK
       es: 🟢 OK
       pt: 🟢 OK
+
+# Display-only overview projections. Explicit details keep the complete selected records.
+record_overviews:
+  Hardware:
+  - path: server.vendor
+    labels:
+      en: System vendor
+      ru: Производитель системы
+      he: יצרן המערכת
+      es: Fabricante del sistema
+      pt: Fabricante do sistema
+  - path: server.model
+    labels:
+      en: System model
+      ru: Модель системы
+      he: דגם המערכת
+      es: Modelo del sistema
+      pt: Modelo do sistema
+  - path: chassis.model
+    labels:
+      en: Chassis model
+      ru: Модель шасси
+      he: דגם מארז
+      es: Modelo de chasis
+      pt: Modelo do chassi
+  - path: cpu.model
+    labels:
+      en: CPU model
+      ru: Модель CPU
+      he: דגם CPU
+      es: Modelo de CPU
+      pt: Modelo de CPU
+  - path: cpu.sockets
+    labels:
+      en: CPU sockets
+      ru: Сокеты CPU
+      he: שקעי CPU
+      es: Sockets CPU
+      pt: Sockets CPU
+  - path: cpu.cores_per_socket
+    labels:
+      en: Cores per socket
+      ru: Ядра на сокет
+      he: ליבות לכל שקע
+      es: Núcleos por socket
+      pt: Núcleos por socket
+  - path: cpu.vcpus
+    labels:
+      en: vCPUs
+      ru: vCPU
+      he: vCPU
+      es: vCPU
+      pt: vCPU
+  - path: memory.installed_bytes
+    labels:
+      en: Installed RAM
+      ru: Установленная RAM
+      he: זיכרון מותקן
+      es: RAM instalada
+      pt: RAM instalada
+    unit: bytes
+    display_unit: GiB
+  - path: memory.usable_bytes
+    labels:
+      en: Usable RAM
+      ru: Доступная ОС RAM
+      he: זיכרון שמיש
+      es: RAM utilizable
+      pt: RAM utilizável
+    unit: bytes
+    display_unit: GiB
+  - path: disks
+    labels:
+      en: Inventoried disks
+      ru: Диски в инвентаризации
+      he: דיסקים במלאי
+      es: Discos inventariados
+      pt: Discos inventariados
+    operation: count
+  - path: gpus
+    labels:
+      en: Inventoried GPUs
+      ru: GPU в инвентаризации
+      he: מעבדי GPU במלאי
+      es: GPU inventariadas
+      pt: GPU inventariadas
+    operation: count
+  - path: ports
+    labels:
+      en: Inventoried hardware ports
+      ru: Аппаратные порты в инвентаризации
+      he: יציאות חומרה במלאי
+      es: Puertos físicos inventariados
+      pt: Portas físicas inventariadas
+    operation: count
+  Os:
+  - path: product
+    labels:
+      en: OS product
+      ru: Операционная система
+      he: מערכת הפעלה
+      es: Sistema operativo
+      pt: Sistema operacional
+  - path: version
+    labels:
+      en: OS version
+      ru: Версия ОС
+      he: גרסת מערכת הפעלה
+      es: Versión de SO
+      pt: Versão do SO
+  - path: kernel
+    labels:
+      en: Kernel
+      ru: Ядро ОС
+      he: ליבה
+      es: Kernel
+      pt: Kernel
+  NetworkSection:
+  - path: interfaces
+    labels:
+      en: Inventoried L3 interfaces
+      ru: L3-интерфейсы в инвентаризации
+      he: ממשקי L3 במלאי
+      es: Interfaces L3 inventariadas
+      pt: Interfaces L3 inventariadas
+    operation: count
+  - path: routes
+    labels:
+      en: Inventoried routes
+      ru: Маршруты в инвентаризации
+      he: נתיבים במלאי
+      es: Rutas inventariadas
+      pt: Rotas inventariadas
+    operation: count
+  - path: vlans
+    labels:
+      en: Inventoried VLANs
+      ru: VLAN в инвентаризации
+      he: רשתות VLAN במלאי
+      es: VLAN inventariadas
+      pt: VLAN inventariadas
+    operation: count
+  - path: dns_servers
+    labels:
+      en: DNS servers
+      ru: DNS-серверы
+      he: שרתי DNS
+      es: Servidores DNS
+      pt: Servidores DNS

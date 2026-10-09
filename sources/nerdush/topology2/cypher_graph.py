@@ -143,7 +143,7 @@ class GraphView:
         if value is None:
             return None
         if origin is None and host is not None:
-            uid = ("resident", member(host, "asset") or member(host, "name"), path)
+            uid = ("resident", id(host), path)
         elif origin is None:
             uid = ("resident", kind, id(value), key)
         if uid not in self.nodes:
@@ -175,9 +175,9 @@ class GraphView:
                 self.budget.check()
                 if item is None:
                     continue
-                host = item if child_kind == "Host" else value.host
+                host = item if child_kind in {"Host", "MonitoringTarget"} else value.host
                 path = ".".join(x for x in (value.path, name, str(key) if collection else "") if x)
-                if value.kind == "Snapshot" and child_kind == "Host":
+                if value.kind == "Snapshot" and child_kind in {"Host", "MonitoringTarget"}:
                     path = ""
                 uid = (*value.uid, name, key) if collection else (*value.uid, name)
                 result.append(self.node(child_kind, item, uid, key, path, host, value.origin))
@@ -206,6 +206,39 @@ class GraphView:
         """Exclude source copies from unbound canonical inventory label scans."""
         return not any(part in {"sources", "extensions", "resolution"} for part in path.split("."))
 
+    def label_paths(self, label, canonical_only):
+        """Prove whole-label index coverage from declared paths, not observed rows."""
+        def children(kind):
+            for name, spec in self.schema.kinds.get(kind, {}).get("fields", {}).items():
+                if canonical_only and not self.canonical(name):
+                    continue
+                declared = spec["type"].removesuffix("?")
+                collection = collection_type(declared)
+                child = collection[1] if collection else declared
+                if child in self.schema.kinds and child != "AssetSet":
+                    yield name, child
+
+        def reachable(kind, parents=frozenset()):
+            if kind == label:
+                return True
+            return kind not in parents and any(reachable(child, parents | {kind}) for _, child in children(kind))
+
+        paths, recursive = set(), False
+        def visit(kind, path="", parents=frozenset()):
+            nonlocal recursive
+            self.budget.check()
+            if not reachable(kind):
+                return
+            if kind in parents:
+                recursive = True
+                return
+            if kind == label:
+                paths.add(path)
+            for name, child in children(kind):
+                visit(child, ".".join(part for part in (path, name) if part), parents | {kind})
+        visit("Snapshot")
+        return None if recursive else paths, reachable
+
     def scan(self, label=None):
         """Consume ready scope indexes; fallback traverses only declared typed records."""
         key = label or "*"
@@ -217,16 +250,19 @@ class GraphView:
             return [self.root]
         bundle = getattr(self.snapshot, "indexes", None)
         nodes = []
-        indexed_labels = {"Host", "MonitoringTarget", "Port", "Interface", "Disk", "Gpu", "Subnet"}
-        if bundle is not None and label in indexed_labels and any(scope.kind == label for scope in bundle.scopes.values()):
+        canonical_only = label not in {"SourceEvidence", "SourcePatch", "SourceMetadata", "SourceCoverage", "ExtensionSource", "ExtensionObject", "ExtensionValue", "Resolution", "ResolutionBranch", "SourceOrigin", "SourceConflict"}
+        paths, reachable = self.label_paths(label, canonical_only) if label else (None, lambda _: True)
+        indexed_paths = {path for path, scope in bundle.scopes.items()
+                         if scope.kind == label and (not canonical_only or self.canonical(path))} if bundle else set()
+        if bundle is not None and paths is not None and paths <= indexed_paths:
             for path, scope in bundle.scopes.items():
-                if scope.kind != label or (label not in {"SourceEvidence", "SourcePatch", "SourceMetadata", "SourceCoverage", "ExtensionSource", "ExtensionObject", "ExtensionValue", "Resolution", "ResolutionBranch", "SourceOrigin", "SourceConflict"} and not self.canonical(path)):
+                if path not in indexed_paths:
                     continue
                 for record, owner in scope.rows:
                     self.budget.check()
                     host = owner.host
                     location = bundle.context_paths.get(id(owner), path)
-                    uid = ("resident", getattr(host, "asset", None), path, location, str(owner.key))
+                    uid = ("resident", id(host), path, location, str(owner.key))
                     nodes.append(self.node(label, record, uid, owner.key, location, host))
             self.metrics["label_access"][key] = "scope_index"
         else:
@@ -242,12 +278,12 @@ class GraphView:
                 if label is None or node.kind == label:
                     nodes.append(node)
                 for name, spec in self.schema.kinds.get(node.kind, {}).get("fields", {}).items():
-                    if label not in {"SourceEvidence", "SourcePatch", "SourceMetadata", "SourceCoverage", "ExtensionSource", "ExtensionObject", "ExtensionValue", "Resolution", "ResolutionBranch", "SourceOrigin", "SourceConflict"} and name in {"sources", "extensions", "resolution"}:
+                    if canonical_only and name in {"sources", "extensions", "resolution"}:
                         continue
                     declared = spec["type"].removesuffix("?")
                     collection = collection_type(declared)
                     child = collection[1] if collection else declared
-                    if child in self.schema.kinds and child != "AssetSet":
+                    if child in self.schema.kinds and child != "AssetSet" and reachable(child):
                         for item in self.descendants(node, (name,)):
                             visit(item, depth + 1)
             visit(self.root)

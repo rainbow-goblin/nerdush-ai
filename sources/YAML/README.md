@@ -13,7 +13,7 @@ and measurements remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.92
+## Current runtime: 1.0.93
 
 Collector declarations use enrichment version 2; schema version 15 and dump
 format 8 expose `hosts.<asset>.sources.<collector>` and `resolution`. See
@@ -56,6 +56,17 @@ schema, keeps completed query execution independent of coverage gaps, and
 reserves `AnswerContent.caveats` for runtime notices. Compact coverage notices
 and classification translations live in the presentation catalogues;
 `table_rendering.coverage_detail: full` restores detailed coverage diagnostics.
+
+Release [1.0.93](../docs/releases/1.0.93.md) supports heterogeneous projections with
+shared preferred columns and exact `Presentation.result_columns`/`result_titles`
+keyed by selected references (key/value entries in the model transport). Scalar
+facts accept a projected alias only for singleton results. `presentation/answers.yml`
+configures `record_overviews` for any declared type: field paths, translated labels,
+optional byte units and retained collection counts. These projections are checked
+against the canonical schema at startup; source rows and metadata are unchanged.
+`table_rendering.require_rows_patterns` governs complete grouped delivery;
+`detail_request_patterns` authorizes recursive details from the original request,
+independently of model preferences. No request-specific Python answer template is used.
 
 The resident topology object supplies inventory to `query_infrastructure` using
 `MATCH`, `WHERE`, `WITH`, `RETURN` and explicit source `CALL` procedures.

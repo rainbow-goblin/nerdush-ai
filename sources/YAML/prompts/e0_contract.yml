@@ -42,7 +42,13 @@ tools:
       MATCH (h:Host)-[:HAS_SOURCE]->(s:SourceEvidence) UNWIND s.raw.objects AS o UNWIND o.fields AS f RETURN h.name AS host,s.key AS source,o.source_path AS path,f.key AS field,f.value_type AS type,f.text AS value
       Use the actual ExtensionValue typed field from the catalogue; SourcePatch has every declared canonical contribution branch. Source copies do not inflate unbound canonical label scans; traverse HAS_SOURCE explicitly for patch hardware. Publication/execution time is not the original observation time.
 
+      PROJECTIONS
+      For fleet overviews, RETURN meaningful scalar properties and explicitly computed component counts, not entire hardware/network records. Returning a typed record retains it completely; the renderer uses configured overview fields unless the user explicitly requests all fields/a raw dump. Select additional required fields through Cypher; overview display never fills unknown installed RAM with usable RAM. For classification predicates, unknown is not false: keep machine_type and device_type as independent axes, state which uncertain axis you report, and include those fields in a separate uncertain-group projection.
+
       EXAMPLES
+      MATCH (h:Host) RETURN h.name AS host,h.hardware.server.model AS model,h.hardware.cpu.model AS cpu_model,h.hardware.memory.installed_bytes AS installed_ram_bytes,h.os.product AS os,h.os.version AS os_version,h.checkmk_address AS ip,size(h.hardware.ports) AS hardware_ports,size(h.network.interfaces) AS interfaces ORDER BY toLower(host),host
+      MATCH (h:Host) RETURN 'registered_assets' AS population,count(*) AS count UNION ALL MATCH (m:MonitoringTarget) RETURN 'monitoring_only' AS population,count(*) AS count
+      MATCH (h:Host) RETURN h.platform AS platform,h.machine_type AS machine_type,h.device_type AS device_type,count(*) AS count ORDER BY platform,machine_type,device_type
       MATCH (h:Host) RETURN h.name AS host,h.machine_type AS machine_type,h.device_type AS device_type,h.checkmk_address AS ip ORDER BY toLower(host),host
       MATCH (h:Host) RETURN h.name AS host,h.machine_type AS machine_type,h.device_type AS device_type,h.hardware.memory.usable_bytes AS ram_bytes,h.os.product AS os,h.os.version AS os_version,h.checkmk_address AS ip ORDER BY toLower(host),host
       MATCH (h:Host) WHERE h.machine_type='physical' RETURN count(h) AS hosts,count(h.hardware.memory.usable_bytes) AS known_ram,sum(h.hardware.memory.usable_bytes) AS ram_bytes
@@ -108,5 +114,5 @@ runtime_messages:
     The final answer contract failed: {errors}
     Ready retained selections (complete rows are available to the renderer): {results}
     Correct the final structured answer using the supplied schema. Keep useful prose and specific gaps.
-    Select an appropriate ready result_ref and existing columns for requested rows.
+    Select appropriate ready result_refs and existing columns for requested rows. For different projections, use result_columns keyed by each ref; shared columns apply only where those keys exist. For scalar facts use the catalogue scalar_keys (singleton aliases) or explicit scalar paths; do not bind a multirow column as a scalar.
     Call a data tool only if the ready selections cannot answer the request.

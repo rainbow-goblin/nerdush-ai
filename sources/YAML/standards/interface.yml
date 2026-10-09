@@ -271,6 +271,7 @@ schemas:
         items:
           ref: Column
         empty: true
+        description: Preferred shared columns. Each selection uses existing keys; heterogeneous selections retain their other fields. Use result_columns for exact per-selection columns.
       summary_columns:
         type: map
         values:
@@ -278,6 +279,20 @@ schemas:
           items:
             ref: Column
         empty: true
+      result_columns:
+        type: map
+        values:
+          type: array
+          items:
+            ref: Column
+        empty: true
+        description: Exact columns per selected result_ref. Transport maps as key/value entries. Keys must exist in that result's projection.
+      result_titles:
+        type: map
+        values:
+          type: string
+        empty: true
+        description: Optional headings per selected result_ref; transport maps as key/value entries.
       purpose:
         type: string
         enum: presentation_purpose
@@ -316,6 +331,10 @@ schemas:
   AnswerFact:
     extends: Column
     fields:
+      key:
+        type: string
+        required: true
+        description: Scalar path such as facts.selected_rows or rows.0.count. A projected alias alone is accepted only for a singleton row. Multirow fields require an explicit scalar row path or a queried aggregate.
       result_ref:
         type: string
         required: true

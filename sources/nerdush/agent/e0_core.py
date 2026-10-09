@@ -455,6 +455,11 @@ class E0Nodes:
         explicit_table = request_matches(state["user_text"], formats.table_rendering.preserve_columns_patterns)
         rows_requested = explicit_table or request_matches(state["user_text"], formats.table_rendering.require_rows_patterns)
         draft.presentation.preserve_columns |= explicit_table
+        explicit_details = request_matches(state["user_text"], formats.table_rendering.detail_request_patterns)
+        if draft.presentation.purpose == "details" and not explicit_details:
+            draft.presentation.purpose = "overview"
+        elif explicit_details:
+            draft.presentation.purpose = "details"
         if rows_requested and draft.presentation.result_refs:
             draft.presentation.kind = "table"
             draft.presentation.include_rows = True

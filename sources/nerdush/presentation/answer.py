@@ -19,6 +19,7 @@ from nerdush.infrastructure_query.declaration import InfrastructureDeclaration
 from nerdush.message_formats import MessageFormats
 from nerdush.presentation.delivery import RenderedAnswer, TablePolicy
 from nerdush.presentation.observations import observation_notes
+from nerdush.presentation.overview import overview_projection
 from nerdush.presentation.units import BYTE_FACTORS as _BYTE_FACTORS
 from nerdush.topology2.query import QueryError
 
@@ -466,6 +467,14 @@ def _render_rows(
 
 def fact_value(result: dict, path: str):
     """Resolve a declared scalar path, including projected keys containing literal dots."""
+    rows = result.get("rows", [])
+    # A singleton projection has an unambiguous scalar alias. Never choose an
+    # arbitrary row of a multirow selection or shadow a result metadata path.
+    if path.split(".", 1)[0] not in result and len(rows) == 1 and path in rows[0]:
+        value = rows[0][path]
+        if isinstance(value, (dict, list)) and not (isinstance(value, dict) and set(value) == {"decimal"}):
+            raise QueryError("fact_requires_scalar_value")
+        return value
     value, parts = result, path.split(".")
     while parts:
         remaining = ".".join(parts)
@@ -550,6 +559,7 @@ def render_answer(
     })
     blocks = list(draft.content.paragraphs)
     emitted_observation_notes = set()
+    overview_notice_emitted = False
     observation_contexts = []
     selected_refs = []
     if presentation.kind == "code":
@@ -664,9 +674,17 @@ def render_answer(
             rows = result.get("rows", [])
             keys = list(dict.fromkeys(key for row in rows for key in row))
             selected_keys = result.get("display_columns") or keys
-            columns = presentation.columns or _default_columns(
-                selected_keys, values.settings, language, values.column_type
-            )
+            defaults = _default_columns(selected_keys, values.settings, language, values.column_type)
+            if reference in presentation.result_columns:
+                columns = presentation.result_columns[reference] or defaults
+            elif presentation.columns:
+                columns = [column for column in presentation.columns if column.key in keys]
+                if len(columns) != len(presentation.columns):
+                    # Shared display preferences must not fabricate cells in
+                    # heterogeneous projections or hide their distinct fields.
+                    columns = [*columns, *(column for column in defaults if column.key not in {item.key for item in columns})]
+            else:
+                columns = defaults
             if any(column.key not in keys for column in columns) and rows:
                 columns = [column for column in columns if column.key in keys] or _default_columns(selected_keys, values.settings, language, values.column_type)
                 blocks.append(values.formats.label("observations.missing_columns", language))
@@ -690,10 +708,24 @@ def render_answer(
                 else:
                     kept.append(column.model_copy())
             columns = kept
+            if presentation.purpose != "details":
+                source_keys = {column.key for column in columns}
+                rows, columns, expanded = overview_projection(rows, columns, values.settings, language, values.column_type,
+                                                              values.column_semantics)
+                if expanded and not overview_notice_emitted:
+                    blocks.append(values.formats.label("answers.record_overview", language))
+                    overview_notice_emitted = True
+                for column in columns:
+                    missing = sum(row.get(column.key) is None for row in rows)
+                    if column.key not in source_keys and missing:
+                        blocks.append(values.formats.label("answers.coverage_missing", language).format(
+                            label=column.label, count=missing, total=len(rows)))
             rows = [
                 _visible(row, presentation.show_references, values.formats)
                 for row in rows
             ]
+            if presentation.result_titles.get(reference):
+                blocks.append(presentation.result_titles[reference])
             blocks.append(_render_rows(rows, columns, presentation, values))
         for name, summary in result.get("summaries", {}).items():
             if not summary:
@@ -733,7 +765,7 @@ def render_answer(
             )
         # The source's coverage is always emitted, even if the model omits caveats.
         if _result_has_gaps(result) and values.formats.table_rendering.coverage_detail == "summary":
-            notes = _coverage_summary(result, values, presentation.columns)
+            notes = _coverage_summary(result, values, presentation.result_columns.get(reference, presentation.columns))
             if notes:
                 blocks.append(values.formats.separators["line"].join(notes))
         elif _result_has_gaps(result):

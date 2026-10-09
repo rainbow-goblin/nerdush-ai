@@ -88,53 +88,22 @@ budget, so cache expiry can trigger another acquisition in the same turn.
 
 ## Executable tool contract
 
-The following guide is the actual YAML tool description. Registration appends
-ALL authoritative types/fields/enums, including the generated `SourcePatch`,
-relationship paths and installed collector collection names. This catalogue is
-generated from the same declaration used for validation, not maintained by hand.
+The authoritative executable guide and query examples live in
+[`YAML/prompts/e0_contract.yml`](../YAML/prompts/e0_contract.yml), under
+`tools.query_infrastructure.description`. Registration appends all generated
+types, fields, enum choices, SourcePatch fields, relationship paths and installed
+collector collections from the same declaration used for validation. This document
+does not maintain another copy of that prompt.
 
-Read-only Cypher over a pinned resident topology generation, explicit registered source procedures and complete saved selections. Supply one query, an optional parameters map and freshness=auto|snapshot|live for source CALL defaults. MATCH always reads resident inventory; live freshness does not refresh it. This is a documented read-only Cypher subset executed in memory, with no Neo4j server, APOC or write clauses.
-
-SCHEMA AND POPULATION
-The complete generated catalogue of ALL declared record types, fields, enums, SourcePatch fields and relationship paths is appended below. Use these exact names and case. Host contains only registered canonical assets, independently of source freshness; MonitoringTarget contains unregistered/rejected monitoring identities. Collector collection 'hosts' can include monitoring-only rows: use it explicitly for monitoring scope. Host.machine_type is physical|virtual|unknown; Host.device_type is the equipment role; Host.checkmk_address is the Checkmk address. Host.type and Host.is_physical are invalid. An unknown-field error does not mean the graph is unavailable. A valid absent field is null; never fabricate it or convert unknown into false.
-CALL topology.catalog() returns the complete executable catalogue and installed collections.
-CALL topology.schema('Host') returns all fields of the specified declared type; omit its argument for all types.
-CALL infrastructure.schema('services') returns declared/dynamic fields by provider, logical fields and discovery failures. Do not invent collector collection names or Checkmk fields; use these declarations.
-
-GRAPH MAPPING
-A declared nested record is another node; every typed map/list entry is a node with virtual .key (map key/list index). Access a single record using dots (h.hardware.memory.usable_bytes). Expand typed collections with UNWIND h.hardware.disks AS d or MATCH (h)-[:HAS_DISK]->(d:Disk). Do not access a collection as if it were a single record. Scalar lists and plain scalar maps stay values. Record containment generates HAS_<FIELD_UPPER> edges: Host-HAS_HARDWARE-Hardware-HAS_MEMORY-Memory, Host-HAS_NETWORK-NetworkSection-HAS_INTERFACES-Interface, Dataset-HAS_FILESYSTEMS-Dataset. Shortcut edges HAS_PORT, HAS_INTERFACE, HAS_DISK, HAS_GPU, HAS_ZFS_POOL, HAS_SOURCE and HAS_SERVICE start at Host; see the generated paths below. LLDP connects Port or Interface nodes only when observed peer host AND port resolve uniquely; unresolved observations remain visible in Port.lldp_neighbors and issues. IN_SUBNET follows Interface.network_id to Subnet. No guessed topology edges. Returning a node includes its label, key and properties; prefer explicit scalar projections for tables.
-
-QUERY GRAMMAR
-MATCH and OPTIONAL MATCH support node labels/property maps, directed or undirected relationships, comma-separated patterns, relationship-type alternatives and paths p=(...)-[:TYPE*1..5]->(...). Bind hosts and peers explicitly for ownership; there are no implicit host/parent aliases. WHERE supports =, <>, !=, <, <=, >, >=, AND/OR/XOR/NOT, IS NULL/IS NOT NULL, IN, CONTAINS, STARTS WITH, ENDS WITH, and =~ (full regular-expression match, case-sensitive unless (?i) is supplied). NULL follows three-valued logic and WHERE selects only true; uncertain predicates are reported in coverage. OPTIONAL MATCH preserves unmatched input bindings with null. Parameters use $name and the separate parameters map; never interpolate user identifiers into query syntax.
-UNWIND expands lists; WITH projects/transforms pipeline scope, groups and filters; RETURN sets final columns. AS assigns a column name. DISTINCT deduplicates complete values or graph identity. ORDER BY sorts the complete selection, supports multiple expressions and ASC/DESC (null last ascending, first descending); SKIP and LIMIT apply after selection/aggregation, only when explicitly requested. No implicit data limit. UNION deduplicates; UNION ALL preserves duplicates. Branch column names/order must match. CALL { WITH h ... RETURN ... } supports correlated read subqueries. EXISTS { MATCH ... } supports graph-only existence tests.
-Expressions include strings/numbers/booleans/null, lists/maps, arithmetic + - * / % ^, indexes/slices, CASE WHEN ... THEN ... ELSE ... END, map projection h{.name,.machine_type}, list comprehensions [x IN list WHERE predicate | expression], any/all/none/single(x IN list WHERE predicate), and reduce(total=0,x IN list|total+x). Aggregates: count(*), count(value), count(DISTINCT value), sum, avg, min, max, collect, stDev, stDevP; each supports DISTINCT except count(*) and ignores null values. Nonaggregate RETURN/WITH expressions are grouping keys. Mixed aggregate expressions may use only constants, parameters and explicitly projected grouping keys; project complex keys with WITH first. count and sum of empty input are 0; collect is []; avg/min/max are null. Use count(field) beside sum(field) to distinguish known inputs from unknown measurements.
-Pure functions: coalesce, size, length, head, last, keys, properties, labels, type, nodes, relationships, startNode, endNode, elementId, toLower, toUpper, trim, ltrim, rtrim, toString, toInteger, toFloat, toBoolean, abs, ceil/ceiling, floor, round, sqrt, substring, split, replace, reverse, range. infra.inCidr(ip,cidr) tests an address; infra.perf(perf_data,metric_name) reads retained performance data. Unsupported syntax/functions fail explicitly; CREATE, MERGE, SET, DELETE, arbitrary procedures and hidden external I/O are unavailable.
-
-SOURCE PROCEDURES
-CALL infrastructure.collection('services', {freshness:'live', host:$host, columns:['host_name','description','state','last_check']}) YIELD row RETURN row.host_name AS host, row.description AS service, row.state AS state
-The first argument is a declared collection; optional options: freshness, host, time_range, columns. columns is a list of declared FIELD PATHS, not executable expressions; apply calculations in RETURN. Omitted columns requests provider-declared fields. Remote collectors require an explicitly resolved host; unsupported historical windows or disabled sources return specific gaps. Procedure arguments must be constants or parameters, not row-dependent expressions; acquisition happens once per CALL, not once per MATCH row. Use CALL before MATCH when correlating source rows. New acquisitions are explicit; saved selections never reread sources.
-CALL infrastructure.problems({severity:'all', actionable:false, host:$host}) YIELD row RETURN row
-Options are severity=all|warning|critical, actionable=boolean and optional host. Default semantics follow configured problem defaults. all includes WARN/CRIT/UNKNOWN and host outages; actionable=true selects HARD, unacknowledged, outside downtime. Use false unless exclusion is requested. Problems require current monitoring, not snapshot.
-CALL topology.result($ref) YIELD row RETURN row.host AS host ORDER BY host
-Loads ALL retained rows in the current scope, not the preview. ref='previous' is supported only when the previous-selection catalogue identifies one result. Use two result CALLs and WHERE a.host=b.host for joins; UNWIND/list predicates, correlated subqueries and UNION cover further local combinations. Invalid/expired references are explicit errors. Reuse an already suitable result_ref directly; do not repeat its sorting solely for presentation.
-
-SOURCE PATCHES AND RAW DATA
-Host.sources entries are SourceEvidence, keyed by source name. .patch is a declared SourcePatch with canonical Host-shaped contributions; .raw is sanitized typed source data; .metadata and .coverage retain collection evidence. They are not additional registered Hosts. Canonical Host values may differ from a patch; Host.resolution retains selected origins/conflicts. Inspect a source explicitly:
-MATCH (h:Host)-[:HAS_SOURCE]->(s:SourceEvidence) WHERE s.key='ansible_facts' RETURN h.name AS host,s.key AS source,s.patch.os.product AS os,s.patch.os.version AS version ORDER BY host
-MATCH (h:Host)-[:HAS_SOURCE]->(s:SourceEvidence) UNWIND s.raw.objects AS o UNWIND o.fields AS f RETURN h.name AS host,s.key AS source,o.source_path AS path,f.key AS field,f.value_type AS type,f.text AS value
-Use the actual ExtensionValue typed field from the catalogue; SourcePatch has every declared canonical contribution branch. Source copies do not inflate unbound canonical label scans; traverse HAS_SOURCE explicitly for patch hardware. Publication/execution time is not the original observation time.
-
-EXAMPLES
-MATCH (h:Host) RETURN h.name AS host,h.machine_type AS machine_type,h.device_type AS device_type,h.checkmk_address AS ip ORDER BY toLower(host),host
-MATCH (h:Host) WHERE h.machine_type='physical' RETURN count(h) AS hosts,count(h.hardware.memory.usable_bytes) AS known_ram,sum(h.hardware.memory.usable_bytes) AS ram_bytes
-MATCH (h:Host) OPTIONAL MATCH (h)-[:HAS_DISK]->(d:Disk) RETURN h.name AS host,count(d) AS disks ORDER BY host
-MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface) UNWIND i.addresses AS a WITH h,i,a WHERE infra.inCidr(a.key,$cidr) RETURN h.name AS host,i.name AS interface,a.key AS ip,a.prefix AS prefix ORDER BY host,ip
-MATCH (a:Host)-[:HAS_PORT]->(p:Port)-[:LLDP]->(q:Port)<-[:HAS_PORT]-(b:Host) RETURN a.name AS host,p.name AS port,b.name AS neighbor,q.name AS neighbor_port ORDER BY host,port
-MATCH (h:Host)-[:HAS_ZFS_POOL]->(p:ZfsPool)-[:HAS_FILESYSTEMS*1..16]->(d:Dataset) WHERE d.nfs_export=true RETURN h.name AS host,p.key AS pool,d.key AS dataset ORDER BY host,pool,dataset
-CALL topology.result($left) YIELD row AS a CALL topology.result($right) YIELD row AS b WHERE a.host=b.host RETURN a.host AS host,a.ram_bytes AS ram_bytes,b.state AS state ORDER BY host
-
-RESULTS AND EVIDENCE
-Read execution_status, coverage, freshness, observations, source_attempts and issues independently. Unknown observation age remains unknown. Failed source acquisition or unknown predicates do not prove absence. Per-cell operand lineage survives calculations, joins and grouping. The bounded preview is for the model; result_ref retains the complete selection for presentation. Never compute totals from preview rows or ask the user to paginate a list merely to render it. Select the returned reference and presentation.delivery=all when the user requested every row. Runtime work/size/deadline bounds are configurable and fail explicitly rather than silently truncating data.
+The [shared final-answer declaration](../YAML/standards/interface.yml) owns the
+transport structure. [`YAML/prompts/answer.yml`](../YAML/prompts/answer.yml) owns
+final selection instructions. `Presentation.columns` supplies shared preferences
+over available keys; `result_columns` supplies exact per-result layouts and
+`result_titles` optional headings. A singleton projected scalar alias can be used
+as a fact key; a multirow selection requires an explicit scalar path or queried
+aggregate. Schema-declared record-kind metadata distinguishes actual typed records
+from ordinary maps, including saved-result aliases. Display overview paths and units
+are operator configuration in [`YAML/presentation/answers.yml`](../YAML/presentation/answers.yml).
 
 ## Local saved-result combinations
 

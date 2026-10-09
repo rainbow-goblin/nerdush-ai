@@ -15,9 +15,11 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
-Version [1.0.92](releases/1.0.92.md) separates completed query execution from
-inventory coverage, supplies compact runtime coverage notices and translates
-classification values. It retains the 1.0.91 shared structured final-answer
+Version [1.0.93](releases/1.0.93.md) fixes indexed monitoring-target identity,
+heterogeneous result layouts and scalar references, complete grouped delivery and
+configurable nested-record overviews. Full records remain retained, and explicit
+all-fields requests keep complete details. It preserves the 1.0.92 separation
+of execution, inventory coverage and observation age. It retains the 1.0.91 shared structured final-answer
 contract, reference validation and complete delivery from retained rows,
 independently of model previews. It reduces
 duplicate prompt instructions and makes the full persona catalogue optional.

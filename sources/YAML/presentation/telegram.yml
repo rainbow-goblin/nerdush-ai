@@ -459,6 +459,21 @@ labels:
     es: Algunas columnas solicitadas no se devolvieron; se muestran los campos disponibles.
     pt: Algumas colunas solicitadas não foram retornadas; os campos disponíveis são
       mostrados.
+  answers.record_overview:
+    en: Overview fields are shown for every selected record. Collection counts describe
+      retained inventory, not current health. Full records remain saved; request all
+      fields for details.
+    ru: Для всех выбранных записей показаны обзорные поля. Числа компонентов относятся
+      к сохранённой инвентаризации, а не к текущему состоянию. Полные записи сохранены;
+      для подробностей запросите все поля.
+    he: שדות סקירה מוצגים לכל הרשומות שנבחרו. ספירות מתייחסות למלאי השמור ולא למצב הנוכחי.
+      הרשומות המלאות נשמרו; בקשו את כל השדות לפרטים.
+    es: Se muestran campos de resumen de todos los registros seleccionados. Los recuentos
+      corresponden al inventario guardado, no al estado actual. Los registros completos
+      se conservan; solicite todos los campos para ver los detalles.
+    pt: Os campos de resumo são mostrados para todos os registros selecionados. As contagens
+      referem-se ao inventário salvo, não ao estado atual. Os registros completos são
+      mantidos; solicite todos os campos para ver detalhes.
   paging.found:
     en: Found
     ru: Найдено
@@ -759,6 +774,15 @@ table_rendering:
   require_rows_patterns:
     - '\b(?:show|list|display)\b[^\n]*\binventory\b'
     - '\b(?:покажи|выведи|сделай)\b[^\n]*\bинвентар\w*'
+    - '\bgroup\b[^\n]*\bby\b|\b(?:count|counts|breakdown)\b[^\n]*\b(?:per|each combination)\b'
+    - '(?:сгруппируй|сгруппировать|группировк)\w*|(?:число|количество)\s+[^\n]*(?:для каждой|по каждой)'
+    - '\b(?:agrupa|agrupar|agrupe)\b[^\n]*\b(?:por|según)\b'
+    - '(?:קבץ|קבצי)\s+[^\n]*לפי'
+  detail_request_patterns:
+    - '\b(?:recursive|field[- ]by[- ]field|raw (?:records|data|dump)|full details|all fields)\b|\bdump\b'
+    - '(?:рекурсивн|все поля|каждое поле|полны[йех] (?:дамп|данные)|сыр[ыо][ехй] (?:данные|записи)|дамп)'
+    - '\b(?:volcado|todos los campos|dados brutos|todos os campos)\b'
+    - '(?:כל השדות|נתונים גולמיים)'
   layout: auto
   deduplicate_columns: true
   # Explicit semantic aliases; equal unrelated numbers never establish equivalence.

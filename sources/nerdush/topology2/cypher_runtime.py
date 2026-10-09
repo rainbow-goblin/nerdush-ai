@@ -1002,7 +1002,8 @@ class Executor:
                         continue
                     origin = spec.get("column_semantics", {"kind": node.kind, "field": key,
                                                           "unknown_values": spec.get("unknown_values", [])})
-                    origins[(origin["kind"], origin["field"])] = origin
+                    if origin.get("kind") and origin.get("field"):
+                        origins[(origin["kind"], origin["field"])] = origin
                 if frame.values.get(label) is not None and any(
                         frame.values[label] in self.graph.schema.kinds.get(node.kind, {}).get("fields", {}).get(key, {}).get("unknown_values", [])
                         for node, key in frame.reads.get(label, [])):
@@ -1011,6 +1012,18 @@ class Executor:
                                    "present": len(rows) - missing, "missing": missing, "uncertain": uncertain}
             if len(origins) == 1:
                 semantics[label] = next(iter(origins.values()))
+            record_kinds = set()
+            if all(frame.values.get(label) is None or isinstance(frame.values[label], Node) for frame in frames):
+                for frame in frames:
+                    value = frame.values.get(label)
+                    if isinstance(value, Node) and value.kind in self.graph.schema.schema.kinds:
+                        record_kinds.add(value.kind)
+                    elif isinstance(value, Node):
+                        record_kinds.update(metadata["record_kind"]
+                            for node, key in frame.reads.get(label, [])
+                            if (metadata := self.graph.schema.kinds.get(node.kind, {}).get("fields", {}).get(key, {}).get("column_semantics", {})).get("record_kind"))
+            if len(record_kinds) == 1:
+                semantics[label] = {"record_kind": next(iter(record_kinds))}
         missing = [label for label in labels if field_counts[label]["unknown"] or label in self.aggregate_coverage]
         complete = not self.graph.issues and not self.unknown_filters and not missing
         return {"rows": rows, "columns": labels, "query_language": "cypher",
