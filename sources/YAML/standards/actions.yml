@@ -1,115 +1,94 @@
-# Deterministic NLP routes share the model's extended LQL service. These are
-# semantic projections and translated messages, not independent collectors.
 version: 1
 host_selection:
-  single: 'Host: {host}'
-  filter: 'Filter: name = {name}'
-  or: 'Or: {count}'
+  single: 'host: {host},'
+  filter: ''
+  or: ''
 fragments:
-  resource_columns: >-
-    name AS host, hardware.memory.usable_bytes AS ram_bytes,
-    hardware.cpu.model AS cpu_model,
-    hardware.cpu.sockets * hardware.cpu.cores_per_socket AS cpu_cores,
-    hardware.cpu.sockets * hardware.cpu.cores_per_socket * hardware.cpu.threads_per_core AS cpu_threads,
-    hardware.cpu.vcpus AS vcpus, len(hardware.disks) AS inventoried_disks,
-    len(storage.zfs) AS inventoried_zfs_pools, len(hardware.gpus) AS inventoried_gpus
+  resource_columns: h.name AS host, h.hardware.memory.usable_bytes AS ram_bytes, h.hardware.cpu.model AS cpu_model, h.hardware.cpu.sockets
+    * h.hardware.cpu.cores_per_socket AS cpu_cores, h.hardware.cpu.sockets * h.hardware.cpu.cores_per_socket * h.hardware.cpu.threads_per_core
+    AS cpu_threads, h.hardware.cpu.vcpus AS vcpus, size(h.hardware.disks) AS inventoried_disks, size(h.storage.zfs) AS
+    inventoried_zfs_pools, size(h.hardware.gpus) AS inventoried_gpus
 combined_presentation:
   purpose: overview
 commands:
   live_crit:
-    query: |
-      GET problems
-      Severity: critical
-      Actionable: true
-      {host_header}
-      Freshness: live
+    query: CALL infrastructure.problems({severity:'critical',actionable:true,host:$host}) YIELD row RETURN row.host AS
+      host, row.host_name AS host_name, row.service AS service, row.state AS state, row.age_seconds AS age_seconds, row.output
+      AS output, row.last_state_change AS last_state_change, row.last_check AS last_check, row.kind AS kind
     presentation:
       kind: table
       purpose: diagnosis
 actions:
   monitoring_summary:
-    host_slots: [host]
-    query: |
-      GET problems
-      Severity: all
-      Actionable: false
-      {host_header}
+    host_slots:
+    - host
+    query: CALL infrastructure.problems({severity:'all',actionable:false,{host_options}}) YIELD row RETURN row.host AS
+      host, row.host_name AS host_name, row.service AS service, row.state AS state, row.age_seconds AS age_seconds, row.output
+      AS output, row.last_state_change AS last_state_change, row.last_check AS last_check, row.kind AS kind
     presentation:
       purpose: overview
   host_status:
-    host_slots: [host]
-    required_host_slots: [host]
-    query: |
-      GET hosts
-      Columns: name state last_state_change plugin_output
-      {host_header}
-      Freshness: live
+    host_slots:
+    - host
+    required_host_slots:
+    - host
+    query: CALL infrastructure.collection('hosts', {freshness:'live',{host_options}columns:['name','state','last_state_change','plugin_output']})
+      YIELD row RETURN row.name AS host,row.state AS state,row.last_state_change AS last_state_change,row.plugin_output
+      AS plugin_output
     presentation:
       purpose: overview
   host_logs_today:
-    host_slots: [host]
-    required_host_slots: [host]
-    query: |
-      GET syslog
-      Columns: timestamp, host.name AS host, message
-      {host_header}
-      TimeRange: today
-      Freshness: live
+    host_slots:
+    - host
+    required_host_slots:
+    - host
+    query: CALL infrastructure.collection('syslog', {freshness:'live',{host_options}time_range:'today',columns:['timestamp','host.name','message']})
+      YIELD row RETURN row.timestamp AS timestamp,row.host.name AS host,row.message AS message
     presentation:
       purpose: details
   compare_hosts:
-    host_slots: [host_a, host_b]
-    required_host_slots: [host_a, host_b]
-    query: |
-      GET hosts
-      Columns: {resource_columns}, state, last_state_change, plugin_output
-      {host_filters}
-      OrderBy: name
+    host_slots:
+    - host_a
+    - host_b
+    required_host_slots:
+    - host_a
+    - host_b
+    query: CALL infrastructure.collection('hosts', {freshness:'live',columns:['name','state','last_state_change','plugin_output']})
+      YIELD row WITH collect(row) AS monitoring MATCH (h:Host) {host_predicate} RETURN {resource_columns},head([m IN
+      monitoring WHERE m.name=h.name | m.state]) AS state,head([m IN monitoring WHERE m.name=h.name | m.last_state_change])
+      AS last_state_change,head([m IN monitoring WHERE m.name=h.name | m.plugin_output]) AS plugin_output ORDER BY host
     presentation:
       kind: table
       purpose: comparison
       include_rows: true
       preserve_columns: true
   fleet_resources:
-    host_slots: [host]
-    query: |
-      GET hosts
-      Columns: {resource_columns}
-      {host_header}
-      OrderBy: name
+    host_slots:
+    - host
+    query: MATCH (h:Host) {host_predicate} RETURN {resource_columns} ORDER BY host
     presentation:
       purpose: list
   host_group_report:
-    host_slots: [host]
+    host_slots:
+    - host
     selector_slot: selector
     selectors:
-      monitoring.host_state: |
-        GET hosts
-        Columns: name state last_state_change plugin_output
-        {host_header}
-        Freshness: live
-      monitoring.service_state: |
-        GET services
-        Columns: host_name description state last_state_change plugin_output
-        {host_header}
-        Freshness: live
-      monitoring.problem_service: |
-        GET problems
-        Severity: all
-        Actionable: false
-        {host_header}
-      monitoring.acknowledged: |
-        GET services
-        Columns: host_name description state last_state_change plugin_output
-        {host_header}
-        Filter: acknowledged = 1
-        Freshness: live
-      monitoring.downtime: |
-        GET services
-        Columns: host_name description state last_state_change plugin_output
-        {host_header}
-        Filter: scheduled_downtime_depth > 0
-        Freshness: live
+      monitoring.host_state: CALL infrastructure.collection('hosts', {freshness:'live',{host_options}columns:['name','state','last_state_change','plugin_output']})
+        YIELD row RETURN row.name AS host,row.state AS state,row.last_state_change AS last_state_change,row.plugin_output
+        AS plugin_output
+      monitoring.service_state: CALL infrastructure.collection('services', {freshness:'live',{host_options}columns:['host_name','description','state','last_state_change','plugin_output','acknowledged','scheduled_downtime_depth']})
+        YIELD row  RETURN row.host_name AS host,row.description AS service,row.state AS state,row.last_state_change AS
+        last_state_change,row.plugin_output AS plugin_output
+      monitoring.problem_service: CALL infrastructure.problems({severity:'all',actionable:false,{host_options}}) YIELD
+        row RETURN row.host AS host, row.host_name AS host_name, row.service AS service, row.state AS state, row.age_seconds
+        AS age_seconds, row.output AS output, row.last_state_change AS last_state_change, row.last_check AS last_check,
+        row.kind AS kind
+      monitoring.acknowledged: CALL infrastructure.collection('services', {freshness:'live',{host_options}columns:['host_name','description','state','last_state_change','plugin_output','acknowledged','scheduled_downtime_depth']})
+        YIELD row WHERE row.acknowledged=1 RETURN row.host_name AS host,row.description AS service,row.state AS state,row.last_state_change
+        AS last_state_change,row.plugin_output AS plugin_output
+      monitoring.downtime: CALL infrastructure.collection('services', {freshness:'live',{host_options}columns:['host_name','description','state','last_state_change','plugin_output','acknowledged','scheduled_downtime_depth']})
+        YIELD row WHERE row.scheduled_downtime_depth>0 RETURN row.host_name AS host,row.description AS service,row.state
+        AS state,row.last_state_change AS last_state_change,row.plugin_output AS plugin_output
     presentation:
       purpose: list
 labels:
@@ -156,8 +135,8 @@ labels:
     es: '{source}: {message}'
     pt: '{source}: {message}'
   incomplete_coverage:
-    en: 'Some requested objects or fields were not checked; the result has partial coverage.'
-    ru: 'Часть запрошенных объектов или полей не проверена; покрытие результата неполное.'
-    he: 'חלק מהאובייקטים או השדות המבוקשים לא נבדקו; כיסוי התוצאה חלקי.'
-    es: 'No se comprobaron algunos objetos o campos solicitados; la cobertura del resultado es parcial.'
-    pt: 'Alguns objetos ou campos solicitados não foram verificados; a cobertura do resultado é parcial.'
+    en: Some requested objects or fields were not checked; the result has partial coverage.
+    ru: Часть запрошенных объектов или полей не проверена; покрытие результата неполное.
+    he: חלק מהאובייקטים או השדות המבוקשים לא נבדקו; כיסוי התוצאה חלקי.
+    es: No se comprobaron algunos objetos o campos solicitados; la cobertura del resultado es parcial.
+    pt: Alguns objetos ou campos solicitados não foram verificados; a cobertura do resultado é parcial.

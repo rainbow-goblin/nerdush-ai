@@ -658,18 +658,14 @@ async def live_crit_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
             agent_settings = container.settings.agent
             declaration = agent_settings.action_catalog.document["commands"]["live_crit"]
-            host_header = (
-                agent_settings.action_catalog.document["host_selection"]["single"].format(host=selector)
-                if selector else ""
-            )
-            query = declaration["query"].format(host_header=host_header)
+            query = declaration["query"]
             language = (getattr(update.effective_user, "language_code", None) or "en").split("-")[0]
             with tool_request_scope(f"live_crit:{update.update_id}", interface_standard=agent_settings.interface_standard):
                 scope = graph_scope()
                 retained = container.agent.query_service
                 retained.begin_scope(scope)
                 try:
-                    result = await container.agent.infrastructure_service.query(query, scope=scope)
+                    result = await container.agent.infrastructure_service.query(query, parameters={"host": selector or None}, scope=scope)
                     if result.get("result_ref"):
                         result = retained.result(result["result_ref"], scope=scope)
                     await _deliver_reply(update, context=context, container=container,

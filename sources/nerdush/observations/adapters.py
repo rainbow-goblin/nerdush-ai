@@ -215,15 +215,20 @@ def preview_observations(result: dict, start: int, count: int) -> dict:
     selected_ids.update(
         ref for value in overrides.values() for ref in value.get("evidence_ids", [])
     )
+    selected_ids.update(ref for value in overrides.values() for cell in value.get("cells", {}).values()
+                        for ref in cell.get("evidence_ids", []))
+    selected_ids.update(observations.get("selection", {}).get("evidence_ids", []))
     selected_ids.update(
         key
         for key, value in observations["groups"].items()
         if value.get("availability") == "source_failed"
     )
-    for key in list(selected_ids):
-        parent = observations["groups"].get(key, {}).get("parent_evidence_id")
-        if parent:
+    pending = list(selected_ids)
+    while pending:
+        parent = observations["groups"].get(pending.pop(), {}).get("parent_evidence_id")
+        if parent and parent not in selected_ids:
             selected_ids.add(parent)
+            pending.append(parent)
     return {
         **result,
         "observations": {

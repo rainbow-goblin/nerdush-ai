@@ -1,3 +1,4 @@
+# Private adapter/native acquisition grammar. Public tools use Cypher (docs/cypher.md).
 # Read-only extended LQL framing. Semantic expression parsing remains in the
 # shared typed LQL compiler; operational defaults are supplied by config.yml.
 version: nerdush-query-language/v1

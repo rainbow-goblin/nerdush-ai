@@ -66,7 +66,6 @@ class NetconfAdapter(Adapter):
         super().validate(spec)
         if not isinstance(spec.get("requests"), list) or not spec["requests"]:
             raise ValueError("NETCONF collector requires requests")
-        from nerdush.discovery import netconf_openssh
         for item in spec.get("reply_parsers", []):
             if item.get("parser") not in {"_parse_chassis_inventory", "_parse_interfaces", "_parse_lldp_neighbors"}:
                 raise ValueError("undeclared NETCONF parser capability")

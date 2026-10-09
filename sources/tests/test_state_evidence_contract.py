@@ -1,16 +1,12 @@
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langgraph.checkpoint.memory import InMemorySaver
 from nerdush.agent.service import AgentService
-from nerdush.config import AgentSettings
 from nerdush.models import ResolvedChatCandidate
 from nerdush.tool_runtime import (
     current_tool_state,

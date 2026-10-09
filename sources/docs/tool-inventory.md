@@ -1,6 +1,8 @@
 # Tool inventory — 1.0.44
 
-The E0 runtime registers exactly one tool: `query_topology2(request)`.
+The current E0 data interface is `query_infrastructure(query, parameters, freshness)` using [Cypher](cypher.md), plus configured `search_web`.
+
+The legacy registry catalogue below is retained as an implementation inventory; it is not the current public language contract.
 The table lists all 40 tool declarations still present in the code. Retained
 factories are not automatically registered or model-visible in E0.
 

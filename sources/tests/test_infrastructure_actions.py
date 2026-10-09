@@ -58,7 +58,10 @@ async def test_each_action_uses_one_scoped_query_service_call(catalog, action, s
         [{"action_id": action, "slots": slots}], language="ru", scope="owner"
     )
     assert len(service.calls) == 1
-    assert service.calls[0][0].startswith(f"GET {collection}\n")
+    assert service.calls[0][0].startswith(("MATCH (h:Host)", "CALL infrastructure."))
+    from nerdush.config import Topology2QuerySettings
+    from nerdush.topology2.cypher_parser import parse
+    parse(service.calls[0][0], Topology2QuerySettings())
     assert service.calls[0][1] == "owner"
     assert draft["presentation"]["result_refs"] == ["selection:1"]
     assert "query" not in draft["presentation"]
@@ -92,9 +95,9 @@ async def test_failed_syslog_source_keeps_specific_gap_and_partial_result(catalo
         language="ru", scope="owner"
     )
     query = service.calls[0][0]
-    assert query.startswith("GET syslog\n")
-    assert "host.name AS host" in query
-    assert "TimeRange: today" in query and "Host: node1" in query
+    assert query.startswith("CALL infrastructure.collection('syslog'")
+    assert "row.host.name AS host" in query
+    assert "time_range:'today'" in query and 'host:"node1"' in query
     assert draft["content"]["caveats"] == ["ssh: node1: SSH connection refused"]
     assert draft["presentation"]["result_refs"] == ["partial:1"]
     assert "отсутствуют" not in str(draft)
@@ -123,8 +126,8 @@ async def test_comparison_resolves_aliases_and_selects_both_hosts_before_calcula
         language="en", scope="owner"
     )
     query = service.calls[0][0]
-    assert 'Filter: name = "node1"\nFilter: name = "node2"\nOr: 2' in query
-    assert "hardware.cpu.sockets * hardware.cpu.cores_per_socket AS cpu_cores" in query
+    assert 'WHERE h.name IN ["node1", "node2"]' in query
+    assert "h.hardware.cpu.sockets * h.hardware.cpu.cores_per_socket AS cpu_cores" in query
     assert "state" in query
     assert draft["presentation"]["purpose"] == "comparison"
 
@@ -140,7 +143,7 @@ async def test_changed_yaml_projection_and_form_reach_the_service(catalog, tmp_p
     draft = await InfrastructureActions(service, ActionCatalog.load(path)).execute(
         [{"action_id": "fleet_resources", "slots": {}}], language="en", scope="owner"
     )
-    assert "Columns: name AS host, platform" in service.calls[0][0]
+    assert "RETURN name AS host, platform" in service.calls[0][0]
     assert "hardware.cpu" not in service.calls[0][0]
     assert draft["presentation"]["purpose"] == "details"
     assert draft["presentation"]["kind"] == "table"
@@ -174,10 +177,10 @@ async def test_bounded_preview_does_not_mean_incomplete_evidence(catalog):
 
 def test_live_crit_command_uses_same_query_catalogue(catalog):
     command = catalog.document["commands"]["live_crit"]
-    query = command["query"].format(host_header="Host: node1")
-    assert query.startswith("GET problems\n")
-    assert "Severity: critical" in query and "Actionable: true" in query
-    assert "Host: node1" in query and "Freshness: live" in query
+    query = command["query"]
+    assert query.startswith("CALL infrastructure.problems(")
+    assert "severity:'critical'" in query and "actionable:true" in query
+    assert "host:$host" in query
     assert command["presentation"] == {"kind": "table", "purpose": "diagnosis"}
 
 
@@ -266,7 +269,7 @@ async def test_real_engine_comparison_keeps_full_scoped_selection_and_computes_r
     else:
         assert all(row["state"] is None for row in full["rows"])
         assert full["coverage"]["fields"] == "partial"
-        assert any(issue["code"] == "source_unavailable" for issue in full["issues"])
+        assert any(issue["code"] == "no_supported_source" for issue in full["issues"])
         assert draft.content.caveats
     assert draft.presentation.include_rows is True
 

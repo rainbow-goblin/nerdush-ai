@@ -4,7 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from nerdush.config import GraphEnrichmentSettings, TopologySettings, CheckmkSettings
+from nerdush.config import GraphEnrichmentSettings, TopologySettings
 from nerdush.topology2.catalogue import default_catalogue
 from nerdush.topology2.enrichment import EnrichmentPass
 from nerdush.topology2.enrichment_collectors import load_standard
@@ -121,7 +121,6 @@ def test_missing_interface_record_prevents_authoritative_empty_port_clear():
 
 def test_product_role_replaces_retained_packaging_role():
     """A real server model must override Desktop packaging on a refresh."""
-    from nerdush.topology2.source_views import restore
     first = EnrichmentPass(STANDARD, SimpleNamespace(source_priority=['check_mk', 'ansible_facts']))
     data = RawData(hosts={'srv': {'name': 'srv', 'labels': {'cmk/os_family': 'linux'}}}, inventory={'srv': {'Nodes': {'hardware': {'Nodes': {'system': {'Attributes': {'Pairs': {'uuid': UUID, 'manufacturer': 'Supermicro'}}}, 'chassis': {'Attributes': {'Pairs': {'type': 'Desktop'}}}}}}}})
     old = build(data, enrichment=first)

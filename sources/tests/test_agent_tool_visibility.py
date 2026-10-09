@@ -45,6 +45,6 @@ def test_graph_tool_uses_the_shared_request_result_service():
     assert container.agent.topology2 is container.topology2
     assert container.agent.query_service.repository is container.topology2
     description = container.agent.model_tools[-1].description
-    assert "result_ref" in description and "LQL" in description
+    assert "result_ref" in description and "Cypher" in description
     # Paging uses retained presentation; it is not another LLM tool operation.
     assert "operation" not in container.agent.model_tools[-1].args_schema.model_json_schema().get("properties", {})

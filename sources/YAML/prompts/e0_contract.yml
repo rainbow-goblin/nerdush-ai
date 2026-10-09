@@ -1,100 +1,83 @@
-# Model-facing text and tool declarations only. Shared data schemas and answer
-# forms are in YAML/standards/interface.yml; deployment defaults belong to config.yml.
 prompt:
   title: Infrastructure query interface
   sections:
-    - heading: Extended LQL
-      bullets:
-        - "Send one multiline GET request through query_infrastructure. Use Columns, Filter, And, Or, Negate, Stats, StatsGroupBy, OrderBy and Limit as appropriate. For a host inventory query, GET schema hosts lists fields by source; GET schema Host lists the resident Host fields, including machine_type, device_type and checkmk_address. Checkmk host fields are separate and may differ. Discover uncertain paths before querying."
-        - "Freshness: auto allows eligible configured sources; snapshot restricts acquisition to resident data; live requests a live source. For a list of registered topology hosts, especially after /graph2_dump, use GET hosts with Freshness: snapshot. With auto, the hosts collection is a union that may add Checkmk-only monitoring targets, which are not registered Host records and can lack machine_type, device_type and checkmk_address. Label and count these populations separately if the user requests both. The tool reports freshness separately from successful execution and coverage."
-        - "Use GET problems with optional Severity, Actionable and Host for current monitoring problems. It filters at the monitoring source and includes monitoring-only objects; common Columns, Filter, Stats, OrderBy and Limit headers then apply to the complete problem selection. General problems include WARN, CRIT and UNKNOWN; exclude acknowledged or downtime problems only when requested."
-        - "Use GET result with ResultRef to filter, sort, group or calculate on complete retained data when a NEW transformation is required. If the first query already projected and sorted the requested full selection, present its result_ref directly; repeating the same OrderBy wastes a model call and duplicates the result. Combine: inner <other_ref> with On: left_key = right_key joins ready selections before the common LQL headers run. All transformations belong to the tool. Never count, intersect or aggregate preview rows to make a full-scope claim."
-    - heading: Reading a result
-      bullets:
-        - Read execution_status, coverage, freshness and preview independently. A bounded preview is not the whole selection; result_ref points to the complete retained result available for the current request.
-        - Inspect observations, source_attempts and issues when assessing evidence. Successful execution does not imply fresh values or complete object and field coverage. An empty selection supports absence only in its verified scope; missing or failed sources leave a specific gap.
-        - Keep provenance and contradictory observations. A storage layer such as memory or Redis is not the original observation source. If a field query fails, use GET schema for that collection or type and retry with a declared path. Report a failed schema discovery by source; do not invent a field list or infer that another source is unavailable.
+  - heading: Cypher infrastructure queries
+    bullets:
+    - Use query_infrastructure with read-only Cypher and the complete generated catalogue in its tool description. MATCH
+      (h:Host) always selects registered resident assets; MonitoringTarget and source collection hosts are separate populations.
+    - For alphabetically sorted host classification use MATCH (h:Host) RETURN h.name AS host,h.machine_type AS machine_type,h.device_type
+      AS device_type,h.checkmk_address AS ip ORDER BY toLower(host),host. machine_type is physical, virtual or unknown.
+      Never invent Host.type/is_physical.
+    - Use explicit CALL infrastructure.collection or infrastructure.problems for source reads. CALL topology.schema/catalog
+      and infrastructure.schema discover declared types, patches and provider fields. A field error is a contract error,
+      not proof of graph unavailability.
+    - Compute, join, filter, group and sort through Cypher on complete inputs. Reuse a suitable result_ref directly;
+      CALL topology.result($ref) performs a new local transformation without source reads. Never compute from a partial
+      preview.
+  - heading: Reading results
+    bullets:
+    - Read execution_status, coverage, freshness and preview independently. Preserve original observation times and contradictory
+      source patches. Unknown or failed evidence does not establish absence.
+    - The renderer reads complete retained rows. For a requested complete table, select the ready result_ref and delivery=all;
+      model preview size is not user delivery intent.
 tools:
   query_infrastructure:
     description: |-
-      Read-only extended LQL over resident topology, registered collectors, and
-      Checkmk Livestatus. Supply ONE multiline query string. Use the declared
-      catalogue below for topology paths; Checkmk columns are dynamic and must
-      be discovered with GET schema <collection>. A type name is not a field.
+      Read-only Cypher over a pinned resident topology generation, explicit registered source procedures and complete saved selections. Supply one query, an optional parameters map and freshness=auto|snapshot|live for source CALL defaults. MATCH always reads resident inventory; live freshness does not refresh it. This is a documented read-only Cypher subset executed in memory, with no Neo4j server, APOC or write clauses.
 
-      GET <Snapshot path> traverses record fields and expands map/list entries.
-      Start with GET hosts, GET hosts.hardware.disks, GET hosts.sources, or
-      GET hosts.network.interfaces.addresses. A dot path follows declared
-      fields; a map's key is selected with key, not a made-up scalar field.
-      host refers to the owning Host, parent to the immediate enclosing record,
-      and typed lowercase ancestor aliases refer to the nearest ancestor of
-      that type. value refers to the current entry. Null means unknown.
+      SCHEMA AND POPULATION
+      The complete generated catalogue of ALL declared record types, fields, enums, SourcePatch fields and relationship paths is appended below. Use these exact names and case. Host contains only registered canonical assets, independently of source freshness; MonitoringTarget contains unregistered/rejected monitoring identities. Collector collection 'hosts' can include monitoring-only rows: use it explicitly for monitoring scope. Host.machine_type is physical|virtual|unknown; Host.device_type is the equipment role; Host.checkmk_address is the Checkmk address. Host.type and Host.is_physical are invalid. An unknown-field error does not mean the graph is unavailable. A valid absent field is null; never fabricate it or convert unknown into false.
+      CALL topology.catalog() returns the complete executable catalogue and installed collections.
+      CALL topology.schema('Host') returns all fields of the specified declared type; omit its argument for all types.
+      CALL infrastructure.schema('services') returns declared/dynamic fields by provider, logical fields and discovery failures. Do not invent collector collection names or Checkmk fields; use these declarations.
 
-      Columns: expression AS label, ... selects fields. Filter: expression OP
-      literal can repeat; multiple filters are AND by default. And: N, Or: N,
-      and Negate: combine filter stack entries with three-valued null logic.
-      String operators = != =~ !=~ ~ ~~ !~ !~~, contains and icontains;
-      numeric comparisons = != < <= > >=; in_cidr and !in_cidr compare IPs
-      with a network. For lists, >= tests exact membership, < absence, and
-      <=/> case-insensitive membership/absence. Use exists/!exists to test
-      known values, len(collection) for size, and any_where/all_where/count_where/count_known_where/
-      count_unknown_where/sum_where for declared child collections.
-      Stats: count, count FIELD, count_distinct FIELD, sum/min/max/avg/std FIELD,
-      or a conditional predicate. Columns groups Stats; StatsGroupBy is an
-      alternative grouping header. StatsAnd: N, StatsOr: N and StatsNegate:
-      combine conditional statistic entries. Arithmetic and perf(mapping,
-      "metric name") operate on retained values without source reads.
-      OrderBy: expression asc|desc sorts all selected rows before an optional
-      output Limit. Never compute totals from preview rows. Apply the requested
-      order in the first GET; reuse its result_ref unless another transformation
-      is needed.
+      GRAPH MAPPING
+      A declared nested record is another node; every typed map/list entry is a node with virtual .key (map key/list index). Access a single record using dots (h.hardware.memory.usable_bytes). Expand typed collections with UNWIND h.hardware.disks AS d or MATCH (h)-[:HAS_DISK]->(d:Disk). Do not access a collection as if it were a single record. Scalar lists and plain scalar maps stay values. Record containment generates HAS_<FIELD_UPPER> edges: Host-HAS_HARDWARE-Hardware-HAS_MEMORY-Memory, Host-HAS_NETWORK-NetworkSection-HAS_INTERFACES-Interface, Dataset-HAS_FILESYSTEMS-Dataset. Shortcut edges HAS_PORT, HAS_INTERFACE, HAS_DISK, HAS_GPU, HAS_ZFS_POOL, HAS_SOURCE and HAS_SERVICE start at Host; see the generated paths below. LLDP connects Port or Interface nodes only when observed peer host AND port resolve uniquely; unresolved observations remain visible in Port.lldp_neighbors and issues. IN_SUBNET follows Interface.network_id to Subnet. No guessed topology edges. Returning a node includes its label, key and properties; prefer explicit scalar projections for tables.
 
-      Source-owned observations are under Host.sources, a map keyed by source
-      name (for example ansible_facts or check_mk). Each SourceEvidence has
-      patch (SourcePatch, a canonical Host-shaped contribution), raw (sanitized typed source
-      objects), metadata (attempt/capture status), and coverage. The reconciled
-      Host fields can differ from an individual patch; resolution records the
-      selected origins and conflicts. For per-source OS facts use:
-      GET hosts.sources
-      Columns: host.name AS host, key AS source, patch.os.product AS os, patch.os.version AS version
-      Filter: key = ansible_facts
-      OrderBy: host asc
-      For source-specific hardware use patch.hardware.server.model or traverse
-      GET hosts.sources.patch.hardware.disks. To inspect retained raw facts use
-      GET hosts.sources.raw.objects.fields, with host.name, sourceevidence.key,
-      parent.source_path, key, value_type and the matching typed value field.
-      Raw source fields are not automatically canonical. Never infer freshness
-      from graph publication time; inspect metadata, coverage and resolution.
+      QUERY GRAMMAR
+      MATCH and OPTIONAL MATCH support node labels/property maps, directed or undirected relationships, comma-separated patterns, relationship-type alternatives and paths p=(...)-[:TYPE*1..5]->(...). Bind hosts and peers explicitly for ownership; there are no implicit host/parent aliases. WHERE supports =, <>, !=, <, <=, >, >=, AND/OR/XOR/NOT, IS NULL/IS NOT NULL, IN, CONTAINS, STARTS WITH, ENDS WITH, and =~ (full regular-expression match, case-sensitive unless (?i) is supplied). NULL follows three-valued logic and WHERE selects only true; uncertain predicates are reported in coverage. OPTIONAL MATCH preserves unmatched input bindings with null. Parameters use $name and the separate parameters map; never interpolate user identifiers into query syntax.
+      UNWIND expands lists; WITH projects/transforms pipeline scope, groups and filters; RETURN sets final columns. AS assigns a column name. DISTINCT deduplicates complete values or graph identity. ORDER BY sorts the complete selection, supports multiple expressions and ASC/DESC (null last ascending, first descending); SKIP and LIMIT apply after selection/aggregation, only when explicitly requested. No implicit data limit. UNION deduplicates; UNION ALL preserves duplicates. Branch column names/order must match. CALL { WITH h ... RETURN ... } supports correlated read subqueries. EXISTS { MATCH ... } supports graph-only existence tests.
+      Expressions include strings/numbers/booleans/null, lists/maps, arithmetic + - * / % ^, indexes/slices, CASE WHEN ... THEN ... ELSE ... END, map projection h{.name,.machine_type}, list comprehensions [x IN list WHERE predicate | expression], any/all/none/single(x IN list WHERE predicate), and reduce(total=0,x IN list|total+x). Aggregates: count(*), count(value), count(DISTINCT value), sum, avg, min, max, collect, stDev, stDevP; each supports DISTINCT except count(*) and ignores null values. Nonaggregate RETURN/WITH expressions are grouping keys. Mixed aggregate expressions may use only constants, parameters and explicitly projected grouping keys; project complex keys with WITH first. count and sum of empty input are 0; collect is []; avg/min/max are null. Use count(field) beside sum(field) to distinguish known inputs from unknown measurements.
+      Pure functions: coalesce, size, length, head, last, keys, properties, labels, type, nodes, relationships, startNode, endNode, elementId, toLower, toUpper, trim, ltrim, rtrim, toString, toInteger, toFloat, toBoolean, abs, ceil/ceiling, floor, round, sqrt, substring, split, replace, reverse, range. infra.inCidr(ip,cidr) tests an address; infra.perf(perf_data,metric_name) reads retained performance data. Unsupported syntax/functions fail explicitly; CREATE, MERGE, SET, DELETE, arbitrary procedures and hidden external I/O are unavailable.
 
-      GET schema hosts returns source-specific host fields; GET schema Host
-      returns the resident Host type. GET schema <Type> describes a nested type;
-      GET schema problems describes monitoring problem fields. After an unknown
-      field error, use the declared catalogue or a scoped schema query and retry
-      with a valid path. Do not invent an unavailable-source conclusion from a
-      field error.
+      SOURCE PROCEDURES
+      CALL infrastructure.collection('services', {freshness:'live', host:$host, columns:['host_name','description','state','last_check']}) YIELD row RETURN row.host_name AS host, row.description AS service, row.state AS state
+      The first argument is a declared collection; optional options: freshness, host, time_range, columns. columns is a list of declared FIELD PATHS, not executable expressions; apply calculations in RETURN. Omitted columns requests provider-declared fields. Remote collectors require an explicitly resolved host; unsupported historical windows or disabled sources return specific gaps. Procedure arguments must be constants or parameters, not row-dependent expressions; acquisition happens once per CALL, not once per MATCH row. Use CALL before MATCH when correlating source rows. New acquisitions are explicit; saved selections never reread sources.
+      CALL infrastructure.problems({severity:'all', actionable:false, host:$host}) YIELD row RETURN row
+      Options are severity=all|warning|critical, actionable=boolean and optional host. Default semantics follow configured problem defaults. all includes WARN/CRIT/UNKNOWN and host outages; actionable=true selects HARD, unacknowledged, outside downtime. Use false unless exclusion is requested. Problems require current monitoring, not snapshot.
+      CALL topology.result($ref) YIELD row RETURN row.host AS host ORDER BY host
+      Loads ALL retained rows in the current scope, not the preview. ref='previous' is supported only when the previous-selection catalogue identifies one result. Use two result CALLs and WHERE a.host=b.host for joins; UNWIND/list predicates, correlated subqueries and UNION cover further local combinations. Invalid/expired references are explicit errors. Reuse an already suitable result_ref directly; do not repeat its sorting solely for presentation.
 
-      Freshness: auto|snapshot|live controls source eligibility. GET hosts with
-      Freshness: snapshot lists registered resident Host records. GET hosts with
-      Freshness: auto unions eligible Checkmk monitoring targets, which can
-      lack canonical Host fields; report that scope explicitly. Host: selects
-      a resolved target when supported. TimeRange: requests a supported
-      historical window; unsupported sources report a gap. GET problems selects current non-OK
-      monitoring problems; Severity and Actionable narrow that source. GET result
-      with ResultRef: <ref> transforms complete retained selections without rereading
-      sources; Combine: inner <other_ref> and On: left.key = right.key
-      correlate two retained results. The renderer
-      consumes ready result_refs, including all rows when requested. Return
-      execution_status, coverage, freshness, source_attempts and issues as
-      evidence; a bounded preview does not bound the retained selection.
+      SOURCE PATCHES AND RAW DATA
+      Host.sources entries are SourceEvidence, keyed by source name. .patch is a declared SourcePatch with canonical Host-shaped contributions; .raw is sanitized typed source data; .metadata and .coverage retain collection evidence. They are not additional registered Hosts. Canonical Host values may differ from a patch; Host.resolution retains selected origins/conflicts. Inspect a source explicitly:
+      MATCH (h:Host)-[:HAS_SOURCE]->(s:SourceEvidence) WHERE s.key='ansible_facts' RETURN h.name AS host,s.key AS source,s.patch.os.product AS os,s.patch.os.version AS version ORDER BY host
+      MATCH (h:Host)-[:HAS_SOURCE]->(s:SourceEvidence) UNWIND s.raw.objects AS o UNWIND o.fields AS f RETURN h.name AS host,s.key AS source,o.source_path AS path,f.key AS field,f.value_type AS type,f.text AS value
+      Use the actual ExtensionValue typed field from the catalogue; SourcePatch has every declared canonical contribution branch. Source copies do not inflate unbound canonical label scans; traverse HAS_SOURCE explicitly for patch hardware. Publication/execution time is not the original observation time.
+
+      EXAMPLES
+      MATCH (h:Host) RETURN h.name AS host,h.machine_type AS machine_type,h.device_type AS device_type,h.checkmk_address AS ip ORDER BY toLower(host),host
+      MATCH (h:Host) WHERE h.machine_type='physical' RETURN count(h) AS hosts,count(h.hardware.memory.usable_bytes) AS known_ram,sum(h.hardware.memory.usable_bytes) AS ram_bytes
+      MATCH (h:Host) OPTIONAL MATCH (h)-[:HAS_DISK]->(d:Disk) RETURN h.name AS host,count(d) AS disks ORDER BY host
+      MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface) UNWIND i.addresses AS a WITH h,i,a WHERE infra.inCidr(a.key,$cidr) RETURN h.name AS host,i.name AS interface,a.key AS ip,a.prefix AS prefix ORDER BY host,ip
+      MATCH (a:Host)-[:HAS_PORT]->(p:Port)-[:LLDP]->(q:Port)<-[:HAS_PORT]-(b:Host) RETURN a.name AS host,p.name AS port,b.name AS neighbor,q.name AS neighbor_port ORDER BY host,port
+      MATCH (h:Host)-[:HAS_ZFS_POOL]->(p:ZfsPool)-[:HAS_FILESYSTEMS*1..16]->(d:Dataset) WHERE d.nfs_export=true RETURN h.name AS host,p.key AS pool,d.key AS dataset ORDER BY host,pool,dataset
+      CALL topology.result($left) YIELD row AS a CALL topology.result($right) YIELD row AS b WHERE a.host=b.host RETURN a.host AS host,a.ram_bytes AS ram_bytes,b.state AS state ORDER BY host
+
+      RESULTS AND EVIDENCE
+      Read execution_status, coverage, freshness, observations, source_attempts and issues independently. Unknown observation age remains unknown. Failed source acquisition or unknown predicates do not prove absence. Per-cell operand lineage survives calculations, joins and grouping. The bounded preview is for the model; result_ref retains the complete selection for presentation. Never compute totals from preview rows or ask the user to paginate a list merely to render it. Select the returned reference and presentation.delivery=all when the user requested every row. Runtime work/size/deadline bounds are configurable and fail explicitly rather than silently truncating data.
     arguments:
       query:
-        description: One extended, multiline read-only LQL GET request.
+        description: One read-only Cypher query; use declared labels, fields, relationships and CALL procedures.
+      parameters:
+        description: Map binding $parameters; pass arbitrary host names, addresses and retained references here. Omit
+          for an empty map.
+      freshness:
+        description: 'Default eligibility for source CALLs: auto, snapshot or live. MATCH always reads the pinned resident
+          graph.'
   search_web:
-    description: >-
-      Search the public web for documentation, vendor advisories, CVEs, release
-      notes and general information. Environment-specific hosts and services
-      require query_infrastructure. Choose advanced depth when basic search
-      cannot resolve the public-information question adequately.
+    description: Search the public web for documentation, vendor advisories, CVEs, release notes and general information.
+      Environment-specific hosts and services require query_infrastructure. Choose advanced depth when basic search cannot
+      resolve the public-information question adequately.
     arguments:
       query:
         description: Public information to find.
@@ -114,16 +97,13 @@ runtime_messages:
     preferred in this reply. When false, prefer answering without one. Ask at most
     one guiding question, and only when missing information materially blocks a
     useful answer.
-
   runtime_identity: |-
     # Current runtime identity
     {data}
-  runtime_capabilities: >-
-    Read infrastructure observations through the supplied query tool and use
-    public web search when registered. Explain findings, help with code,
-    professional writing and translation. Only the current registered tools
+  runtime_capabilities: Read infrastructure observations through the supplied query tool and use public web search when
+    registered. Explain findings, help with code, professional writing and translation. Only the current registered tools
     establish executable capabilities; infrastructure queries are read-only.
-  execution_level: "CURRENT EXECUTION LEVEL: {level}"
+  execution_level: 'CURRENT EXECUTION LEVEL: {level}'
   persona_settings: |-
     CURRENT PERSONA SETTINGS
     {data}
@@ -133,9 +113,8 @@ runtime_messages:
   previous_execution_provenance: |-
     PREVIOUS EXECUTION PROVENANCE (runtime metadata; not infrastructure evidence)
     {data}
-  response_language: "RESPONSE LANGUAGE: {language}. Answer in this language unless the current user explicitly requests another."
-  answer_repair: >-
-    Return AnswerDraft JSON using the supplied answer standard. Preserve useful
-    evidence, prose and specific gaps. Select only ready returned result_refs and
-    existing column keys. Do not include an executable presentation query or
-    construct a complete infrastructure table from a partial preview.
+  response_language: 'RESPONSE LANGUAGE: {language}. Answer in this language unless the current user explicitly requests
+    another.'
+  answer_repair: Return AnswerDraft JSON using the supplied answer standard. Preserve useful evidence, prose and specific
+    gaps. Select only ready returned result_refs and existing column keys. Do not include an executable presentation
+    query or construct a complete infrastructure table from a partial preview.

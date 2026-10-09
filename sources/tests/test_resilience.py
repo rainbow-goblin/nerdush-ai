@@ -12,7 +12,6 @@ from nerdush.agent.resilience import (
 from nerdush.agent.service import AgentService
 from nerdush.config import DeadlineSettings, ResilienceSettings, RetrySettings
 from nerdush.observability import RequestTimingRegistry
-from nerdush.tool_runtime import remember_entry, tool_request_scope
 
 
 class ProviderUnavailableError(RuntimeError):

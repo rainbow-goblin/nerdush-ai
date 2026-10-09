@@ -1,0 +1,407 @@
+"""Expose a pinned topology generation as typed Cypher nodes and relationships.
+
+No second database or copied inventory is introduced. Nodes hold references to
+resident records, containment relationships come from the authoritative schema,
+and label/equality lookups consume the generation's existing scope indexes.
+Source patches are reachable explicitly but do not inflate canonical inventory
+label scans. Resolved LLDP edges require unique host AND port evidence.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field, fields, is_dataclass
+from copy import deepcopy
+from difflib import get_close_matches
+
+from .query_common import QueryError, member, plain
+from .query_schema import collection_type
+
+
+@dataclass(frozen=True, eq=False)
+class Node:
+    """Stable query-local identity plus a reference to one declared record."""
+    uid: tuple
+    kind: str
+    value: object
+    key: object = None
+    path: str = ""
+    host: object = None
+    origin: tuple | None = None
+
+    def __hash__(self):
+        """Distinct/grouping compares graph identities rather than mutable records."""
+        return hash(self.uid)
+
+    def __eq__(self, other):
+        """Two wrappers of the same graph location denote the same node."""
+        return isinstance(other, Node) and self.uid == other.uid
+
+
+@dataclass(frozen=True, eq=False)
+class Relationship:
+    """One directed edge with optional retained evidence properties."""
+    start: Node
+    end: Node
+    type: str
+    key: object = None
+    value: object = field(default_factory=dict)
+
+    @property
+    def uid(self):
+        """Separate parallel observations without relying on source values as IDs."""
+        return self.start.uid, self.type, self.end.uid, self.key
+
+    def __hash__(self):
+        """Allow relationship identity in paths and DISTINCT results."""
+        return hash(self.uid)
+
+    def __eq__(self, other):
+        """Preserve relationship uniqueness independently from node uniqueness."""
+        return isinstance(other, Relationship) and self.uid == other.uid
+
+
+@dataclass(frozen=True)
+class GraphPath:
+    """A complete path value, including every traversed node and edge."""
+    nodes: tuple[Node, ...]
+    relationships: tuple[Relationship, ...]
+
+
+ALIASES = {
+    "HAS_PORT": ("Host", ("hardware", "ports"), "Port"),
+    "HAS_INTERFACE": ("Host", ("network", "interfaces"), "Interface"),
+    "HAS_DISK": ("Host", ("hardware", "disks"), "Disk"),
+    "HAS_GPU": ("Host", ("hardware", "gpus"), "Gpu"),
+    "HAS_ZFS_POOL": ("Host", ("storage", "zfs"), "ZfsPool"),
+    "HAS_SOURCE": ("Host", ("sources",), "SourceEvidence"),
+    "HAS_SERVICE": ("Host", ("services",), "Service"),
+}
+
+
+class GraphSchema:
+    """Derive label and relationship contracts from the same typed graph schema."""
+
+    def __init__(self, schema):
+        """Build schema-only descriptors, including explicitly documented shortcuts."""
+        self.schema, self.kinds = schema, deepcopy(schema.kinds)
+        self.relationships = {}
+        for owner, definition in self.kinds.items():
+            for name, spec in definition.get("fields", {}).items():
+                declared = spec["type"].removesuffix("?")
+                coll = collection_type(declared)
+                child = coll[1] if coll else declared
+                if child in self.kinds and child != "AssetSet":
+                    self.relationships.setdefault("HAS_" + name.upper(), []).append((owner, (name,), child))
+        for name, (owner, path, child) in ALIASES.items():
+            if owner in self.kinds and child in self.kinds:
+                self.relationships.setdefault(name, []).append((owner, path, child))
+        self.relationships["LLDP"] = [("Port", (), "Port"), ("Interface", (), "Interface")]
+        self.relationships["IN_SUBNET"] = [("Interface", (), "Subnet")]
+
+    def label(self, name):
+        """Reject an unknown label before an empty graph could hide the error."""
+        if name not in self.kinds:
+            suggestions = get_close_matches(name, self.kinds, n=3)
+            raise QueryError(f"unknown_label: {name}; suggestions={suggestions}")
+        return name
+
+    def field(self, kind, name):
+        """Check a declared field, keeping absent values separate from invalid names."""
+        if name.startswith("_"):
+            raise QueryError("private_fields_unavailable")
+        if name == "key":
+            return "unknown"
+        fields = self.kinds.get(kind, {}).get("fields", {})
+        if name not in fields:
+            suggestions = get_close_matches(name, fields, n=4)
+            raise QueryError(f"unknown_field: {kind}.{name}; suggestions={suggestions}; use CALL topology.schema('{kind}')")
+        declared = fields[name]["type"].removesuffix("?")
+        collection = collection_type(declared)
+        # Typed maps are exposed as entry lists with a stable .key property.
+        return f"list[{collection[1]}]" if collection and collection[1] in self.kinds else declared
+
+    def catalogue(self):
+        """Publish complete generated label, field and relationship information."""
+        lines = [self.schema.model_catalogue(), "CYPHER RELATIONSHIPS (start -[:TYPE]-> end; field path):"]
+        for name in sorted(self.relationships):
+            for owner, path, child in self.relationships[name]:
+                lines.append(f"{owner} -[:{name}]-> {child}" + (" via " + ".".join(path) if path else " (resolved reference)"))
+        return "\n".join(lines)
+
+
+class GraphView:
+    """Lazily wrap resident records and reuse their generation-local indexes."""
+
+    def __init__(self, snapshot, schema, budget):
+        """Pin records, schema and work deadline for the complete query pipeline."""
+        self.snapshot, self.schema, self.budget = snapshot, schema, budget
+        self.nodes, self.labels, self.outgoing, self.incoming = {}, {}, {}, {}
+        self.issues, self.metrics, self._lldp_ready = [], {"indexed_fields": [], "label_access": {}}, False
+        self.root = self.node("Snapshot", snapshot, (), None, "", None)
+
+    def node(self, kind, value, uid, key=None, path="", host=None, origin=None):
+        """Reuse wrappers by location, never by possibly shared MAC/IP/name values."""
+        if value is None:
+            return None
+        if origin is None and host is not None:
+            uid = ("resident", member(host, "asset") or member(host, "name"), path)
+        elif origin is None:
+            uid = ("resident", kind, id(value), key)
+        if uid not in self.nodes:
+            self.nodes[uid] = Node(uid, kind, value, key, path, host, origin)
+        return self.nodes[uid]
+
+    def property(self, value, name):
+        """Read schema-declared properties and expand typed child collections."""
+        self.budget.check()
+        if name.startswith("_"):
+            raise QueryError("private_fields_unavailable")
+        if isinstance(value, Node):
+            if name == "key" and name not in self.schema.kinds.get(value.kind, {}).get("fields", {}):
+                return value.key
+            spec = self.schema.kinds.get(value.kind, {}).get("fields", {}).get(name)
+            if spec is None:
+                self.schema.field(value.kind, name)
+            raw = member(value.value, name)
+            declared = spec["type"].removesuffix("?")
+            collection = collection_type(declared)
+            child_kind = collection[1] if collection else declared
+            if child_kind not in self.schema.kinds or child_kind == "AssetSet":
+                return raw
+            if raw is None:
+                return None
+            values = raw.items() if collection and isinstance(raw, dict) else enumerate(raw) if collection else [(None, raw)]
+            result = []
+            for key, item in values:
+                self.budget.check()
+                if item is None:
+                    continue
+                host = item if child_kind == "Host" else value.host
+                path = ".".join(x for x in (value.path, name, str(key) if collection else "") if x)
+                if value.kind == "Snapshot" and child_kind == "Host":
+                    path = ""
+                uid = (*value.uid, name, key) if collection else (*value.uid, name)
+                result.append(self.node(child_kind, item, uid, key, path, host, value.origin))
+            return result if collection else result[0] if result else None
+        if isinstance(value, Relationship):
+            return member(value.value, name)
+        if isinstance(value, dict):
+            return value.get(name)
+        if value is None:
+            return None
+        raise QueryError(f"property_requires_record: {name}")
+
+    def descendants(self, node, path):
+        """Follow a declared shortcut while preserving individual child identities."""
+        values = [node]
+        for name in path:
+            children = []
+            for value in values:
+                selected = self.property(value, name)
+                children.extend(selected if isinstance(selected, list) else [selected] if selected is not None else [])
+            values = children
+        return values
+
+    @staticmethod
+    def canonical(path):
+        """Exclude source copies from unbound canonical inventory label scans."""
+        return not any(part in {"sources", "extensions", "resolution"} for part in path.split("."))
+
+    def scan(self, label=None):
+        """Consume ready scope indexes; fallback traverses only declared typed records."""
+        key = label or "*"
+        if key in self.labels:
+            return self.labels[key]
+        if label is not None:
+            self.schema.label(label)
+        if label == "Snapshot":
+            return [self.root]
+        bundle = getattr(self.snapshot, "indexes", None)
+        nodes = []
+        indexed_labels = {"Host", "MonitoringTarget", "Port", "Interface", "Disk", "Gpu", "Subnet"}
+        if bundle is not None and label in indexed_labels and any(scope.kind == label for scope in bundle.scopes.values()):
+            for path, scope in bundle.scopes.items():
+                if scope.kind != label or (label not in {"SourceEvidence", "SourcePatch", "SourceMetadata", "SourceCoverage", "ExtensionSource", "ExtensionObject", "ExtensionValue", "Resolution", "ResolutionBranch", "SourceOrigin", "SourceConflict"} and not self.canonical(path)):
+                    continue
+                for record, owner in scope.rows:
+                    self.budget.check()
+                    host = owner.host
+                    location = bundle.context_paths.get(id(owner), path)
+                    uid = ("resident", getattr(host, "asset", None), path, location, str(owner.key))
+                    nodes.append(self.node(label, record, uid, owner.key, location, host))
+            self.metrics["label_access"][key] = "scope_index"
+        else:
+            seen = set()
+            def visit(node, depth=0):
+                """Walk finite record values; raw strings and maps are never code."""
+                self.budget.check()
+                if node.uid in seen:
+                    return
+                if depth > self.budget.limits.max_depth:
+                    raise QueryError("graph_depth_limit")
+                seen.add(node.uid)
+                if label is None or node.kind == label:
+                    nodes.append(node)
+                for name, spec in self.schema.kinds.get(node.kind, {}).get("fields", {}).items():
+                    if label not in {"SourceEvidence", "SourcePatch", "SourceMetadata", "SourceCoverage", "ExtensionSource", "ExtensionObject", "ExtensionValue", "Resolution", "ResolutionBranch", "SourceOrigin", "SourceConflict"} and name in {"sources", "extensions", "resolution"}:
+                        continue
+                    declared = spec["type"].removesuffix("?")
+                    collection = collection_type(declared)
+                    child = collection[1] if collection else declared
+                    if child in self.schema.kinds and child != "AssetSet":
+                        for item in self.descendants(node, (name,)):
+                            visit(item, depth + 1)
+            visit(self.root)
+            self.metrics["label_access"][key] = "declared_traversal"
+        self.labels[key] = list(dict.fromkeys(nodes))
+        return self.labels[key]
+
+    def edge(self, start, end, kind, key=None, value=None):
+        """Register adjacency for one explicit or uniquely resolved relationship."""
+        rel = Relationship(start, end, kind, key, value or {})
+        outgoing = self.outgoing.setdefault((start.uid, kind), [])
+        if rel not in outgoing:
+            outgoing.append(rel)
+            self.incoming.setdefault((end.uid, kind), []).append(rel)
+        return rel
+
+    def containment(self, node, kind):
+        """Derive forward adjacency directly from schema-owned record fields."""
+        marker = node.uid, kind
+        if marker not in self.outgoing:
+            self.outgoing[marker] = []
+            for owner, path, _ in self.schema.relationships.get(kind, ()):
+                if owner == node.kind and path:
+                    for child in self.descendants(node, path):
+                        self.edge(node, child, kind, child.key)
+        return self.outgoing[marker]
+
+    def _references(self, kind, label=None):
+        """Resolve declared reference edges without inventing a missing peer."""
+        marker = ("references", kind, label)
+        if marker in self.outgoing:
+            return
+        self.outgoing[marker] = []
+        if kind == "IN_SUBNET":
+            subnets = {str(node.key): node for node in self.scan("Subnet")}
+            for node in self.scan("Interface"):
+                reference = member(node.value, "network_id")
+                if reference in subnets:
+                    self.edge(node, subnets[reference], kind)
+            return
+        if kind != "LLDP":
+            return
+        if label == "Port":
+            self._lldp(("hardware", "ports"), "Port")
+        elif label == "Interface":
+            self._lldp(("network", "interfaces"), "Interface")
+
+    def _lldp(self, path, label):
+        """Resolve like-typed endpoints from explicit IDs or unique reciprocal evidence."""
+        kind = "LLDP"
+        hosts = self.scan("Host")
+        names, addresses, macs, ports = {}, {}, {}, {}
+        for host in hosts:
+            for name in [member(host.value, "name"), *(member(host.value, "aliases") or ())]:
+                if name:
+                    names.setdefault(str(name).casefold(), set()).add(host)
+            address = member(host.value, "checkmk_address")
+            if address:
+                addresses.setdefault(address, set()).add(host)
+            for port in self.descendants(host, path):
+                ports.setdefault(host, []).append(port)
+                mac = member(port.value, "mac")
+                if mac:
+                    macs.setdefault(str(mac).casefold(), set()).add(host)
+        for host, local_ports in ports.items():
+            for port in local_ports:
+                observations = member(port.value, "lldp_neighbors") or ()
+                if not observations:
+                    single = member(port.value, "lldp_neighbor")
+                    observations = [single] if single else []
+                for index, observed in enumerate(observations):
+                    self.budget.check()
+                    candidates = []
+                    for field_name, registry, folded in [("system", names, True), ("management_address", addresses, False), ("chassis_id", macs, True)]:
+                        value = member(observed, field_name)
+                        matches = registry.get(str(value).casefold() if folded else value, set()) if value else set()
+                        if matches:
+                            candidates.append(matches)
+                    peers = set.intersection(*candidates) if candidates else set()
+                    remote_name = member(observed, "port")
+                    remote_label = member(observed, "port_label")
+                    peers_ports = [candidate for peer in peers for candidate in ports.get(peer, ())
+                                   if remote_name and (member(candidate.value, "name") == remote_name or str(candidate.key) == remote_name
+                                       or str(member(candidate.value, "mac") or "").casefold() == str(remote_name).casefold())]
+                    if not peers_ports and remote_label:
+                        peers_ports = [candidate for peer in peers for candidate in ports.get(peer, ())
+                                       if member(candidate.value, "name") == remote_label]
+                    if not peers_ports and len(peers) == 1:
+                        local_ids = {str(value).casefold() for value in (port.key, member(port.value, "name"), member(port.value, "mac")) if value}
+                        local_host_names = {str(value).casefold() for value in (member(host.value, "name"), *(member(host.value, "aliases") or ())) if value}
+                        for candidate in ports.get(next(iter(peers)), ()):
+                            reverse = member(candidate.value, "lldp_neighbors") or ()
+                            if any(str(member(peer, "system") or "").casefold() in local_host_names
+                                   and str(member(peer, "port") or "").casefold() in local_ids for peer in reverse):
+                                peers_ports.append(candidate)
+                    if len(peers) == 1 and len(peers_ports) == 1:
+                        self.edge(port, peers_ports[0], kind, index, plain(observed))
+                    else:
+                        self.issues.append({"source": "topology", "code": "unresolved_lldp_peer", "stage": "resolve",
+                                            "message": "LLDP observation has no unique registered host and port",
+                                            "host": member(host.value, "name"), "port": member(port.value, "name"), "label": label,
+                                            "observation": plain(observed)})
+
+    def neighbors(self, node, kinds, direction):
+        """Return directed adjacency; reverse containment is built once per type."""
+        kinds = kinds or tuple(self.schema.relationships)
+        result = []
+        for kind in kinds:
+            if kind not in self.schema.relationships:
+                raise QueryError(f"unknown_relationship_type: {kind}")
+            if kind in {"LLDP", "IN_SUBNET"}:
+                self._references(kind, node.kind)
+            if direction != "in":
+                result.extend((rel, rel.end) for rel in self.containment(node, kind))
+            if direction != "out":
+                marker = ("reverse", kind)
+                if marker not in self.outgoing:
+                    self.outgoing[marker] = []
+                    for owner, path, _ in self.schema.relationships[kind]:
+                        if path:
+                            for parent in self.scan(owner):
+                                self.containment(parent, kind)
+                result.extend((rel, rel.start) for rel in self.incoming.get((node.uid, kind), ()))
+        return result
+
+
+def serialize(value, budget):
+    """Convert graph values to portable result rows while retaining exact decimals."""
+    budget.check()
+    if isinstance(value, Node):
+        return {"label": value.kind, "key": value.key, "properties": declared_plain(value.value, budget)}
+    if isinstance(value, Relationship):
+        return {"type": value.type, "start": list(value.start.uid), "end": list(value.end.uid), "properties": plain(value.value)}
+    if isinstance(value, GraphPath):
+        return {"nodes": [serialize(node, budget) for node in value.nodes],
+                "relationships": [serialize(rel, budget) for rel in value.relationships]}
+    if isinstance(value, dict):
+        return {str(key): serialize(item, budget) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [serialize(item, budget) for item in value]
+    return plain(value, guard=budget.check, max_depth=budget.limits.max_depth)
+
+
+def declared_plain(value, budget, depth=0):
+    """Serialize only declared record fields; never expose runtime side tables."""
+    budget.check()
+    if depth > budget.limits.max_depth:
+        raise QueryError("result_depth_limit")
+    if is_dataclass(value):
+        factory = getattr(type(value), "_FACTORY", None)
+        names = factory.kinds[type(value).__name__]["fields"] if factory else {f.name: None for f in fields(value) if not f.name.startswith("_")}
+        return {name: declared_plain(member(value, name), budget, depth+1) for name in names}
+    if isinstance(value, dict):
+        return {str(key): declared_plain(item, budget, depth+1) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [declared_plain(item, budget, depth+1) for item in value]
+    return plain(value)

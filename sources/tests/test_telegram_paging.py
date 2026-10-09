@@ -17,6 +17,8 @@ from nerdush.telegram.paging import PendingReply, continuation_count, render_tab
 from nerdush.telegram.runtime import TelegramRuntime
 from nerdush.topology2.catalogue import default_catalogue
 from nerdush.topology2.livestatus import LivestatusReader, build_reader
+from test_infrastructure_engine import engine, Live
+from test_infrastructure_engine import settings as settings
 
 
 def table(n=78):
@@ -338,7 +340,8 @@ def test_failed_button_delivery_preserves_pressed_navigation():
 
 def test_expiry_and_result_limit_bound_delivery_memory():
     runtime = TelegramRuntime()
-    make = lambda: PendingReply.parse(table(), chunk_size=4000, page_rows=10, width_chars=100)
+    def make():
+        return PendingReply.parse(table(), chunk_size=4000, page_rows=10, width_chars=100)
     one, two = make(), make()
     runtime.retain_reply("one", one, ttl_seconds=900, max_results=1)
     runtime.retain_reply("two", two, ttl_seconds=900, max_results=1)
@@ -405,7 +408,7 @@ def test_small_prose_reply_is_not_paginated():
     asyncio.run(exercise())
 
 
-def test_live_crit_filters_two_queries_at_source_without_graph_query():
+def test_live_crit_filters_two_queries_at_source_without_graph_query(settings):
     async def exercise():
         message, update, context, container, _ = environment()
         reader = build_reader("/unused", default_catalogue(), timeout_seconds=2)
@@ -417,7 +420,13 @@ def test_live_crit_filters_two_queries_at_source_without_graph_query():
                 return [["monitoring-only", "Filesystem /", 2, "used 95%", 0, 0]]
             return [["down-host", 1, "ping failed", 0, 0]]
         container.topology2 = SimpleNamespace(reader=reader)
-        container.query_service = SimpleNamespace(query=AsyncMock())
+        service = engine(settings, [], Live())
+        service.repository.reader = reader
+        service.graph.query = AsyncMock()
+        container.settings.agent = settings.agent
+        container.agent.infrastructure_service = service
+        container.agent.query_service = service.graph
+        update.update_id = 101
         with patch.object(LivestatusReader, "_request", request):
             await live_crit_command(update, context)
         assert len(requests) == 2
@@ -430,11 +439,12 @@ def test_live_crit_filters_two_queries_at_source_without_graph_query():
         assert "monitoring-only" in output and "down-host" in output
         assert "Problem services: 1" in output and "Problem hosts: 1" in output and "<blockquote>" in output
         assert "data_state" not in output and "availability" not in output
-        container.query_service.query.assert_not_awaited()
+        service.graph.query.assert_not_awaited()
+        container.agent.respond.assert_not_awaited()
     asyncio.run(exercise())
 
 
-def test_live_crit_partial_source_failure_retains_successful_section():
+def test_live_crit_partial_source_failure_retains_successful_section(settings):
     async def exercise():
         message, update, context, container, _ = environment()
         async def run(name, **kwargs):
@@ -442,6 +452,12 @@ def test_live_crit_partial_source_failure_retains_successful_section():
                 raise RuntimeError("source failed")
             return [{"host_name": "node", "description": "Memory", "state": 2, "plugin_output": "ECC"}]
         container.topology2 = SimpleNamespace(reader=SimpleNamespace(run=run))
+        service = engine(settings, [], Live())
+        service.repository.reader = container.topology2.reader
+        container.settings.agent = settings.agent
+        container.agent.infrastructure_service = service
+        container.agent.query_service = service.graph
+        update.update_id = 102
         await live_crit_command(update, context)
         output = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
         assert "ECC" in output and "Problem hosts: not checked" in output

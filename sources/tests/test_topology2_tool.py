@@ -32,13 +32,13 @@ async def test_flat_call_and_oversized_preview_do_not_repeat_sql(environment, ca
                 "id": "flat-call",
                 "name": "query_topology",
                 "args": {
-                    "query": "GET hosts\nColumns: name\nOrderBy: name",
+                    "query": "MATCH (h:Host) RETURN h.name AS name ORDER BY name",
                     "page_size": 100,
                 },
             }
         )
         result = json.loads(message.content)
-        assert result["row_count"] == 3 and result["pages"] == 2
+        assert result["total_rows"] == 3 and result["preview_complete"] is False
         assert len(result["rows"]) == 2
         assert len(state.calls) == 1 and state.calls[0].evidence_id
         assert state.model_tool_calls == 1
@@ -87,7 +87,7 @@ async def test_oversized_query_delivery_keeps_renderable_result_reference(enviro
         message = await query_tool.ainvoke(
             {
                 "request": {
-                    "query": "GET hosts\nColumns: name, platform\nOrderBy: name",
+                    "query": "MATCH (h:Host) RETURN h.name AS name,h.platform AS platform ORDER BY name",
                 }
             }
         )
@@ -104,7 +104,7 @@ def test_tool_schema_and_description_share_configured_bound(environment):
     assert schema["required"] == ["request"]
     size = schema["$defs"]["DeliveryPlan"]["properties"]["page_size"]["anyOf"][0]
     assert size["maximum"] == environment[0].limits.page_size
-    assert "topology object directly" in query_tool.description
+    assert "pinned resident graph" in query_tool.description
     assert "at most 2 rows" in query_tool.description
-    assert "StatsGroupBy" in query_tool.description
+    assert "OPTIONAL MATCH" in query_tool.description
     assert "DuckDB" not in query_tool.description

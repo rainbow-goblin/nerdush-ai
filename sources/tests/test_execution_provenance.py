@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,9 +9,6 @@ from nerdush.agent.provenance import (
     is_execution_provenance_query,
     render_execution_manifest,
 )
-from nerdush.agent.service import AgentService
-from nerdush.config import AgentSettings
-from nerdush.routing import RouteDecision
 
 
 class _Models:

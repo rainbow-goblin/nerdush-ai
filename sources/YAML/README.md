@@ -12,7 +12,7 @@ and measurements remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.87
+## Current runtime: 1.0.88
 
 Collector declarations use enrichment version 2; schema version 14 and dump
 format 8 expose `hosts.<asset>.sources.<collector>` and `resolution`. See
@@ -35,11 +35,15 @@ catalogue and extended LQL instructions to the model, and reports schema lookup
 failures per source. Release
 [1.0.87](../docs/releases/1.0.87.md) guides resident host queries to the
 snapshot population and avoids redundant result transformations.
+Release [1.0.88](../docs/releases/1.0.88.md) replaces the model-facing extended
+LQL interface with read-only [Cypher](../docs/cypher.md), publishes all types,
+fields, patches and relationship paths in the tool description, and preserves
+full saved selections and per-cell source evidence.
 
-The resident topology object supplies inventory to `query_infrastructure`.
-Its direct-object adapter uses GET, Columns, Filter, OrderBy, Stats and
-StatsGroupBy. Native Livestatus and YAML-declared collectors supply other
-sources through the same service. See [responsibilities](../docs/responsibilities.md),
+The resident topology object supplies inventory to `query_infrastructure` using
+`MATCH`, `WHERE`, `WITH`, `RETURN` and explicit source `CALL` procedures.
+The private acquisition compiler retains GET/Columns/Filter framing for adapters;
+native Livestatus remains the monitoring transport. See [responsibilities](../docs/responsibilities.md),
 [the query standard](../docs/infrastructure-query.md) and
 [release 1.0.77](../docs/releases/1.0.77.md).
 
@@ -876,7 +880,7 @@ topology2, configuration, bootstrap and test modules; existing Telegram lint
 diagnostics were unchanged. The production startup is verified after updating
 and restarting the bot, using `TOPOLOGY2 resident ready` and the dump manifest.
 
-## Direct topology queries (1.0.61)
+## Historical direct topology queries (1.0.61; superseded by Cypher in 1.0.88)
 
 The former query tool and SQL projection are removed. `query_topology(request)`
 accepts `query` containing the direct LQL-style language, or an internal
@@ -892,6 +896,7 @@ OrderBy: host.name
 Paths and types are generated from this declaration; missing attributes remain
 null. `GET schema Gpu Memory` returns semantic field descriptions on demand.
 Native Livestatus queries are separate and use the socket, not virtual SQL tables.
+
 
 
 

@@ -1,3 +1,9 @@
+# Historical LQL backend reference
+
+Since 1.0.88, the public model-facing language is [Cypher](cypher.md).
+The following syntax is retained solely for private adapter acquisition and
+Checkmk transport regression/reference; do not send it to query_infrastructure.
+
 # LQL queries and retained evidence
 
 Version 1.0.67 keeps `query_livestatus` as the model's direct native Livestatus

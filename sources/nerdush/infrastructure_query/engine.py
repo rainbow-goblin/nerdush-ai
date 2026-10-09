@@ -1,8 +1,8 @@
 """Execute logical infrastructure queries through one configured source registry.
 
 Models, compiled NLP actions and commands share this service. Sources supply
-captured rows; the shared typed LQL compiler performs the final selection over
-their resolved identities. Presentation reads the materialized result only.
+captured rows through private adapter projections. The public Cypher boundary
+owns graph selection and computation. Presentation reads materialized results only.
 """
 
 from __future__ import annotations
@@ -71,7 +71,12 @@ class InfrastructureQueryService:
         """Resolve aliases, addresses and stable IDs without guessing an ambiguous host."""
         return await self.repository.resolve_host_identity(selector)
 
-    async def query(self, query: str, *, scope: str) -> dict:
+    async def query(self, query: str, *, scope: str, parameters=None, freshness=None) -> dict:
+        """Expose Cypher only; adapter/native transport syntax stays private."""
+        from .cypher import execute
+        return await execute(self, query, parameters=parameters, freshness=freshness, scope=scope)
+
+    async def _query_legacy(self, query: str, *, scope: str) -> dict:
         """Bound the entire source plan and return the same standard on every path."""
         try:
             request = parse(query, self.graph.limits.max_query_bytes, self.protocol,
@@ -459,7 +464,7 @@ class InfrastructureQueryService:
         return self.standard.normalize_result(preview)
 
     async def finalize_answer(self, draft, *, scope: str):
-        """Migrate legacy final-view requests through the same LQL tool engine."""
+        """Keep historical final-view requests inside private acquisition compatibility."""
         draft = self.standard.normalize_answer(draft.model_dump() if hasattr(draft, "model_dump") else draft)
         for diagnostic in list(draft.diagnostics):
             if diagnostic.code != "legacy_query" or not isinstance(diagnostic.value, str):
@@ -470,7 +475,7 @@ class InfrastructureQueryService:
             query = diagnostic.value
             if not query.startswith("GET result"):
                 continue
-            transformed = await self.query(query + "\nResultRef: " + refs[0], scope=scope)
+            transformed = await self._query_legacy(query + "\nResultRef: " + refs[0], scope=scope)
             if transformed.get("result_ref"):
                 previous = refs[0]
                 draft.presentation.result_refs = [transformed["result_ref"]]
@@ -482,3 +487,4 @@ class InfrastructureQueryService:
                 for problem in transformed.get("issues", []):
                     draft.content.caveats.append(problem["message"])
         return draft
+

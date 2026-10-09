@@ -616,27 +616,27 @@ agent:
       quantity_max_decimal_places: 6
   # Unified topology2 query bounds; Live and resident access respect collector_sources.
   topology2_query:
-    max_query_bytes: 65536
-    max_expression_nodes: 256
+    max_query_bytes: 262144
+    max_expression_nodes: 4096
     regex_timeout_seconds: 0.05
-    max_rows: 10000
-    max_depth: 32
+    max_rows: 100000
+    max_depth: 128
     # Refresh ahead of expiry; 0 disables the corresponding background refresh.
     static_ttl_seconds: 900
     refresh_ahead_ratio: 0.8
     refresh_min_delay_seconds: 1
-    timeout_seconds: 45
-    max_result_bytes: 8388608
+    timeout_seconds: 120
+    max_result_bytes: 134217728
     page_size: 50
     page_chars: 12000
     cursor_ttl_seconds: 300
-    max_retained_results: 8
+    max_retained_results: 64
     # Final selections survive turns and worker restarts; source timestamps do not change.
     session_result_key_prefix: "nerdush:session-selections:v1:"
     session_result_ttl_seconds: 3600
     session_result_io_timeout_seconds: 2.0
-    max_session_results: 8
-    max_session_result_bytes: 8388608
+    max_session_results: 64
+    max_session_result_bytes: 134217728
     max_session_result_sessions: 128
   # Native Livestatus backend for the common tool; reads the socket via socat.
   # Full results share topology2_query retention bounds and result_ref rendering.
@@ -880,3 +880,4 @@ logging:
     enabled: true
     content: true
     max_content_chars: 20000
+

@@ -11,5 +11,5 @@ prompt:
     - heading: Selection and analysis
       bullets:
         - Distinguish one object, an explicit set and the whole fleet. Physical, virtual, platform and role qualifiers are filters. Preserve strict versus inclusive comparisons, installed versus usable capacity, and unknown versus absent values.
-        - Count, sum, average, distinct grouping and ranking are different operations. Express the requested operation in LQL and interpret the tool's computed result.
+        - Count, sum, average, distinct grouping and ranking are different operations. Express the requested operation in Cypher and interpret the tool's computed result.
         - Match analysis to the objective. Routine selections need routine interpretation; design tradeoffs need comparable criteria; causal investigation needs chronology, competing hypotheses and discriminating evidence. Result size and emotional wording do not select another model; the runtime owns that choice.

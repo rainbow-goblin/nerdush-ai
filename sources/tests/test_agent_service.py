@@ -51,7 +51,7 @@ class ScriptedModel(BaseChatModel):
         self._seen.append(list(messages))
         if self.query and not any(isinstance(m, ToolMessage) for m in messages):
             plan = dict(self.query_plan) if self.query_plan is not None else {
-                "query": "GET hosts\nColumns: name AS host, hardware.memory.usable_bytes AS ram\nOrderBy: name"}
+                "query": "MATCH (h:Host) RETURN h.name AS host,h.hardware.memory.usable_bytes AS ram ORDER BY host"}
             arguments = {"query": plan["query"]}
             message = AIMessage(content="", tool_calls=[{"name": "query_infrastructure", "id": "q1", "args": arguments}])
         elif self.plain_reply:
@@ -156,7 +156,7 @@ async def test_e0_network_failure_beyond_preview_is_preserved(runtime, purpose):
     host.network = NetworkSection(interfaces={
         f"eth{i}": Interface(name=f"eth{i}", oper_status=["up", "unknown", None, "down"][i]) for i in range(4)})
     model.query = True
-    model.query_plan = {"query": "GET hosts.network.interfaces\nColumns: host.name AS host, name AS port, oper_status\nOrderBy: name"}
+    model.query_plan = {"query": "MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface) RETURN h.name AS host,i.name AS port,i.oper_status AS oper_status ORDER BY port"}
     model.answer_presentation = {"purpose": purpose, "include_rows": False}
     answer = await agent.respond("telegram:1:2:network", "Обзор интерфейсов и ошибок")
     payload = json.loads(next(m.content for m in model._seen[-1] if isinstance(m, ToolMessage)))
@@ -456,8 +456,9 @@ async def test_live_crit_uses_shared_engine_and_full_retained_projection(runtime
     await handlers.live_crit_command(update, SimpleNamespace(args=["alpha"]))
     failure.assert_not_awaited()
     query = engine.query.await_args.args[0]
-    assert "GET problems" in query and "Severity: critical" in query and "Actionable: true" in query
-    assert "Host: alpha" in query and "Freshness: live" in query
+    assert "CALL infrastructure.problems" in query and "severity:'critical'" in query and "actionable:true" in query
+    assert "host:$host" in query
+    assert engine.query.await_args.kwargs["parameters"] == {"host": "alpha"}
     rendered = delivery.await_args.kwargs["text"]
     assert "alpha" in rendered and "preview-only" not in rendered
     assert "CRIT" in rendered or "🔴" in rendered

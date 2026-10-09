@@ -140,7 +140,7 @@ async def test_computed_and_nested_cells_keep_measured_source(settings, snapshot
     """Both the resident executor and universal tool preserve measured operands and age."""
     if use_engine:
         service = engine(settings, snapshot)
-        preview = await service.query(query, scope="provenance")
+        preview = await service._query_legacy(query, scope="provenance")
         result = service.result(preview["result_ref"], scope="provenance")
     else:
         result = execute(snapshot, query, QuerySchema(default_catalogue()), settings.agent.topology2_query)
@@ -157,11 +157,11 @@ async def test_computed_and_nested_cells_keep_measured_source(settings, snapshot
 async def test_whole_branch_and_retained_arithmetic_keep_descendant_evidence(settings, snapshot):
     """Reproject a retained container after nested leaf merging, then compute from it."""
     service = engine(settings, snapshot)
-    projected = await service.query("GET hosts\nColumns: hardware.memory AS memory", scope="provenance")
+    projected = await service._query_legacy("GET hosts\nColumns: hardware.memory AS memory", scope="provenance")
     result = service.result(projected["result_ref"], scope="provenance")
     assert any(item.source == "ansible_facts" and item.source_observed_at == CAPTURED
                for item in origins(result, 0, "memory"))
-    computed = await service.query("GET result\nResultRef: " + projected["result_ref"] +
+    computed = await service._query_legacy("GET result\nResultRef: " + projected["result_ref"] +
         "\nColumns: memory.usable_bytes / 1048576 AS mib", scope="provenance")
     result = service.result(computed["result_ref"], scope="provenance")
     assert result["rows"] == [{"mib": 1024}]
@@ -172,8 +172,8 @@ async def test_whole_branch_and_retained_arithmetic_keep_descendant_evidence(set
 async def test_retained_filter_without_projection_preserves_existing_cells(settings, snapshot):
     """Filtering complete retained rows must not replace their exceptional cell origins."""
     service = engine(settings, snapshot)
-    projected = await service.query("GET hosts\nColumns: hardware.memory.usable_bytes AS ram", scope="provenance")
-    filtered = await service.query("GET result\nResultRef: " + projected["result_ref"] +
+    projected = await service._query_legacy("GET hosts\nColumns: hardware.memory.usable_bytes AS ram", scope="provenance")
+    filtered = await service._query_legacy("GET result\nResultRef: " + projected["result_ref"] +
         "\nFilter: ram > 0", scope="provenance")
     result = service.result(filtered["result_ref"], scope="provenance")
     assert result["rows"] == [{"ram": 1073741824}]
@@ -190,12 +190,12 @@ async def test_sorting_limit_and_conditional_group_keep_correct_measurement(sett
         uuid="b632bd36-550c-4e88-9b63-9d5720dd3c53", mac="b0:83:fe:da:78:f2"), declaration, REFRESHED)
     snapshot = build(source_rows(("small", "large")), enrichment=enrichment)
     service = engine(settings, snapshot)
-    selected = await service.query("GET hosts\nColumns: name, hardware.memory.usable_bytes AS ram"
+    selected = await service._query_legacy("GET hosts\nColumns: name, hardware.memory.usable_bytes AS ram"
         "\nOrderBy: ram desc\nLimit: 1", scope="provenance")
     result = service.result(selected["result_ref"], scope="provenance")
     assert result["rows"][0]["name"] == "large"
     assert {item.source_observed_at for item in origins(result, 0, "ram")} == {REFRESHED}
-    selected = await service.query("GET hosts\nStats: hardware.memory.usable_bytes > 0 AS positive"
+    selected = await service._query_legacy("GET hosts\nStats: hardware.memory.usable_bytes > 0 AS positive"
         "\nStats: hardware.memory.usable_bytes < 3000000000 AS bounded\nStatsAnd: 2", scope="provenance")
     result = service.result(selected["result_ref"], scope="provenance")
     assert result["rows"] == [{"positive": 2}]
@@ -211,7 +211,7 @@ async def test_partial_refresh_keeps_missing_measurement_timestamp(settings, sna
                    REFRESHED, complete=False)
     refreshed = build(source_rows(), enrichment=enrichment)
     service = engine(settings, refreshed)
-    selected = await service.query("GET hosts\nColumns: hardware.memory.usable_bytes AS ram", scope="provenance")
+    selected = await service._query_legacy("GET hosts\nColumns: hardware.memory.usable_bytes AS ram", scope="provenance")
     result = service.result(selected["result_ref"], scope="provenance")
     assert result["rows"] == [{"ram": 1073741824}]
     assert {item.source_observed_at for item in origins(result, 0, "ram")} == {CAPTURED}
@@ -227,7 +227,7 @@ async def test_collection_predicate_keeps_sibling_observation_age(settings, snap
                    REFRESHED, complete=False)
     refreshed = build(source_rows(), enrichment=enrichment)
     service = engine(settings, refreshed)
-    selected = await service.query("GET hosts\nColumns: sum_where(hardware.disks, \"" + owner +
+    selected = await service._query_legacy("GET hosts\nColumns: sum_where(hardware.disks, \"" + owner +
         ".memory.usable_bytes > 0\", \"size_bytes\") AS size", scope="provenance")
     result = service.result(selected["result_ref"], scope="provenance")
     assert result["rows"] == [{"size": 1048576}]
@@ -242,7 +242,7 @@ async def test_checkmk_inventory_age_stays_unknown(settings):
         "Attributes": {"Pairs": {"uuid": UUID, "manufacturer": "Checkmk vendor"}}}}}}}
     snapshot = build(raw, enrichment=enrichment_pass(settings))
     service = engine(settings, snapshot)
-    selected = await service.query("GET hosts\nColumns: hardware.server.vendor AS vendor", scope="provenance")
+    selected = await service._query_legacy("GET hosts\nColumns: hardware.server.vendor AS vendor", scope="provenance")
     result = service.result(selected["result_ref"], scope="provenance")
     assert result["rows"] == [{"vendor": "Checkmk vendor"}]
     assert {item.source for item in origins(result, 0, "vendor")} == {"check_mk"}

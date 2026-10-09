@@ -9,7 +9,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 from .class_factory import factory_for
-from .enrichment_projection import BranchObservation, get_path, put_path
+from .enrichment_projection import BranchObservation, get_path as get_path, put_path
 from .records import from_mapping, to_mapping
 
 

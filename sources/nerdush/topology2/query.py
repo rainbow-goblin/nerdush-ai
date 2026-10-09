@@ -177,6 +177,12 @@ class GraphQueryService:
                     }
                 return document
             text = request.get("query", "")
+            if operation == "query" and isinstance(text, str) and not text.lstrip().startswith("GET "):
+                if not static_enabled:
+                    raise QueryError("resident_source_disabled")
+                shape(request, {"operation", "query", "parameters", "page_size"}, {"query"})
+                from nerdush.infrastructure_query.cypher import execute_graph
+                return await execute_graph(self, text, parameters=request.get("parameters"), scope=scope)
             if isinstance(text, str) and len(text.encode()) > self.limits.max_query_bytes:
                 raise QueryError("query_bytes_limit")
             if isinstance(text, str) and re.fullmatch(r"GET schema(?: [A-Za-z_][A-Za-z0-9_]*(?: [A-Za-z_][A-Za-z0-9_]*)*)?", text.strip().split("\n")[0]):

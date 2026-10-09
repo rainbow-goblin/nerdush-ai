@@ -16,9 +16,9 @@ from uuid import uuid4
 from . import connection_inventory as connections
 from .collectors import asset_of, host_lldp, inode, irows
 from .enrichment_collectors import (
-    BoundedSnmpService,
-    collect_netconf,
-    collect_setup,
+    BoundedSnmpService as BoundedSnmpService,
+    collect_netconf as collect_netconf,
+    collect_setup as collect_setup,
     load_standard,
     now,
     resolve_inventory,

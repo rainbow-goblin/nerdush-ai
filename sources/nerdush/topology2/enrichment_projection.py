@@ -152,7 +152,10 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
             keys = distinct_keys(keys, [row for _, row in rows])
         source_value = get_path(payload, spec.get("from", ""))
         if isinstance(source_value, list) and any(not isinstance(row, dict) for row in source_value):
-            issues.append(f"{path}: source collection contains a non-record row")
+            issue = f"{path}: source collection contains a non-record row"
+            issues.append(issue)
+            if spec["kind"] == "Interface":
+                branch_issues.setdefault("hardware.ports", []).append(issue)
         for key, (_, row), normalized in zip(keys, rows, normalized_rows, strict=True):
             issues.extend(issue for issue in normalized.issues if issue not in normalized.excluded)
             if mode not in {"record", "chassis", "root_mount"} and not key:

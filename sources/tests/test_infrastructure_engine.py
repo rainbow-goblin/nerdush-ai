@@ -1,4 +1,4 @@
-"""Federated reads must preserve population, identity and full-result coverage."""
+"""Private adapter acquisition compiler preserves population, identity and full-result coverage."""
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -140,10 +140,10 @@ def engine(settings, hosts, live=None, *, aliases=None, failures=None, adapters=
 async def test_union_is_formed_before_filter_statistics_and_limit(settings):
     live = Live([{"name": "node2", "state": 2, "last_check": datetime.now(UTC).timestamp()}])
     service = engine(settings, [Host("node1", "asset:node1", {"ram": 512}, state=0)], live)
-    result = await service.query("GET hosts\nColumns: name state\nFilter: state = 2\nLimit: 1", scope="turn")
+    result = await service._query_legacy("GET hosts\nColumns: name state\nFilter: state = 2\nLimit: 1", scope="turn")
     assert result["rows"] == [{"name": "node2", "state": 2}]
     assert result["source_attempts"] == ["cache", "checkmk"]
-    statistic = await service.query("GET hosts\nStats: count AS hosts", scope="turn")
+    statistic = await service._query_legacy("GET hosts\nStats: count AS hosts", scope="turn")
     assert statistic["rows"] == [{"hosts": 2}]
     assert not any("Limit:" in call or "Stats:" in call for call in live.calls if not call.startswith("GET columns"))
 
@@ -154,7 +154,7 @@ async def test_alias_identity_merges_one_object_and_retains_conflicting_evidence
     live = Live([{"name": "alias-one", "state": 2, "last_check": checked}])
     service = engine(settings, [Host("node1", "asset:node1", {"ram": 512}, state=0)], live,
                      aliases={"alias-one": "node1"})
-    result = await service.query("GET hosts\nColumns: name state", scope="turn")
+    result = await service._query_legacy("GET hosts\nColumns: name state", scope="turn")
     assert len(result["rows"]) == 1
     assert result["rows"][0]["state"] == 2
     conflicts = [entry for entry in result["issues"] if entry.get("code") == "conflicting_observations"]
@@ -166,7 +166,7 @@ async def test_alias_identity_merges_one_object_and_retains_conflicting_evidence
 @pytest.mark.asyncio
 async def test_partial_empty_sources_never_establish_absence(settings):
     service = engine(settings, [], Live(), failures={"inventory": "source offline"})
-    result = await service.query("GET hosts\nColumns: name\nFilter: name = missing", scope="turn")
+    result = await service._query_legacy("GET hosts\nColumns: name\nFilter: name = missing", scope="turn")
     assert result["rows"] == []
     assert result["availability"] == "unknown"
     assert result["coverage"]["objects"] == "partial"
@@ -178,7 +178,7 @@ async def test_full_selection_unknown_field_is_not_hidden_by_model_preview(setti
     service = engine(settings, [Host("node1", "asset:node1", {"ram": 512}),
                                Host("node2", "asset:node2", {"ram": None})],
                      priority=("cache",), page_size=1)
-    result = await service.query("GET hosts\nColumns: name, hardware.ram AS ram", scope="turn")
+    result = await service._query_legacy("GET hosts\nColumns: name, hardware.ram AS ram", scope="turn")
     assert len(result["rows"]) == 1
     assert result["preview"]["total_rows"] == 2 and result["preview"]["complete"] is False
     assert result["coverage"]["fields"] == "partial"
@@ -191,7 +191,7 @@ async def test_disabled_optional_provider_does_not_reduce_known_cache_coverage(s
     remote = Remote()
     service = engine(settings, [Host("node1", "asset:node1", {"ram": 512})],
         priority=("cache", "ssh"), adapters=(remote,), enabled=lambda name: name != "ssh")
-    result = await service.query("GET hosts\nHost: node1\nColumns: hardware.ram AS ram", scope="turn")
+    result = await service._query_legacy("GET hosts\nHost: node1\nColumns: hardware.ram AS ram", scope="turn")
     assert result["rows"] == [{"ram": 512}]
     assert result["coverage"]["fields"] == "complete" and result["query_complete"] is True
     assert result["source_attempts"] == ["cache"] and not remote.calls
@@ -204,7 +204,7 @@ async def test_known_stale_value_remains_complete_when_refresh_provider_is_disab
     service = engine(settings, [Host("node1", "asset:node1", {"ram": 512})],
         priority=("cache", "ssh"), adapters=(remote,), enabled=lambda name: name != "ssh")
     service.adapters["cache"] = Captured()
-    result = await service.query("GET hosts\nHost: node1\nColumns: hardware.ram AS ram", scope="turn")
+    result = await service._query_legacy("GET hosts\nHost: node1\nColumns: hardware.ram AS ram", scope="turn")
     assert result["rows"] == [{"ram": 512}]
     assert result["coverage"]["fields"] == "complete" and result["query_complete"] is True
     assert result["freshness"]["status"] == "stale" and not remote.calls
@@ -214,7 +214,7 @@ async def test_known_stale_value_remains_complete_when_refresh_provider_is_disab
 async def test_missing_field_with_disabled_remote_keeps_object_coverage_separate(settings):
     service = engine(settings, [Host("node1", "asset:node1", {"ram": None})],
         priority=("cache", "ssh"), adapters=(Remote(),), enabled=lambda name: name != "ssh")
-    result = await service.query("GET hosts\nHost: node1\nColumns: hardware.ram AS ram", scope="turn")
+    result = await service._query_legacy("GET hosts\nHost: node1\nColumns: hardware.ram AS ram", scope="turn")
     assert result["coverage"]["objects"] == "complete"
     assert result["coverage"]["fields"] == "partial" and result["query_complete"] is False
     assert any(entry.get("code") == "source_disabled" and entry.get("fields") == ["hardware.ram"]
@@ -226,7 +226,7 @@ async def test_targeted_remote_fills_nested_gap_before_calculation(settings):
     remote = Remote(2048)
     service = engine(settings, [Host("node1", "asset:node1", {"ram": None})],
                      priority=("cache", "ssh"), adapters=(remote,))
-    result = await service.query("GET hosts\nHost: node1\nColumns: hardware.ram / 1024 AS ram", scope="turn")
+    result = await service._query_legacy("GET hosts\nHost: node1\nColumns: hardware.ram / 1024 AS ram", scope="turn")
     assert result["rows"] == [{"ram": 2.0}]
     assert result["source_attempts"] == ["cache", "ssh"]
     assert remote.calls[0][1]["identities"][0]["canonical_name"] == "node1"
@@ -237,9 +237,9 @@ async def test_targeted_remote_fills_nested_gap_before_calculation(settings):
 async def test_retained_combine_filters_complete_inputs_without_source_reads(settings):
     service = engine(settings, [Host("node1", "asset:node1", {"ram": 512}),
                                Host("node2", "asset:node2", {"ram": 1024})], priority=("cache",))
-    first = await service.query("GET hosts\nColumns: name\nFilter: name = node1", scope="turn")
-    second = await service.query("GET hosts\nColumns: name\nFilter: name = node2", scope="turn")
-    result = await service.query(f"GET result\nResultRef: {first['result_ref']}\n"
+    first = await service._query_legacy("GET hosts\nColumns: name\nFilter: name = node1", scope="turn")
+    second = await service._query_legacy("GET hosts\nColumns: name\nFilter: name = node2", scope="turn")
+    result = await service._query_legacy(f"GET result\nResultRef: {first['result_ref']}\n"
         f"Combine: union {second['result_ref']}\nColumns: name\nOrderBy: name desc", scope="turn")
     assert result["rows"] == [{"name": "node2"}, {"name": "node1"}]
     assert result["source_attempts"] == ["retained"]
@@ -250,7 +250,7 @@ async def test_retained_combine_filters_complete_inputs_without_source_reads(set
 async def test_nested_graph_parent_host_and_original_key_remain_available(settings):
     host = Host("node1", "asset:node1", {"ram": 512}, pools={"tank": {"name": "tank", "health": "ONLINE"}})
     service = engine(settings, [host], priority=("cache",))
-    result = await service.query("GET hosts.pools\nColumns: key, host.name AS owner, name, "
+    result = await service._query_legacy("GET hosts.pools\nColumns: key, host.name AS owner, name, "
                                  "parent.hardware.ram AS ram", scope="turn")
     assert result["rows"] == [{"key": "tank", "owner": "node1", "name": "tank", "ram": 512}]
 
@@ -274,7 +274,7 @@ async def test_bounded_empty_syslog_is_unknown_in_explicit_host_time_scope(setti
     logs = Logs()
     service = engine(settings, [Host("node1", "asset:node1", {"ram": 512})],
                      priority=("cache", "ssh"), adapters=(logs,))
-    result = await service.query("GET syslog\nHost: node1\nTimeRange: today\nColumns: timestamp message", scope="turn")
+    result = await service._query_legacy("GET syslog\nHost: node1\nTimeRange: today\nColumns: timestamp message", scope="turn")
     assert result["rows"] == [] and result["availability"] == "unknown"
     assert result["coverage"]["objects"] == "partial" and result["query_complete"] is False
     assert logs.calls[0][1]["time_range"] == "today"
@@ -294,10 +294,10 @@ async def test_native_conditional_aggregate_is_executed_at_source(settings):
 
     live = Monitoring()
     service = engine(settings, [], live, priority=("checkmk",))
-    result = await service.query("GET services\nStats: state = 2", scope="turn")
+    result = await service._query_legacy("GET services\nStats: state = 2", scope="turn")
     assert result["rows"] == [{"state = 2": 0}] and result["coverage"]["objects"] == "complete"
     assert live.calls[-1] == "GET services\nStats: state = 2"
-    empty = await service.query("GET services\nColumns: name", scope="turn")
+    empty = await service._query_legacy("GET services\nColumns: name", scope="turn")
     assert empty["availability"] == "absent" and empty["coverage"]["objects"] == "complete"
 
 
@@ -317,14 +317,14 @@ async def test_problem_reports_keep_yaml_hard_actionable_queries_and_warning_sco
                  "plugin_output": "problem", "last_check": 123} for state in (1, 2, 3)]
 
     service.repository.reader.run = run
-    critical = await service.query("GET problems\nSeverity: critical\nActionable: true", scope="turn")
+    critical = await service._query_legacy("GET problems\nSeverity: critical\nActionable: true", scope="turn")
     assert {row["state"] for row in critical["rows"]} == {"DOWN", "CRIT"}
     assert [name for name, _ in calls] == ["actionable_services", "actionable_hosts"]
     assert all(kwargs == {"fresh": True} for _, kwargs in calls)
     templates = default_catalogue().queries
     for name in ("actionable_services", "actionable_hosts"):
         assert {"state_type = 1", "acknowledged = 0", "scheduled_downtime_depth = 0"} <= set(templates[name].filters)
-    warning = await service.query("GET problems\nSeverity: warning\nColumns: host_name state", scope="turn")
+    warning = await service._query_legacy("GET problems\nSeverity: warning\nColumns: host_name state", scope="turn")
     assert warning["rows"] == [{"host_name": "node1", "state": "WARN"}]
 
 
@@ -338,11 +338,11 @@ async def test_problem_filter_stats_keep_healthy_rows_and_partial_empty_unknown(
         return [{"name": "node1", "state": 1, "plugin_output": "Host DOWN", "last_check": 123}]
 
     service.repository.reader.run = run
-    filtered = await service.query("GET problems\nColumns: host_name state\nFilter: state = DOWN", scope="turn")
+    filtered = await service._query_legacy("GET problems\nColumns: host_name state\nFilter: state = DOWN", scope="turn")
     assert filtered["rows"] == [{"host_name": "node1", "state": "DOWN"}]
     assert filtered["coverage"]["objects"] == "partial" and filtered["query_complete"] is False
     assert any(entry.get("error") == "socat: connection reset by peer" for entry in filtered["issues"])
-    statistic = await service.query("GET problems\nStats: count AS problems", scope="turn")
+    statistic = await service._query_legacy("GET problems\nStats: count AS problems", scope="turn")
     assert statistic["rows"] == [{"problems": 1}] and statistic["query_complete"] is False
-    empty = await service.query("GET problems\nColumns: host_name\nFilter: state = CRIT", scope="turn")
+    empty = await service._query_legacy("GET problems\nColumns: host_name\nFilter: state = CRIT", scope="turn")
     assert empty["rows"] == [] and empty["availability"] == "unknown"

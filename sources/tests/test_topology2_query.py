@@ -139,7 +139,7 @@ def test_catalogue_describes_static_types_without_virtual_live_fields():
     assert not set(schema.roots).intersection(runtime_fields)
     assert "live" not in schema.kinds["Host"]["fields"]
     assert "SQL" not in schema.document()
-    assert "GET hosts" in schema.description()
+    assert "MATCH (h:Host)" in schema.description()
 
 
 async def test_full_rows_and_coverage_are_retained_beyond_preview(environment):

@@ -1,0 +1,1008 @@
+"""Validate and execute read-only Cypher pipelines over typed resident values.
+
+Validation precedes every graph read, including empty selections. Execution
+uses three-valued predicates, graph identity for DISTINCT, Cypher aggregation
+and stable row lineage. Projection and presentation limits apply after complete
+selection; intermediate rows are never silently cut off.
+"""
+from __future__ import annotations
+
+import ipaddress
+import math
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+import regex
+
+from .cypher_graph import GraphPath, Node, Relationship, serialize
+from .cypher_parser import AGGREGATES, Expr, aggregated, walk
+from .query_common import QueryError
+from .query_schema import collection_type
+
+FUNCTIONS = frozenset({"coalesce", "size", "length", "head", "last", "keys", "properties", "labels", "type",
+    "nodes", "relationships", "startnode", "endnode", "tolower", "toupper", "trim", "ltrim", "rtrim",
+    "tostring", "tointeger", "tofloat", "toboolean", "abs", "ceil", "ceiling", "floor", "round", "sqrt",
+    "substring", "split", "replace", "reverse", "range", "elementid", "infra.incidr", "infra.perf", *AGGREGATES})
+
+
+def frozen(value):
+    """Create exact DISTINCT/grouping keys without coercing identifier types."""
+    if isinstance(value, Node):
+        return "node", value.uid
+    if isinstance(value, Relationship):
+        return "relationship", value.uid
+    if isinstance(value, GraphPath):
+        return "path", tuple(node.uid for node in value.nodes), tuple(rel.uid for rel in value.relationships)
+    if isinstance(value, dict):
+        return "map", tuple(sorted((str(key), frozen(item)) for key, item in value.items()))
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return "list", tuple(frozen(item) for item in value)
+    return type(value).__name__, value
+
+
+def property_path(expr):
+    """Extract a pure variable/property chain for dependency and index planning."""
+    parts = []
+    while isinstance(expr, Expr) and expr.op == "property":
+        parts.append(expr.value)
+        expr = expr.args[0]
+    return (expr.value, tuple(reversed(parts))) if isinstance(expr, Expr) and expr.op == "variable" else None
+
+
+def bool_value(value):
+    """Accept booleans and null only; numerical truthiness is not Cypher logic."""
+    if value is not None and type(value) is not bool:
+        raise QueryError("predicate_requires_boolean")
+    return value
+
+
+def expressions_in(query):
+    """Expose clause expressions to parameter checks and dependency analysis."""
+    for branch in query.branches:
+        for clause in branch:
+            if clause.kind in {"match", "optional"}:
+                patterns, predicate = clause.data
+                if predicate:
+                    yield predicate
+                for pattern in patterns:
+                    for node in pattern.nodes:
+                        yield from (value for _, value in node.properties)
+                    for rel in pattern.relationships:
+                        yield from (value for _, value in rel.properties)
+            elif clause.kind in {"return", "with"}:
+                projections, _, order, skip, limit, predicate = clause.data
+                yield from (value for value, _ in projections)
+                yield from (value for value, _ in order)
+                yield from (value for value in (skip, limit, predicate) if value is not None)
+            elif clause.kind == "unwind":
+                yield clause.data[0]
+            elif clause.kind == "call":
+                _, args, _, predicate = clause.data
+                yield from args
+                if predicate:
+                    yield predicate
+            elif clause.kind == "subquery":
+                yield from expressions_in(clause.data)
+
+
+class Validator:
+    """Type-check every clause and declared field before executing the query."""
+
+    def __init__(self, graph, parameters, procedures):
+        """Use the query's schema and prepared procedure output declarations."""
+        self.graph, self.parameters, self.procedures = graph, parameters, procedures
+        self.variables = {}
+
+    def expression(self, expr, variables=None):
+        """Infer a declared result type while rejecting unknown fields/functions."""
+        variables = self.variables if variables is None else variables
+        if expr is None:
+            return "unknown"
+        if expr.op == "literal":
+            return "bool" if type(expr.value) is bool else "int" if type(expr.value) is int else "float" if isinstance(expr.value, (float, Decimal)) else "str" if isinstance(expr.value, str) else "unknown"
+        if expr.op == "parameter":
+            if expr.value not in self.parameters:
+                raise QueryError(f"missing_parameter: ${expr.value}")
+            value = self.parameters[expr.value]
+            if isinstance(value, list):
+                return "list[unknown]"
+            if isinstance(value, dict):
+                return "map"
+            return self.expression(Expr("literal", value=value), variables)
+        if expr.op == "variable":
+            if expr.value not in variables:
+                raise QueryError(f"unknown_variable: {expr.value}")
+            return variables[expr.value]
+        if expr.op == "star":
+            return "unknown"
+        if expr.op == "property":
+            kind = self.expression(expr.args[0], variables)
+            if kind == "node":
+                raise QueryError("property_validation_requires_node_label; bind an explicit declared label in MATCH")
+            if kind in self.graph.kinds:
+                return self.graph.field(kind, expr.value)
+            if kind in {"map", "unknown", "relationship"} or kind.startswith("map["):
+                if str(expr.value).startswith("_"):
+                    raise QueryError("private_fields_unavailable")
+                return "unknown"
+            raise QueryError(f"property_requires_record: {kind}.{expr.value}; expand collections with UNWIND or MATCH")
+        if expr.op in {"call", "aggregate"}:
+            name = str(expr.value).lower()
+            if name not in FUNCTIONS:
+                raise QueryError(f"unsupported_function: {expr.value}")
+            if expr.op == "aggregate" and name not in AGGREGATES:
+                raise QueryError("DISTINCT_requires_aggregate")
+            types = [self.expression(arg, variables) for arg in expr.args]
+            if name in AGGREGATES:
+                if len(types) != 1 or (expr.args[0].op == "star" and name != "count"):
+                    raise QueryError("aggregate_requires_one_argument; only count(*) accepts star")
+                if expr.op == "aggregate" and expr.args[0].op == "star":
+                    raise QueryError("DISTINCT_requires_aggregate_value")
+                if any(aggregated(arg) for arg in expr.args):
+                    raise QueryError("nested_aggregate_not_supported")
+                if name in {"sum", "avg", "stdev", "stdevp"} and types[0] not in {"int", "float", "decimal", "unknown"}:
+                    raise QueryError("aggregate_requires_numbers")
+                return "int" if name == "count" else f"list[{types[0]}]" if name == "collect" else types[0]
+            if name == "coalesce":
+                if not types:
+                    raise QueryError("coalesce_requires_arguments")
+                return next((kind for kind in types if kind != "unknown"), "unknown")
+            if not types:
+                raise QueryError(f"function_requires_arguments: {name}")
+            arities = {"range": (2, 3), "substring": (2, 3), "round": (1, 2),
+                       "split": (2, 2), "replace": (3, 3), "infra.incidr": (2, 2), "infra.perf": (2, 2)}
+            minimum, maximum = arities.get(name, (1, 1))
+            if not minimum <= len(types) <= maximum:
+                raise QueryError(f"invalid_function_arity: {name}; expected {minimum}..{maximum}")
+            return "list[unknown]" if name in {"keys", "labels", "nodes", "relationships", "range", "split"} else "map" if name == "properties" else "int" if name in {"size", "length", "tointeger"} else "bool" if name in {"infra.incidr", "toboolean"} else "str" if name in {"tolower", "toupper", "trim", "ltrim", "rtrim", "tostring", "replace", "substring", "elementid", "type"} else "unknown"
+        if expr.op in {"binary", "unary"}:
+            types = [self.expression(arg, variables) for arg in expr.args]
+            if expr.value in {"+", "-", "*", "/", "%", "^"}:
+                if expr.value == "+" and all(kind == "str" for kind in types):
+                    return "str"
+                if any(kind not in {"int", "float", "decimal", "unknown"} for kind in types):
+                    raise QueryError("arithmetic_requires_numbers")
+                return "float" if expr.value == "/" else types[0]
+            if expr.value in {"AND", "OR", "XOR", "NOT"} and any(kind not in {"bool", "unknown"} for kind in types):
+                raise QueryError("predicate_requires_boolean")
+            return "bool"
+        if expr.op == "index":
+            kind = self.expression(expr.args[0], variables)
+            self.expression(expr.args[1], variables)
+            collection = collection_type(kind)
+            return collection[1] if collection else "unknown"
+        if expr.op == "slice":
+            for arg in expr.args:
+                self.expression(arg, variables)
+            return self.expression(expr.args[0], variables)
+        if expr.op == "list":
+            types = [self.expression(arg, variables) for arg in expr.args]
+            return f"list[{types[0]}]" if types and len(set(types)) == 1 else "list[unknown]"
+        if expr.op == "map":
+            for _, arg in expr.args:
+                self.expression(arg, variables)
+            return "map"
+        if expr.op == "projection":
+            kind = self.expression(expr.args[0], variables)
+            for name, value in expr.args[1]:
+                if value is not None:
+                    self.expression(value, variables)
+                elif name != "*" and kind in self.graph.kinds:
+                    self.graph.field(kind, name)
+            return "map"
+        if expr.op in {"comprehension", "quantifier", "reduce"}:
+            collection = expr.args[1] if expr.op == "reduce" else expr.args[0]
+            declared = self.expression(collection, variables)
+            item = collection_type(declared)
+            if item is None and declared != "unknown":
+                raise QueryError("list_expression_requires_list")
+            scope = dict(variables)
+            if expr.op == "reduce":
+                accumulator, name = expr.value
+                scope[accumulator] = self.expression(expr.args[0], variables)
+                scope[name] = item[1] if item else "unknown"
+                return self.expression(expr.args[2], scope)
+            name = expr.value[1] if expr.op == "quantifier" else expr.value
+            scope[name] = item[1] if item else "unknown"
+            predicate = self.expression(expr.args[1], scope)
+            if predicate not in {"bool", "unknown"}:
+                raise QueryError("predicate_requires_boolean")
+            return "bool" if expr.op == "quantifier" else f"list[{self.expression(expr.args[2], scope)}]"
+        if expr.op == "case":
+            base, choices, otherwise = expr.args
+            self.expression(base, variables)
+            types = []
+            for condition, value in choices:
+                self.expression(condition, variables)
+                types.append(self.expression(value, variables))
+            types.append(self.expression(otherwise, variables))
+            return next((kind for kind in types if kind != "unknown"), "unknown")
+        if expr.op == "exists":
+            saved = self.variables
+            self.validate(expr.value, variables)
+            self.variables = saved
+            return "bool"
+        raise QueryError(f"unsupported_expression: {expr.op}")
+
+    def validate(self, query, inherited=None):
+        """Validate scope transitions and UNION output compatibility on empty data."""
+        outputs = []
+        for branch in query.branches:
+            self.variables = dict(inherited or {})
+            for clause in branch:
+                if clause.kind in {"match", "optional"}:
+                    patterns, predicate = clause.data
+                    for pattern in patterns:
+                        for index, node in enumerate(pattern.nodes):
+                            for label in node.labels:
+                                self.graph.label(label)
+                            inferred = node.labels[0] if node.labels else self.variables.get(node.name, "node")
+                            if inferred == "node" and index:
+                                previous = pattern.nodes[index-1]
+                                rel = pattern.relationships[index-1]
+                                previous_kind = self.variables.get(previous.name, previous.labels[0] if previous.labels else "unknown")
+                                candidates = {end if rel.direction != "in" else start
+                                    for typ in rel.types for start, _, end in self.graph.relationships.get(typ, ())
+                                    if (start if rel.direction != "in" else end) == previous_kind}
+                                if len(candidates) == 1:
+                                    inferred = candidates.pop()
+                            if node.name:
+                                old = self.variables.get(node.name)
+                                if old is not None and old not in {inferred, "node"} and inferred != "node":
+                                    raise QueryError(f"variable_label_conflict: {node.name}")
+                                self.variables[node.name] = inferred if old == "node" else old or inferred
+                            for name, value in node.properties:
+                                if inferred in self.graph.kinds:
+                                    self.graph.field(inferred, name)
+                                self.expression(value)
+                        for rel in pattern.relationships:
+                            for typ in rel.types:
+                                if typ not in self.graph.relationships:
+                                    raise QueryError(f"unknown_relationship_type: {typ}")
+                            if rel.minimum < 0 or rel.maximum is not None and rel.maximum < rel.minimum:
+                                raise QueryError("invalid_path_length")
+                            if rel.name:
+                                self.variables[rel.name] = "list[relationship]" if rel.variable else "relationship"
+                            for _, value in rel.properties:
+                                self.expression(value)
+                        if pattern.name:
+                            self.variables[pattern.name] = "path"
+                    if predicate and (aggregated(predicate) or self.expression(predicate) not in {"bool", "unknown"}):
+                        raise QueryError("MATCH_WHERE_requires_nonaggregate_boolean")
+                elif clause.kind == "unwind":
+                    expr, name = clause.data
+                    kind = self.expression(expr)
+                    collection = collection_type(kind)
+                    if not collection and kind != "unknown":
+                        raise QueryError("UNWIND_requires_list")
+                    self.variables[name] = collection[1] if collection else "unknown"
+                elif clause.kind in {"return", "with"}:
+                    projections, distinct, order, skip, limit, predicate = clause.data
+                    variables = {}
+                    for expr, label in projections:
+                        if expr.op == "star":
+                            variables.update(self.variables)
+                        else:
+                            if label in variables:
+                                raise QueryError(f"duplicate_result_column: {label}")
+                            variables[label] = self.expression(expr)
+                    if any(aggregated(expr) for expr, _ in projections):
+                        keys = [expr for expr, _ in projections if not aggregated(expr) and expr.op in {"variable", "property"}]
+                        if any(expr.op == "star" for expr, _ in projections):
+                            keys.extend(Expr("variable", value=name) for name in self.variables)
+                        for expr, _ in projections:
+                            if aggregated(expr):
+                                self.grouping_operands(expr, keys)
+                    scope = {**self.variables, **variables} if not distinct and not any(aggregated(expr) for expr, _ in projections) else variables
+                    for expr, _ in order:
+                        self.expression(expr, scope)
+                    for expr in (skip, limit):
+                        if expr is not None:
+                            if any(node.op in {"variable", "property"} for node in walk(expr)):
+                                raise QueryError("SKIP_LIMIT_require_constant_or_parameter")
+                            if self.expression(expr) not in {"int", "unknown"}:
+                                raise QueryError("SKIP_LIMIT_require_nonnegative_integer")
+                    self.variables = variables
+                    if predicate and (aggregated(predicate) or self.expression(predicate) not in {"bool", "unknown"}):
+                        raise QueryError("WITH_WHERE_requires_boolean")
+                elif clause.kind == "call":
+                    name, args, yields, predicate = clause.data
+                    if name not in self.procedures:
+                        raise QueryError(f"unknown_procedure: {name}")
+                    descriptor = self.procedures.get(id(clause), self.procedures[name])
+                    for arg in args:
+                        self.expression(arg)
+                    for source, target in yields or tuple((key, key) for key in descriptor):
+                        if source == "*":
+                            self.variables.update(descriptor)
+                        elif source not in descriptor:
+                            raise QueryError(f"unknown_procedure_column: {name}.{source}")
+                        else:
+                            self.variables[target] = descriptor[source]
+                    if predicate and (aggregated(predicate) or self.expression(predicate) not in {"bool", "unknown"}):
+                        raise QueryError("CALL_WHERE_requires_nonaggregate_boolean")
+                elif clause.kind == "subquery":
+                    saved = dict(self.variables)
+                    outputs_nested = self.validate(clause.data, saved)
+                    self.variables = {**saved, **outputs_nested}
+            outputs.append(dict(self.variables))
+        if any(tuple(output) != tuple(outputs[0]) for output in outputs[1:]):
+            raise QueryError("UNION_requires_matching_column_names_and_order")
+        return outputs[0]
+
+    def grouping_operands(self, expression, keys, bound=frozenset()):
+        """Reject row-dependent operands outside explicit aggregation keys."""
+        if isinstance(expression, Expr):
+            if expression in keys or expression.op in {"call", "aggregate"} and str(expression.value).lower() in AGGREGATES:
+                return
+            if expression.op == "variable" and expression.value not in bound:
+                raise QueryError("non_grouping_aggregate_operand; project the grouping key with WITH first")
+            if expression.op == "exists":
+                raise QueryError("EXISTS_requires_projection_before_aggregation")
+            if expression.op in {"comprehension", "quantifier", "reduce"}:
+                if expression.op == "reduce":
+                    accumulator, name = expression.value
+                    self.grouping_operands(expression.args[:2], keys, bound)
+                    self.grouping_operands(expression.args[2], keys, bound | {accumulator, name})
+                else:
+                    name = expression.value[1] if expression.op == "quantifier" else expression.value
+                    self.grouping_operands(expression.args[0], keys, bound)
+                    self.grouping_operands(expression.args[1:], keys, bound | {name})
+                return
+            self.grouping_operands(expression.args, keys, bound)
+        elif isinstance(expression, (tuple, list)):
+            for item in expression:
+                self.grouping_operands(item, keys, bound)
+
+
+@dataclass
+class Frame:
+    """A pipeline row with evidence dependencies carried through aliases."""
+    values: dict = field(default_factory=dict)
+    reads: dict = field(default_factory=dict)
+    selection: list = field(default_factory=list)
+
+    def bind(self, name, value, reads=()):
+        """Return an independent binding row, preserving earlier lineage."""
+        return Frame({**self.values, name: value}, {**self.reads, name: list(reads)}, list(self.selection))
+
+
+class Executor:
+    """Run validated pipelines, preserving exact results and per-cell evidence."""
+
+    def __init__(self, graph, parameters=None, procedures=None):
+        """Bind procedure materializations and parameters to one pinned graph view."""
+        self.graph, self.budget = graph, graph.budget
+        self.parameters, self.procedures = parameters or {}, procedures or {}
+        self.current_reads, self.unknown_filters, self.limited, self.matched = [], 0, False, 0
+        self.unknown_operands = 0
+        self.aggregate_coverage = {}
+
+    def evaluate(self, expr, frame, group=None):
+        """Evaluate pure expressions with explicit null and type semantics."""
+        self.budget.check()
+        if expr is None:
+            return None
+        op = expr.op
+        if op == "literal":
+            return expr.value
+        if op == "parameter":
+            if expr.value not in self.parameters:
+                raise QueryError(f"missing_parameter: ${expr.value}")
+            return self.parameters[expr.value]
+        if op == "variable":
+            self.current_reads.extend(frame.reads.get(expr.value, ()))
+            return frame.values.get(expr.value)
+        if op == "property":
+            value = self.evaluate(expr.args[0], frame, group)
+            result = self.graph.property(value, expr.value)
+            if isinstance(value, Node):
+                self.current_reads.append((value, str(expr.value)))
+            return result
+        if op == "star":
+            return frame.values
+        if op == "unary":
+            value = self.evaluate(expr.args[0], frame, group)
+            if expr.value == "IS NULL":
+                return value is None
+            if expr.value == "IS NOT NULL":
+                return value is not None
+            if value is None:
+                return None
+            if expr.value == "NOT":
+                return not bool_value(value)
+            if not isinstance(value, (int, float, Decimal)) or isinstance(value, bool):
+                raise QueryError("arithmetic_requires_numbers")
+            return value if expr.value == "+" else -value
+        if op == "binary":
+            left, right = (self.evaluate(arg, frame, group) for arg in expr.args)
+            name = expr.value
+            if name in {"AND", "OR", "XOR"}:
+                left, right = bool_value(left), bool_value(right)
+                if name == "AND":
+                    return False if left is False or right is False else None if left is None or right is None else True
+                if name == "OR":
+                    return True if left is True or right is True else None if left is None or right is None else False
+                return None if left is None or right is None else left != right
+            if name == "IN":
+                if right is None:
+                    return None
+                if not isinstance(right, (list, tuple)):
+                    raise QueryError("IN_requires_list")
+                if not right:
+                    return False
+                if left is None:
+                    return None
+                return True if left in right else None if None in right else False
+            if left is None or right is None:
+                return None
+            if name in {"=", "<>", "!="}:
+                equal = left == right and (not isinstance(left, bool) or type(right) is bool) and (not isinstance(right, bool) or type(left) is bool)
+                return equal if name == "=" else not equal
+            if name in {"CONTAINS", "STARTS WITH", "ENDS WITH", "=~"}:
+                if not isinstance(left, str) or not isinstance(right, str):
+                    raise QueryError("string_operator_requires_strings")
+                if name == "CONTAINS":
+                    return right in left
+                if name == "STARTS WITH":
+                    return left.startswith(right)
+                if name == "ENDS WITH":
+                    return left.endswith(right)
+                try:
+                    return regex.fullmatch(right, left, timeout=self.budget.limits.regex_timeout_seconds) is not None
+                except TimeoutError as exc:
+                    raise QueryError("regex_timeout") from exc
+                except regex.error as exc:
+                    raise QueryError("invalid_regular_expression") from exc
+            if name in {"<", "<=", ">", ">="}:
+                try:
+                    return {"<": lambda: left < right, "<=": lambda: left <= right,
+                            ">": lambda: left > right, ">=": lambda: left >= right}[name]()
+                except TypeError as exc:
+                    raise QueryError("comparison_requires_compatible_types") from exc
+            if name == "+" and isinstance(left, (str, list)) and isinstance(right, type(left)):
+                return left + right
+            if any(not isinstance(value, (int, float, Decimal)) or isinstance(value, bool) for value in (left, right)):
+                raise QueryError("arithmetic_requires_numbers")
+            if isinstance(left, Decimal) or isinstance(right, Decimal):
+                left, right = Decimal(str(left)), Decimal(str(right))
+            if name in {"/", "%"} and right == 0:
+                raise QueryError("division_by_zero")
+            if name == "^" and abs(right) > self.budget.limits.max_expression_nodes:
+                raise QueryError("exponent_work_limit")
+            integer_pair = type(left) is int and type(right) is int
+            quotient = (abs(left) // abs(right)) * (-1 if (left < 0) != (right < 0) else 1) if integer_pair and name in {"/", "%"} else None
+            result = {"+": lambda: left + right, "-": lambda: left - right, "*": lambda: left * right,
+                      "/": lambda: quotient if integer_pair else left / right,
+                      "%": lambda: left - quotient * right if integer_pair else left % right if isinstance(left, Decimal) else math.fmod(left, right),
+                      "^": lambda: math.pow(left, right)}[name]()
+            if isinstance(result, float) and not math.isfinite(result):
+                raise QueryError("nonfinite_expression_result")
+            return result
+        if op in {"list", "map"}:
+            return [self.evaluate(arg, frame, group) for arg in expr.args] if op == "list" else {
+                key: self.evaluate(arg, frame, group) for key, arg in expr.args}
+        if op in {"index", "slice"}:
+            value = self.evaluate(expr.args[0], frame, group)
+            indices = [self.evaluate(arg, frame, group) for arg in expr.args[1:]]
+            if value is None or (op == "index" and indices[0] is None):
+                return None
+            if op == "slice":
+                if any(index is not None and type(index) is not int for index in indices):
+                    raise QueryError("slice_requires_integer_bounds")
+                return value[slice(*indices)]
+            index = indices[0]
+            if isinstance(value, Node):
+                return self.graph.property(value, str(index))
+            if isinstance(value, dict):
+                return value.get(index)
+            if type(index) is not int:
+                raise QueryError("list_index_requires_integer")
+            return value[index] if -len(value) <= index < len(value) else None
+        if op == "projection":
+            value = self.evaluate(expr.args[0], frame, group)
+            if value is None:
+                return None
+            result = {}
+            for name, expression in expr.args[1]:
+                if name == "*" and expression is None:
+                    if isinstance(value, Node):
+                        for key in self.graph.schema.kinds[value.kind]["fields"]:
+                            result[key] = self.graph.property(value, key)
+                            self.current_reads.append((value, key))
+                    else:
+                        result.update(value)
+                else:
+                    result[name] = self.evaluate(expression, frame, group) if expression else self.graph.property(value, name)
+                    if expression is None and isinstance(value, Node):
+                        self.current_reads.append((value, name))
+            return result
+        if op in {"comprehension", "quantifier", "reduce"}:
+            collection = self.evaluate(expr.args[1] if op == "reduce" else expr.args[0], frame, group)
+            if collection is None:
+                return None
+            if not isinstance(collection, (list, tuple)):
+                raise QueryError("list_expression_requires_list")
+            if op == "reduce":
+                accumulator, name = expr.value
+                value = self.evaluate(expr.args[0], frame, group)
+                for item in collection:
+                    self.budget.check()
+                    value = self.evaluate(expr.args[2], frame.bind(name, item).bind(accumulator, value), group)
+                return value
+            values = []
+            name = expr.value[1] if op == "quantifier" else expr.value
+            for item in collection:
+                self.budget.check()
+                row = frame.bind(name, item)
+                predicate = True if expr.args[1] is None else bool_value(self.evaluate(expr.args[1], row, group))
+                if op == "quantifier":
+                    values.append(predicate)
+                elif predicate is True:
+                    values.append(self.evaluate(expr.args[2], row, group))
+            if op == "comprehension":
+                return values
+            fn = expr.value[0]
+            if fn == "any":
+                return True if True in values else None if None in values else False
+            if fn == "all":
+                return False if False in values else None if None in values else True
+            if fn == "none":
+                return False if True in values else None if None in values else True
+            return False if values.count(True) > 1 else None if None in values else values.count(True) == 1
+        if op == "case":
+            base, choices, otherwise = expr.args
+            reference = self.evaluate(base, frame, group) if base else None
+            for condition, value in choices:
+                tested = self.evaluate(condition, frame, group)
+                matched = reference is not None and tested is not None and reference == tested if base else bool_value(tested) is True
+                if matched:
+                    return self.evaluate(value, frame, group)
+            return self.evaluate(otherwise, frame, group)
+        if op == "exists":
+            return bool(self.run(expr.value, [frame]))
+        if op in {"call", "aggregate"}:
+            name = str(expr.value).lower()
+            if name in AGGREGATES:
+                if group is None:
+                    raise QueryError("aggregate_outside_projection")
+                values = []
+                for row in group:
+                    self.budget.check()
+                    self.current_reads.extend(row.selection)
+                    values.append(1 if expr.args[0].op == "star" else self.evaluate(expr.args[0], row))
+                if any(node.op == "property" for node in walk(expr.args[0])):
+                    self.unknown_operands += sum(value is None for value in values)
+                values = [value for value in values if value is not None]
+                if op == "aggregate":
+                    unique = {}
+                    for value in values:
+                        unique.setdefault(frozen(value), value)
+                    values = list(unique.values())
+                if name == "count":
+                    return len(values)
+                if name == "collect":
+                    return values
+                if name == "sum" and not values:
+                    return 0
+                if not values:
+                    return None
+                if name in {"min", "max"}:
+                    return (min if name == "min" else max)(values)
+                if any(not isinstance(value, (int, float, Decimal)) or isinstance(value, bool) for value in values):
+                    raise QueryError("aggregate_requires_numbers")
+                if any(isinstance(value, Decimal) for value in values):
+                    values = [Decimal(str(value)) for value in values]
+                total = sum(values)
+                if name == "sum":
+                    return total
+                mean = total / len(values)
+                if name == "avg":
+                    return mean
+                denominator = len(values) - (name == "stdev")
+                if denominator <= 0:
+                    return 0.0
+                variance = sum((value - mean) ** 2 for value in values) / denominator
+                return variance.sqrt() if isinstance(variance, Decimal) else math.sqrt(variance)
+            args = [self.evaluate(arg, frame, group) for arg in expr.args]
+            try:
+                return self.function(name, args)
+            except (TypeError, ValueError, IndexError, OverflowError, AttributeError) as exc:
+                raise QueryError(f"invalid_function_arguments: {name}: {exc}") from exc
+        raise QueryError(f"unsupported_expression: {op}")
+
+    def function(self, name, args):
+        """Implement only pure documented functions; no I/O or arbitrary dispatch."""
+        if name == "coalesce":
+            return next((value for value in args if value is not None), None)
+        if any(value is None for value in args):
+            return None
+        value = args[0]
+        if name == "size":
+            return len(value)
+        if name == "length":
+            return len(value.relationships) if isinstance(value, GraphPath) else len(value)
+        if name == "head":
+            return value[0] if value else None
+        if name == "last":
+            return value[-1] if value else None
+        if name == "properties":
+            if isinstance(value, Node):
+                self.current_reads.extend((value, key) for key in self.graph.schema.kinds[value.kind]["fields"])
+            return {key: self.graph.property(value, key) for key in self.graph.schema.kinds[value.kind]["fields"]} if isinstance(value, Node) else dict(value.value) if isinstance(value, Relationship) else dict(value)
+        if name == "keys":
+            return list(self.graph.schema.kinds[value.kind]["fields"]) if isinstance(value, Node) else list(value)
+        if name == "labels":
+            return [value.kind]
+        if name == "type":
+            return value.type
+        if name == "nodes":
+            return list(value.nodes)
+        if name == "relationships":
+            return list(value.relationships)
+        if name == "startnode":
+            return value.start
+        if name == "endnode":
+            return value.end
+        if name == "elementid":
+            return repr(value.uid)
+        if name in {"tolower", "toupper", "trim", "ltrim", "rtrim"}:
+            if not isinstance(value, str):
+                raise QueryError("string_function_requires_string")
+            return {"tolower": str.lower, "toupper": str.upper, "trim": str.strip, "ltrim": str.lstrip, "rtrim": str.rstrip}[name](value)
+        if name == "tostring":
+            return str(value).lower() if type(value) is bool else str(value)
+        if name in {"tointeger", "tofloat", "toboolean"}:
+            try:
+                if name == "tointeger":
+                    return int(value)
+                if name == "tofloat":
+                    return float(value)
+                return value if type(value) is bool else {"true": True, "false": False}.get(str(value).lower())
+            except (ValueError, TypeError):
+                return None
+        if name in {"abs", "ceil", "ceiling", "floor", "sqrt", "round"}:
+            if not isinstance(value, (int, float, Decimal)) or isinstance(value, bool):
+                raise QueryError("numeric_function_requires_number")
+            return round(value, args[1] if len(args) > 1 else 0) if name == "round" else {
+                "abs": abs, "ceil": math.ceil, "ceiling": math.ceil, "floor": math.floor, "sqrt": math.sqrt}[name](value)
+        if name == "substring":
+            return value[args[1]:args[1]+args[2]] if len(args) == 3 else value[args[1]:]
+        if name == "split":
+            return value.split(args[1])
+        if name == "replace":
+            return value.replace(args[1], args[2])
+        if name == "reverse":
+            return value[::-1]
+        if name == "range":
+            start, end = args[:2]
+            step = args[2] if len(args) == 3 else 1
+            if any(type(item) is not int for item in (start, end, step)) or step == 0:
+                raise QueryError("range_requires_integer_bounds_and_nonzero_step")
+            values = []
+            for item in range(start, end + (1 if step > 0 else -1), step):
+                self.budget.check()
+                values.append(item)
+                if len(values) > self.budget.limits.max_rows:
+                    raise QueryError("range_result_row_limit")
+            return values
+        if name == "infra.incidr":
+            try:
+                return ipaddress.ip_interface(str(value)).ip in ipaddress.ip_network(args[1], strict=False)
+            except ValueError:
+                return None
+        if name == "infra.perf":
+            from nerdush.checkmk.perfdata import parse_perf_data
+            parsed = parse_perf_data(value) if isinstance(value, str) else value
+            metric = parsed.get(args[1])
+            return metric.get("value") if isinstance(metric, dict) else getattr(metric, "value", None)
+        raise QueryError(f"unsupported_function: {name}")
+
+    def measured(self, expr, frame, group=None):
+        """Capture operand lineage for one expression without leaking another cell."""
+        previous = self.current_reads
+        self.current_reads = []
+        value = self.evaluate(expr, frame, group)
+        reads = list(dict.fromkeys(self.current_reads))
+        self.current_reads = previous
+        return value, reads
+
+    def filter(self, frames, predicate):
+        """Treat null as unselected and report predicate uncertainty separately."""
+        if predicate is None:
+            return frames
+        selected = []
+        for frame in frames:
+            value, reads = self.measured(predicate, frame)
+            if bool_value(value) is True:
+                frame.selection.extend(reads)
+                selected.append(frame)
+            elif value is None:
+                self.unknown_filters += 1
+        return selected
+
+    def matches_node(self, node, pattern, frame):
+        """Match node labels, existing bindings and property equalities exactly."""
+        if node is None or not isinstance(node, Node):
+            return False
+        if pattern.labels and any(label != node.kind for label in pattern.labels):
+            return False
+        if pattern.name in frame.values and frame.values[pattern.name] != node:
+            return False
+        for key, expression in pattern.properties:
+            wanted = self.evaluate(expression, frame)
+            value = self.graph.property(node, key)
+            if value is None or wanted is None or value != wanted:
+                return False
+        return True
+
+    def seeds(self, pattern, frame, predicate):
+        """Use property postings before scanning rows when equality is indexable."""
+        if pattern.name in frame.values:
+            return [frame.values[pattern.name]]
+        candidates = self.graph.scan(pattern.labels[0] if pattern.labels else None)
+        constraints = [(key, expression) for key, expression in pattern.properties]
+        def equalities(expr):
+            """Extract only conjunctions whose rejected rows cannot match WHERE."""
+            if expr and expr.op == "binary" and expr.value == "AND":
+                yield from equalities(expr.args[0])
+                yield from equalities(expr.args[1])
+            elif expr and expr.op == "binary" and expr.value == "=":
+                for left, right in (expr.args, tuple(reversed(expr.args))):
+                    path = property_path(left)
+                    if path and path[0] == pattern.name and path[1] and all(
+                            node.op != "variable" or node.value in frame.values for node in walk(right)):
+                        yield ".".join(path[1]), right
+        constraints.extend(equalities(predicate))
+        bundle = getattr(self.graph.snapshot, "indexes", None)
+        if bundle is None or not constraints or not pattern.labels:
+            return candidates
+        selected_ids = None
+        for path, scope in bundle.scopes.items():
+            if scope.kind != pattern.labels[0] or not self.graph.canonical(path):
+                continue
+            ids = None
+            for key, expr in constraints:
+                index = scope.fields.get(key)
+                if index is None or collection_type(index.declared) or not index.supports("=", scope.scalar_types):
+                    continue
+                value = self.evaluate(expr, frame)
+                try:
+                    found = (index.postings.get(value, set()) | (scope.universe - index.present)) if value is not None else scope.universe
+                except TypeError:
+                    continue
+                ids = set(found) if ids is None else ids & found
+                marker = f"{path}:{key}"
+                if marker not in self.graph.metrics["indexed_fields"]:
+                    self.graph.metrics["indexed_fields"].append(marker)
+            if ids is not None:
+                values = {id(scope.rows[index][0]) for index in ids}
+                selected_ids = values if selected_ids is None else selected_ids | values
+        if selected_ids is not None:
+            candidates = [node for node in candidates if id(node.value) in selected_ids]
+        return candidates
+
+    def pattern(self, pattern, frame, predicate=None):
+        """Enumerate complete pattern matches with relationship-unique paths."""
+        first = pattern.nodes[0]
+        results = []
+        def advance(position, current, row, nodes, rels, used):
+            """Expand adjacency with an explicit work deadline and no silent quota."""
+            self.budget.check()
+            if position == len(pattern.relationships):
+                if pattern.name:
+                    row = row.bind(pattern.name, GraphPath(tuple(nodes), tuple(rels)))
+                results.append(row)
+                return
+            relation = pattern.relationships[position]
+            target = pattern.nodes[position+1]
+            maximum = relation.maximum
+            def paths(node, traversed, visited, reached):
+                """Enumerate bounded or finite relationship-unique variable paths."""
+                self.budget.check()
+                depth = len(traversed)
+                if depth >= relation.minimum and self.matches_node(node, target, row):
+                    child = row.bind(target.name, node) if target.name else row
+                    if relation.name:
+                        value = list(traversed) if relation.variable else traversed[0]
+                        if relation.name in child.values and child.values[relation.name] != value:
+                            return
+                        child = child.bind(relation.name, value)
+                    advance(position+1, node, child, nodes + reached, rels + traversed, used | visited)
+                if maximum is not None and depth >= maximum:
+                    return
+                for edge, peer in self.graph.neighbors(node, relation.types, relation.direction):
+                    self.budget.check()
+                    if edge.uid in used or edge.uid in visited:
+                        continue
+                    if any(self.graph.property(edge, key) != self.evaluate(value, row)
+                           for key, value in relation.properties):
+                        continue
+                    paths(peer, traversed + [edge], visited | {edge.uid}, reached + [peer])
+            paths(current, [], set(), [])
+        for node in self.seeds(first, frame, predicate):
+            self.budget.check()
+            if self.matches_node(node, first, frame):
+                row = frame.bind(first.name, node) if first.name else frame
+                advance(0, node, row, [node], [], set())
+        return results
+
+    def projection(self, frames, data):
+        """Group complete inputs, project, deduplicate, sort, then page explicitly."""
+        projections, distinct, order, skip, limit, predicate = data
+        has_aggregate = any(aggregated(expr) for expr, _ in projections)
+        groups = []
+        if has_aggregate:
+            grouping = [(expr, label) for expr, label in projections if not aggregated(expr)]
+            buckets = {}
+            for frame in frames:
+                key = tuple(frozen(self.measured(expr, frame)[0]) for expr, _ in grouping)
+                buckets.setdefault(key, []).append(frame)
+            if not grouping and not frames:
+                buckets[()] = []
+            groups = list(buckets.values())
+        else:
+            groups = [[frame] for frame in frames]
+        projected = []
+        for group in groups:
+            self.budget.check()
+            source = group[0] if group else Frame()
+            values, reads = {}, {}
+            for expr, label in projections:
+                if expr.op == "star":
+                    values.update(source.values)
+                    reads.update(source.reads)
+                else:
+                    before = self.unknown_operands
+                    value, evidence = self.measured(expr, source, group if has_aggregate else None)
+                    if aggregated(expr) and self.unknown_operands > before:
+                        self.aggregate_coverage.setdefault(label, {"unknown": 0})["unknown"] += self.unknown_operands - before
+                    if isinstance(value, Node):
+                        evidence.append((value, ""))
+                    values[label], reads[label] = value, evidence
+            selection = list(dict.fromkeys(read for frame in group for read in frame.selection))
+            projected.append((Frame(values, reads, selection), source))
+        if distinct:
+            unique = {}
+            for frame, source in projected:
+                key = frozen(frame.values)
+                if key not in unique:
+                    unique[key] = (frame, source)
+                else:
+                    previous = unique[key][0]
+                    for label in frame.reads:
+                        previous.reads.setdefault(label, []).extend(frame.reads[label])
+                    previous.selection.extend(frame.selection)
+            projected = list(unique.values())
+        if predicate:
+            selected_ids = {id(frame) for frame in self.filter([frame for frame, _ in projected], predicate)}
+            projected = [(frame, source) for frame, source in projected if id(frame) in selected_ids]
+        self.matched = len(projected)
+        for expression, descending in reversed(order):
+            decorated = []
+            for frame, source in projected:
+                scope = Frame({**source.values, **frame.values}, {**source.reads, **frame.reads}, frame.selection)
+                value = self.measured(expression, scope)[0]
+                if isinstance(value, (Node, Relationship, dict, list, tuple)):
+                    raise QueryError("ORDER_BY_requires_scalar")
+                # Ascending places null last; descending places null first.
+                key = (value is None, 0 if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) else 1,
+                       value if value is not None else 0)
+                decorated.append((key, frame, source))
+            try:
+                projected = [(frame, source) for _, frame, source in sorted(decorated, key=lambda item: item[0], reverse=descending)]
+            except TypeError as exc:
+                raise QueryError("ORDER_BY_requires_compatible_scalar_values") from exc
+        bounds = []
+        for expr in (skip, limit):
+            value = self.evaluate(expr, Frame()) if expr is not None else None
+            if value is not None and (type(value) is not int or value < 0):
+                raise QueryError("SKIP_LIMIT_require_nonnegative_integer")
+            bounds.append(value)
+        start, count = bounds
+        start = start or 0
+        result = projected[start:] if count is None else projected[start:start+count]
+        self.limited |= len(result) < len(projected)
+        return [frame for frame, _ in result]
+
+    def run(self, query, inherited=None):
+        """Execute every pipeline and combine UNION branches with exact semantics."""
+        combined = []
+        for branch_index, branch in enumerate(query.branches):
+            frames = list(inherited) if inherited is not None else [Frame()]
+            for clause in branch:
+                self.budget.check()
+                if clause.kind in {"match", "optional"}:
+                    patterns, predicate = clause.data
+                    next_frames = []
+                    for frame in frames:
+                        matches = [frame]
+                        for pattern in patterns:
+                            matches = [matched for row in matches for matched in self.pattern(pattern, row, predicate)]
+                        matches = self.filter(matches, predicate)
+                        if not matches and clause.kind == "optional":
+                            missing = frame
+                            for pattern in patterns:
+                                for node in pattern.nodes:
+                                    if node.name and node.name not in frame.values:
+                                        missing = missing.bind(node.name, None)
+                                for rel in pattern.relationships:
+                                    if rel.name and rel.name not in frame.values:
+                                        missing = missing.bind(rel.name, None)
+                                if pattern.name:
+                                    missing = missing.bind(pattern.name, None)
+                            matches = [missing]
+                        next_frames.extend(matches)
+                    frames = next_frames
+                elif clause.kind == "unwind":
+                    expr, name = clause.data
+                    next_frames = []
+                    for frame in frames:
+                        values, reads = self.measured(expr, frame)
+                        if values is not None:
+                            if not isinstance(values, (list, tuple)):
+                                raise QueryError("UNWIND_requires_list")
+                            for value in values:
+                                self.budget.check()
+                                next_frames.append(frame.bind(name, value, reads))
+                    frames = next_frames
+                elif clause.kind in {"return", "with"}:
+                    frames = self.projection(frames, clause.data)
+                elif clause.kind == "call":
+                    name, args, yields, predicate = clause.data
+                    materialized = self.procedures.get(id(clause))
+                    if materialized is None:
+                        raise QueryError(f"procedure_not_prepared: {name}")
+                    next_frames = []
+                    for frame in frames:
+                        for returned in materialized:
+                            row = frame
+                            for source, alias in yields or tuple((key, key) for key in returned):
+                                if source == "*":
+                                    for key, value in returned.items():
+                                        row = row.bind(key, value)
+                                else:
+                                    row = row.bind(alias, returned.get(source))
+                            next_frames.append(row)
+                    frames = self.filter(next_frames, predicate)
+                elif clause.kind == "subquery":
+                    next_frames = []
+                    for frame in frames:
+                        for returned in self.run(clause.data, [frame]):
+                            next_frames.append(Frame({**frame.values, **returned.values}, {**frame.reads, **returned.reads},
+                                                     [*frame.selection, *returned.selection]))
+                    frames = next_frames
+            combined.extend(frames)
+            if branch_index and not query.union_all[branch_index-1]:
+                unique = {}
+                for frame in combined:
+                    key = frozen(frame.values)
+                    if key not in unique:
+                        unique[key] = frame
+                    else:
+                        for label, reads in frame.reads.items():
+                            unique[key].reads.setdefault(label, []).extend(reads)
+                combined = list(unique.values())
+        return combined
+
+    def result(self, frames):
+        """Serialize full results and expose limits, null coverage and graph access."""
+        if len(frames) > self.budget.limits.max_rows:
+            raise QueryError("result_row_limit")
+        rows = [{label: serialize(value, self.budget) for label, value in frame.values.items()} for frame in frames]
+        labels = list(rows[0]) if rows else []
+        field_counts = {label: {"known": sum(row[label] is not None for row in rows),
+                                "unknown": sum(row[label] is None for row in rows)} for label in labels}
+        missing = [label for label in labels if any(row[label] is None for row in rows) or label in self.aggregate_coverage]
+        complete = not self.graph.issues and not self.unknown_filters and not missing
+        return {"rows": rows, "columns": labels, "query_language": "cypher",
+                "query_complete": complete, "execution_status": "complete" if complete else "partial",
+                "source": "topology", "issues": list(self.graph.issues), "selection_limited": self.limited,
+                "matched_row_count": self.matched, "execution_metrics": self.graph.metrics,
+                "coverage": {"objects": "partial" if self.graph.issues else "complete",
+                             "fields": "partial" if missing else "complete",
+                             "predicates": "partial" if self.unknown_filters else "complete",
+                             "missing_fields": missing, "unknown_filters": self.unknown_filters,
+                             "aggregate_operands": self.aggregate_coverage, "field_counts": field_counts,
+                             "details": {"fields": field_counts}},
+                "_frames": frames}

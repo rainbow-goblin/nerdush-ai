@@ -185,9 +185,9 @@ async def test_expression_and_collection_work_bounds_are_configured(environment)
     environment[0].limits = environment[0].limits.model_copy(update={"max_expression_nodes": 8})
     result = await query(environment, "GET hosts\nColumns: 1 + 2 + 3 + 4 + 5 + 6")
     assert result["error"] == "expression_node_limit"
-    environment[0].limits = environment[0].limits.model_copy(update={"max_expression_nodes": 256, "max_graph_objects": 5})
+    environment[0].limits = environment[0].limits.model_copy(update={"max_expression_nodes": 256, "max_rows": 1})
     result = await query(environment, 'GET hosts\nColumns: count_where(hardware.disks, "type ~~ nvme") AS n')
-    assert result["error"] == "graph_object_limit"
+    assert result["error"] == "result_row_limit"
 
 
 async def test_conflicting_group_columns_fail_without_silent_changes(environment):

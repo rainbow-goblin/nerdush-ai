@@ -1,6 +1,6 @@
 # Nerdush AI
 
-Version **1.0.87** reads infrastructure inventory directly from the resident
+Version **1.0.88** reads infrastructure inventory directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
@@ -12,30 +12,25 @@ turn; ordinary conversation makes no data call and needs no JSON envelope.
 
 ## Queries and results
 
-`query_topology` supports a small LQL-style language over declared Snapshot paths:
-GET, Columns, Filter, And/Or/Negate, OrderBy, explicit Limit, Stats and StatsGroupBy.
-It traverses nested objects directly and reports nulls, coverage, source failures,
-generation and collection time. It does not execute SQL or implement arbitrary
-joins. `query_livestatus` accepts native Checkmk LQL for live observations and
-metrics. `query_monitoring_problems` performs focused source-filtered problem reads.
+`query_infrastructure(query, parameters, freshness)` now uses a documented
+read-only **Cypher** subset: MATCH, OPTIONAL MATCH, WHERE, UNWIND, WITH, RETURN,
+aggregates, ORDER BY, explicit SKIP/LIMIT, UNION and correlated read subqueries.
+It executes on resident records without Neo4j or a new dependency. Native
+Livestatus LQL remains internal source transport.
 
-Static LQL filters consume schema-declared hardware/model, component, source and
-IPv4/IPv6 indexes. Mixed filters keep their indexed selection and evaluate only
-unresolved candidates. Indexes rebuild automatically on startup/refresh; an
-explicit `repository.rebuild_indexes()` replaces only the index bundle. Query
-logs and graph-dump index reports identify the exact build and fields consumed.
-See [release 1.0.85](sources/docs/releases/1.0.85.md).
+The tool publishes the complete generated type/field/enum/relationship catalogue,
+including all SourcePatch contributions, plus examples and discovery procedures.
+`CALL topology.schema('Host')` describes a type; `CALL infrastructure.schema('services')`
+discovers provider fields. Explicit CALLs acquire collector data and monitoring
+problems or load complete retained selections for local joins/calculations.
 
-The `query_infrastructure` tool now publishes the complete declared topology type
-and field catalogue with the extended LQL instructions. `GET schema hosts` lists
-direct fields by source; `GET schema Host` describes the resident Host type.
-Source-owned patches and raw observations remain queryable through `hosts.sources`.
-See [release 1.0.86](sources/docs/releases/1.0.86.md).
-
-For a list of registered resident hosts, request `GET hosts` with
-`Freshness: snapshot`. `Freshness: auto` can also include monitoring-only
-Checkmk targets; [release 1.0.87](sources/docs/releases/1.0.87.md) clarifies
-that scope and reuses an already sorted result without another tool call.
+`MATCH (h:Host)` always selects registered resident assets. MonitoringTarget and
+source collection hosts are separate populations, independently of freshness.
+Alphabetical classification uses declared machine_type, device_type and
+checkmk_address fields. Label/equality indexes are reused; all computations
+preserve null uncertainty and original per-cell source evidence.
+See [the Cypher reference](sources/docs/cypher.md) and
+[release 1.0.88](sources/docs/releases/1.0.88.md).
 
 Complete selections are retained by request-scoped `result_ref`; model preview
 limits do not reduce the displayed selection. Telegram monitoring output uses
@@ -76,3 +71,4 @@ sessions, semantic cache, checkpoints and persistence remain.
 - [Collector declarations and source graph](sources/docs/topology-sources.md)
 - [Topology declaration](sources/YAML/README.md)
 - [Prompt layers](sources/prompts/README.md)
+

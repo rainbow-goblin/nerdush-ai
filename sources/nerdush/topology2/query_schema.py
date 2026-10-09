@@ -128,7 +128,7 @@ class QuerySchema:
         if kinds and any(kind not in self.kinds for kind in kinds):
             raise QueryError("unknown_schema_kind")
         return {"roots": self.roots, "kinds": {k: v for k, v in self.kinds.items() if not kinds or k in kinds},
-                "query_language": "topology-lql", "source": "topology", "query_complete": True}
+                "query_language": "cypher", "source": "topology", "query_complete": True}
 
     def model_catalogue(self) -> str:
         """Render every queryable record and field from the validated declaration.
@@ -159,11 +159,9 @@ class QuerySchema:
 
         from nerdush.prompts import load_prompt_file
         guide = load_prompt_file(Path(__file__).resolve().parents[2] / "YAML/prompts/topology.yml")
-        lines = [guide, "STATIC TYPE CATALOGUE (nested map/list values are traversed with GET):"]
-        for name, spec in self.kinds.items():
-            if name.endswith("Observation"):
-                continue
-            lines.append(name + ": " + ", ".join(f"{field}={definition['type']}" for field, definition in spec["fields"].items()))
+        from .cypher_graph import GraphSchema
+        lines = [guide, GraphSchema(self).catalogue()]
         if page_size is not None:
             lines.append(f"Model preview: at most {page_size} rows; result_ref retains the complete selection.")
         return "\n".join(lines)
+

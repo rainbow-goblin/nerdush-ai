@@ -1,13 +1,28 @@
 prompt:
   title: Finish a tool-backed answer
   sections:
-    - heading: Select a final view
-      bullets:
-        - Terminal presentation tool. Call once when the infrastructure evidence answers the request. It ends the turn without another model call. Ordinary conversation and web explanations can end with natural text.
-        - content contains paragraphs, caveats or blocks with your explanation. presentation.result_refs contains only exact retained result_ref values selected for the final answer. Never attach every intermediate result, invent rows, or retype a partial preview as a complete table.
-        - presentation.columns optionally selects existing keys, labels and declared byte units. Use query_topology operation=result with GET result for filtering, ordering, aggregation and joins over retained full rows before finishing. The runtime preserves original values and builds tables from the selected results.
-        - presentation.delivery is page by default, or all when the user explicitly requests the complete list. Large selections still require a delivery choice and every send is bounded/cancellable. No delivery intent can remove source coverage limits.
-        - Observation availability, source check times, cache acquisition and query completeness are runtime metadata. Unknown source age is not fresh. Missing values are not proof of absent hardware. Fresh socket reads do not trigger monitoring checks.
-        - For numerical statements use content.facts entries with result_ref, key and label; optional unit=bytes and display_unit format capacities. Keys refer to scalar tool data such as facts.selected_rows, facts.distinct.host, facts.states.crit (use the actual returned key), or rows.0.total_bytes. The runtime reads and formats these values; do not recompute sums, averages, distinct counts or severity counts in prose.
-        - presentation.query optionally supplies GET result followed by local Filter, Stats, OrderBy and Limit clauses, applied to the complete selected result at finalization without another model call. Use a real Limit for a requested top N; ties do not authorize extra rows. Query unknown values separately when requested. Stats with Columns group by every projected column; omit Columns for a global aggregate.
-        - Comparisons keep the requested fields for each entity. Compatible selected comparison results are combined before rendering. preserve_columns=true also keeps columns for other presentation purposes. Never replace a source-backed comparison with a manually rounded Markdown table.
+  - heading: Select a final view
+    bullets:
+    - Terminal presentation tool. Call once when the infrastructure evidence answers the request. It ends the turn without
+      another model call. Ordinary conversation and web explanations can end with natural text.
+    - content contains paragraphs, caveats or blocks with your explanation. presentation.result_refs contains only exact
+      retained result_ref values selected for the final answer. Never attach every intermediate result, invent rows,
+      or retype a partial preview as a complete table.
+    - presentation.columns optionally selects existing keys, labels and declared byte units. Use CALL topology.result($ref)
+      YIELD row followed by Cypher filtering, ordering, aggregation or joins before finishing. The renderer reads original
+      complete retained rows.
+    - presentation.delivery is page by default, or all when the user explicitly requests the complete list. Large selections
+      still require a delivery choice and every send is bounded/cancellable. No delivery intent can remove source coverage
+      limits.
+    - Observation availability, source check times, cache acquisition and query completeness are runtime metadata. Unknown
+      source age is not fresh. Missing values are not proof of absent hardware. Fresh socket reads do not trigger monitoring
+      checks.
+    - For numerical statements use content.facts entries with result_ref, key and label; optional unit=bytes and display_unit
+      format capacities. Keys refer to scalar tool data such as facts.selected_rows, facts.distinct.host, facts.states.crit
+      (use the actual returned key), or rows.0.total_bytes. The runtime reads and formats these values; do not recompute
+      sums, averages, distinct counts or severity counts in prose.
+    - Use RETURN with an explicit LIMIT for a requested top N and select its ready result_ref. All transformations run
+      in query_infrastructure before final presentation. Do not send executable presentation.query clauses.
+    - Comparisons keep the requested fields for each entity. Compatible selected comparison results are combined before
+      rendering. preserve_columns=true also keeps columns for other presentation purposes. Never replace a source-backed
+      comparison with a manually rounded Markdown table.

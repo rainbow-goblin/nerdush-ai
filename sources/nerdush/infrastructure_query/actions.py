@@ -164,19 +164,12 @@ class InfrastructureActions:
 
     def _query(self, template: str, names: list[str]) -> str:
         """Substitute declared query fragments and escaped identity selections."""
-        selection = self.catalog.document["host_selection"]
         fields = dict(self.catalog.document["fragments"])
-        fields["host_header"] = (
-            selection["single"].format(host=names[0]) if len(names) == 1 else ""
-        )
-        filters = [
-            selection["filter"].format(name=json.dumps(name, ensure_ascii=False))
-            for name in names
-        ]
-        if len(filters) > 1:
-            filters.append(selection["or"].format(count=len(filters)))
-        fields["host_filters"] = "\n".join(filters)
-        return "\n".join(line for line in template.format_map(fields).splitlines() if line)
+        fields["host_options"] = "host:" + json.dumps(names[0], ensure_ascii=False) + "," if len(names) == 1 else ""
+        fields["host_predicate"] = "WHERE h.name IN " + json.dumps(names, ensure_ascii=False) if names else ""
+        for name, value in fields.items():
+            template = template.replace("{" + name + "}", value)
+        return template.replace(",}", "}")
 
     def _identity_note(self, identity: dict, selector: str, language: str) -> str:
         """Expose alternative identities or the specific resolver failure."""

@@ -1,0 +1,285 @@
+"""Cypher integration: typed paths, populations, full selections and source calls."""
+from copy import deepcopy
+
+import pytest
+
+from nerdush.infrastructure_query.engine import InfrastructureQueryService
+from nerdush.topology2.cypher_graph import GraphSchema, GraphView
+from nerdush.topology2.cypher_parser import parse
+from nerdush.topology2.cypher_runtime import Executor, Validator
+from nerdush.topology2.query_common import QueryError, WorkBudget
+
+from test_topology2_query import environment as environment
+from test_infrastructure_engine import settings as settings
+
+
+def evaluate(environment, text, parameters=None):
+    graph, repository, _, _, _ = environment
+    budget = WorkBudget(graph.limits)
+    schema = GraphSchema(graph.schema)
+    view = GraphView(repository.capture().snapshot, schema, budget)
+    query = parse(text, graph.limits)
+    Validator(schema, parameters or {}, {}).validate(query)
+    executor = Executor(view, parameters)
+    return executor.result(executor.run(query))
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("MATCH (h:Host) RETURN h.name AS name ORDER BY toLower(name)", [{"name": "alpha"}, {"name": "beta"}, {"name": "gamma"}]),
+    ("MATCH (h:Host {name: $name}) RETURN h.name AS name", [{"name": "alpha"}]),
+    ("MATCH (h:Host) RETURN count(*) AS hosts, count(DISTINCT h) AS unique, sum(h.hardware.memory.usable_bytes) AS bytes", [{"hosts": 3, "unique": 3, "bytes": 768}]),
+    ("MATCH (h:Host) WHERE h.name='missing' RETURN count(*) AS hosts, sum(h.hardware.memory.usable_bytes) AS bytes", [{"hosts": 0, "bytes": 0}]),
+    ("MATCH (h:Host) OPTIONAL MATCH (h)-[:HAS_INTERFACE]->(i:Interface) RETURN h.name AS host, count(i) AS interfaces ORDER BY host", [{"host": "alpha", "interfaces": 2}, {"host": "beta", "interfaces": 0}, {"host": "gamma", "interfaces": 0}]),
+    ("MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface)-[:IN_SUBNET]->(s:Subnet) RETURN h.name AS host, i.name AS interface, s.cidr AS cidr", [{"host": "alpha", "interface": "eth0", "cidr": "192.0.2.0/24"}]),
+    ("MATCH (i:Interface)<-[:HAS_INTERFACE]-(h:Host) RETURN i.name AS interface, h.name AS host ORDER BY interface", [{"interface": "eth0", "host": "alpha"}, {"interface": "eth1", "host": "alpha"}]),
+    ("MATCH (h:Host)-[:HAS_ZFS_POOL]->(p:ZfsPool)-[:HAS_FILESYSTEMS*1..5]->(d:Dataset) RETURN h.name AS host, d.key AS dataset ORDER BY dataset", [{"host": "alpha", "dataset": "home"}, {"host": "alpha", "dataset": "user"}]),
+    ("MATCH (h:Host) UNWIND h.network.interfaces AS i UNWIND i.addresses AS a RETURN h.name AS host, a.key AS ip", [{"host": "alpha", "ip": "192.0.2.1"}]),
+    ("UNWIND [1,2,2,null] AS n WITH DISTINCT n WHERE n IS NOT NULL RETURN sum(n) AS total", [{"total": 3}]),
+    ("RETURN 1 AS n UNION RETURN 1 AS n", [{"n": 1}]),
+    ("RETURN 1 AS n UNION ALL RETURN 1 AS n", [{"n": 1}, {"n": 1}]),
+    ("RETURN [x IN [1,2,3] WHERE x > 1 | x * 2] AS values, all(x IN [1,2] WHERE x > 0) AS valid", [{"values": [4,6], "valid": True}]),
+    ("RETURN reduce(s=0, x IN [1,2,3] | s+x) AS total", [{"total": 6}]),
+    ("MATCH (h:Host) WHERE EXISTS { MATCH (h)-[:HAS_INTERFACE]->(:Interface) } RETURN h.name AS name", [{"name": "alpha"}]),
+    ("MATCH (h:Host) CALL { WITH h RETURN h.name AS name } RETURN name ORDER BY name", [{"name": "alpha"}, {"name": "beta"}, {"name": "gamma"}]),
+    ("RETURN infra.perf('mem=10B;20;30', 'mem') AS value", [{"value": 10.0}]),
+])
+def test_pipelines(environment, text, expected):
+    assert evaluate(environment, text, {"name": "alpha"})["rows"] == expected
+
+
+@pytest.mark.parametrize("text, message", [
+    ("MATCH (h:Host) WHERE false RETURN h.type", "unknown_field"),
+    ("MATCH (h:Host) WHERE false RETURN h.is_physical", "unknown_field"),
+    ("MATCH (h:Host) RETURN h.missing", "unknown_field"),
+    ("MATCH (h:Imaginary) RETURN h", "unknown_label"),
+    ("MATCH (h:Host)-[:MADE_UP]->(x) RETURN x", "unknown_relationship"),
+    ("RETURN size(1,2)", "invalid_function_arity"),
+    ("RETURN $missing", "missing_parameter"),
+    ("MATCH (h:Host) DELETE h", "unsupported"),
+    ("RETURN 1; RETURN 2", "one Cypher query"),
+])
+def test_errors_precede_empty_execution(environment, text, message):
+    with pytest.raises(QueryError, match=message):
+        evaluate(environment, text)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("RETURN -7/3 AS n,-7%3 AS r,7/-3 AS other", [{"n": -2, "r": -1, "other": -2}]),
+    ("RETURN -2^2 AS power,2^3^2 AS right_associative,toString(true) AS flag", [{"power": 4.0, "right_associative": 512.0, "flag": "true"}]),
+    ("UNWIND [1,2,3] AS n RETURN sum(n)/count(n) AS mean", [{"mean": 2}]),
+    ("MATCH (h:Host) RETURN h.name AS host,h.name+toString(count(*)) AS summary ORDER BY host", [{"host": "alpha", "summary": "alpha1"}, {"host": "beta", "summary": "beta1"}, {"host": "gamma", "summary": "gamma1"}]),
+])
+def test_numeric_and_explicit_grouping_semantics(environment,text,expected):
+    assert evaluate(environment,text)['rows']==expected
+
+
+@pytest.mark.parametrize("text,message", [
+    ("MATCH (h:Host) RETURN h.name+toString(count(*))", "non_grouping_aggregate_operand"),
+    ("RETURN count(DISTINCT *)", "DISTINCT_requires_aggregate_value"),
+    ("RETURN 1e999 AS n", "nonfinite_number_literal"),
+    ("RETURN labels(1)", "invalid_function_arguments"),
+])
+def test_invalid_expressions_are_explicit(environment,text,message):
+    with pytest.raises(QueryError,match=message):
+        evaluate(environment,text)
+
+
+@pytest.fixture
+def service(environment, settings):
+    graph, repository, _, _, _ = environment
+    graph.begin_scope("turn")
+    return InfrastructureQueryService(graph, None, repository, priority=("cache",), enabled=lambda _: True,
+        standard=settings.agent.interface_standard, settings=settings.agent.infrastructure_query,
+        declaration=settings.agent.e0_declaration)
+
+
+@pytest.mark.asyncio
+async def test_public_population_and_complete_retained_result(service):
+    result = await service.query("MATCH (h:Host) RETURN h.name AS host ORDER BY host", scope="turn")
+    assert result["execution_status"] == "complete", result
+    assert result["preview"]["total_rows"] == 3
+    assert len(result["rows"]) == 2
+    assert service.result(result["result_ref"], scope="turn")["rows"][-1] == {"host": "gamma"}
+    second = await service.query("CALL topology.result($ref) YIELD row RETURN count(row) AS hosts",
+                                 parameters={"ref": result["result_ref"]}, scope="turn")
+    assert second["rows"] == [{"hosts": 3}], second
+    targets = await service.query("MATCH (m:MonitoringTarget) RETURN m.name AS name", scope="turn")
+    assert targets["rows"] == [{"name": "ping"}]
+
+
+@pytest.mark.asyncio
+async def test_explicit_paging_and_resource_bounds_never_silently_sample(service):
+    result=await service.query('MATCH (h:Host) RETURN h.name AS host ORDER BY host DESC SKIP 1 LIMIT 1',scope='turn')
+    assert result['rows']==[{'host':'beta'}]
+    assert result['selection_limited'] is True
+    count=await service.query('CALL topology.result($ref) YIELD row RETURN count(row) AS selected',parameters={'ref':result['result_ref']},scope='turn')
+    assert count['rows']==[{'selected':1}] and count['selection_limited'] is True
+    service.graph.limits=service.graph.limits.model_copy(update={'max_rows':1})
+    failed=await service.query('MATCH (h:Host) RETURN h.name AS host',scope='turn')
+    assert failed['execution_status']=='failed' and failed['rows']==[]
+    assert 'result_row_limit' in str(failed['issues'])
+
+
+@pytest.mark.asyncio
+async def test_public_catalog_and_private_transport_boundary(service):
+    before = deepcopy(service.graph.schema.kinds)
+    result = await service.query("CALL topology.schema('Host')", scope="turn")
+    assert result["catalog"]["query_language"] == "cypher", result
+    assert set(result["catalog"]["kinds"]) == {"Host"}
+    assert "machine_type" in result["catalog"]["kinds"]["Host"]["fields"]
+    assert service.graph.schema.kinds == before
+    bad = await service.query("GET hosts", scope="turn")
+    assert bad["execution_status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_two_saved_selections_join_using_complete_rows(service):
+    first = await service.query("MATCH (h:Host) RETURN h.name AS host", scope="turn")
+    second = await service.query("MATCH (h:Host) RETURN h.name AS host, h.hardware.memory.usable_bytes AS bytes", scope="turn")
+    joined = await service.query("CALL topology.result($left) YIELD row AS a CALL topology.result($right) YIELD row AS b WHERE a.host=b.host RETURN a.host AS host, b.bytes AS bytes ORDER BY host",
+        parameters={"left": first["result_ref"], "right": second["result_ref"]}, scope="turn")
+    assert service.result(joined["result_ref"], scope="turn")["rows"] == [
+        {"host": "alpha", "bytes": 512}, {"host": "beta", "bytes": 256}, {"host": "gamma", "bytes": None}], joined
+
+
+@pytest.mark.asyncio
+async def test_procedure_column_projection_and_parameters(service):
+    result = await service.query("CALL infrastructure.collection('hosts', {freshness:'snapshot', columns:['name']}) YIELD row RETURN row.name AS host ORDER BY host", scope="turn")
+    assert result["preview"]["total_rows"] == 3, result
+    assert result["rows"] == [{"host": "alpha"}, {"host": "beta"}]
+    injection = await service.query("MATCH (h:Host {name:$name}) RETURN count(h) AS hosts", scope="turn",
+                                    parameters={"name": "alpha'}) DELETE h //"})
+    assert injection["rows"] == [{"hosts": 0}], injection
+
+
+@pytest.mark.parametrize('text', [
+    "MATCH (h:Host {name:'alpha'}) RETURN h.name AS host",
+    "MATCH (h:Host) WHERE h.hardware.memory.usable_bytes=512 RETURN h.name AS host ORDER BY host",
+    "MATCH (i:Interface)<-[:HAS_INTERFACE]-(h:Host) RETURN h.name AS host,i.name AS interface ORDER BY host,interface",
+    "MATCH (h:Host)-[:HAS_ZFS_POOL]->(p:ZfsPool)-[:HAS_FILESYSTEMS*1..5]->(d:Dataset) RETURN d.key AS key ORDER BY key",
+    "MATCH (d:Dataset) RETURN d.key AS key ORDER BY key",
+    "MATCH (s:SourceMetadata) RETURN s.adapter AS adapter",
+])
+def test_indexes_and_traversal_have_identical_rows_and_coverage(environment, text):
+    from nerdush.topology2.merge import reindex
+    snapshot=environment[2]
+    reindex(snapshot)
+    indexed=evaluate(environment,text)
+    snapshot.indexes=None
+    traversal=evaluate(environment,text)
+    assert indexed['rows']==traversal['rows']
+    assert indexed['coverage']==traversal['coverage']
+    if "usable_bytes=512" in text:
+        assert indexed['execution_metrics']['indexed_fields']
+        assert indexed['coverage']['unknown_filters']==1
+
+
+def test_lldp_mac_resolution_keeps_ambiguity(environment):
+    from nerdush.topology2.records import Port,LldpNeighbor
+    first,second,*_=environment[2].hosts.values()
+    first.hardware.ports['eth0']=Port(name='eth0',mac='00:11:22:33:44:55',lldp_neighbors=[LldpNeighbor(system='beta',port='AA:BB:CC:DD:EE:FF')])
+    second.hardware.ports['eth1']=Port(name='eth1',mac='aa:bb:cc:dd:ee:ff')
+    text="MATCH (a:Host)-[:HAS_PORT]->(p:Port)-[:LLDP]->(q:Port)<-[:HAS_PORT]-(b:Host) RETURN a.name AS host,b.name AS peer,q.name AS port"
+    assert evaluate(environment,text)['rows']==[{'host':'alpha','peer':'beta','port':'eth1'}]
+    second.hardware.ports['eth2']=Port(name='eth2',mac='aa:bb:cc:dd:ee:ff')
+    result=evaluate(environment,text)
+    assert result['rows']==[]
+    assert result['coverage']['objects']=='partial'
+    assert result['issues'][0]['code']=='unresolved_lldp_peer'
+
+
+@pytest.mark.asyncio
+async def test_operand_origins_survive_aggregation_and_retained_transformation(service,environment):
+    from datetime import UTC,datetime,timedelta
+    snapshot=environment[2]
+    old=(datetime.now(UTC)-timedelta(days=2)).isoformat()
+    snapshot.inventory_origins={('alpha','hardware'):{'memory.usable_bytes':{'source':'ansible_facts','attempted_at':old,'observed_at':old,'state':'ok'}},
+        ('beta','hardware'):{'memory.usable_bytes':{'source':'check_mk','attempted_at':old,'observed_at':old,'state':'ok'}}}
+    result=await service.query('MATCH (h:Host) RETURN sum(h.hardware.memory.usable_bytes) AS bytes,count(h.hardware.memory.usable_bytes) AS known',scope='turn')
+    full=service.result(result['result_ref'],scope='turn')
+    assert full['rows']==[{'bytes':768,'known':2}]
+    assert full['coverage']['fields']=='partial'  # gamma's measurement is unknown
+    groups=full['observations']['groups']
+    ids=full['observations']['row_overrides']['0']['cells']['bytes']['evidence_ids']
+    assert {groups[key]['source'] for key in ids}=={'ansible_facts','check_mk'}
+    assert all(groups[key]['source_observed_at']==old for key in ids)
+    again=await service.query('CALL topology.result($ref) YIELD row RETURN row.bytes/1024.0 AS kib',parameters={'ref':result['result_ref']},scope='turn')
+    assert again['rows']==[{'kib':0.75}]
+    assert again['coverage']['fields']=='partial'
+    assert {origin['source_observed_at'] for origin in again['observations']['groups'].values() if origin.get('source_observed_at')}=={old}, again['observations']
+
+
+@pytest.mark.asyncio
+async def test_scope_isolation_and_static_errors_precede_source_reads(service):
+    first=await service.query('MATCH (h:Host) RETURN h.name AS host',scope='turn')
+    wrong=await service.query('CALL topology.result($ref) YIELD row RETURN row.host AS host',parameters={'ref':first['result_ref']},scope='another')
+    assert wrong['execution_status']=='failed'
+    from unittest.mock import AsyncMock
+    original=service._query_legacy
+    service._query_legacy=AsyncMock(wraps=original)
+    invalid=await service.query("CALL infrastructure.collection('hosts', {columns:['name']}) YIELD row MATCH (h:Host) WHERE false RETURN h.type",scope='turn')
+    assert invalid['execution_status']=='failed'
+    service._query_legacy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_exists_honors_resident_availability_and_never_acquires_sources(service):
+    service.enabled=lambda _:False
+    result=await service.query('RETURN EXISTS { MATCH (h:Host) RETURN h } AS present',scope='turn')
+    assert result['execution_status']=='failed'
+    assert 'resident_source_disabled' in str(result['issues'])
+    hidden=await service.query("RETURN EXISTS { CALL infrastructure.collection('hosts') YIELD row RETURN row } AS present",scope='turn')
+    assert hidden['execution_status']=='failed'
+    assert 'source_CALL_not_allowed_in_EXISTS' in str(hidden['issues'])
+
+
+@pytest.mark.asyncio
+async def test_documented_saved_left_and_anti_joins(service):
+    left=await service.query('MATCH (h:Host) RETURN h.name AS host',scope='turn')
+    right=await service.query("MATCH (h:Host {name:'alpha'}) RETURN h.name AS host,1 AS state",scope='turn')
+    base='CALL topology.result($left) YIELD row AS a CALL { CALL topology.result($right) YIELD row AS b RETURN collect(b) AS right_rows } '
+    parameters={'left':left['result_ref'],'right':right['result_ref']}
+    joined=await service.query(base+'WITH a,[b IN right_rows WHERE b.host=a.host | b] AS matches UNWIND CASE WHEN size(matches)=0 THEN [null] ELSE matches END AS b RETURN a.host AS host,b.state AS state ORDER BY host',parameters=parameters,scope='turn')
+    assert service.result(joined['result_ref'],scope='turn')['rows']==[{'host':'alpha','state':1},{'host':'beta','state':None},{'host':'gamma','state':None}]
+    anti=await service.query(base+'WITH a,right_rows WHERE NOT any(b IN right_rows WHERE b.host=a.host) RETURN a.host AS host ORDER BY host',parameters=parameters,scope='turn')
+    assert anti['rows']==[{'host':'beta'},{'host':'gamma'}],anti
+
+
+@pytest.mark.asyncio
+async def test_read_only_tool_publishes_complete_schema_and_forwards_parameters(service):
+    import json
+    from unittest.mock import AsyncMock
+    from nerdush.agent.infrastructure_tool import register_infrastructure_tool
+    from nerdush.config import ToolLoggingSettings
+    from nerdush.tool_runtime import tool_request_scope
+    service.query=AsyncMock(wraps=service.query)
+    tool=register_infrastructure_tool(service,tool_logging=ToolLoggingSettings(enabled=False),tool_result_encoding='json',standard=service.standard,declaration=service.declaration)
+    for kind,definition in service.graph.schema.kinds.items():
+        assert kind in tool.description
+        for name in definition['fields']:
+            assert name+':' in tool.description
+    assert 'SourcePatch' in tool.description and 'LLDP' in tool.description
+    assert set(tool.args_schema.model_fields)=={'query','parameters','freshness'}
+    with tool_request_scope('cypher-tool',interface_standard=service.standard):
+        result=json.loads(await tool.ainvoke({'query':'MATCH (h:Host {name:$host}) RETURN h.name AS host','parameters':{'host':'beta'}}))
+    assert result['rows']==[{'host':'beta'}]
+    assert service.query.await_args.kwargs['parameters']=={'host':'beta'}
+
+
+@pytest.mark.asyncio
+async def test_source_problem_procedure_preserves_complete_command_report(settings):
+    from test_infrastructure_engine import engine,Live
+    service=engine(settings,[],Live())
+    async def run(name,**kwargs):
+        return [{'name':'node1','state':1,'plugin_output':'down','last_check':123}] if name.endswith('hosts') else [{'host_name':'node1','description':'Disk','state':2,'plugin_output':'full','last_check':123}]
+    service.repository.reader.run=run
+    text=settings.agent.action_catalog.document['commands']['live_crit']['query']
+    result=await service.query(text,parameters={'host':None},scope='turn')
+    assert result['execution_status'] in {'complete','partial'},result
+    full=service.result(result['result_ref'],scope='turn')
+    assert {row['state'] for row in full['rows']}=={'DOWN','CRIT'}
+    assert full['counts']=={'services':1,'hosts':1}
+    assert full['filters']['actionable'] is True
+    filtered=await service.query("CALL topology.result($ref) YIELD row WHERE row.state='CRIT' RETURN row.host AS host",parameters={'ref':result['result_ref']},scope='turn')
+    assert filtered['rows']==[{'host':'node1'}]
+    assert 'counts' not in filtered

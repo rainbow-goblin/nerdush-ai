@@ -50,6 +50,7 @@ class TopologyPlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
     operation: Literal["query", "schema", "continue", "result"] = "query"
     query: str | None = None
+    parameters: dict = Field(default_factory=dict)
     kinds: list[str] | None = None
     cursor: str | None = None
     page_size: int | None = None
@@ -165,6 +166,8 @@ def register_topology2_tools(
     async def query_topology(request: TopologyPlan) -> str:
         """Execute one direct object query against the published graph generation."""
         request = request.model_dump(exclude_none=True, exclude_unset=True)
+        if request.get("operation", "query") == "query" and str(request.get("query", "")).lstrip().startswith("GET "):
+            return '{"error":"Use read-only Cypher MATCH, CALL and RETURN; GET is an internal transport protocol."}'
         scope = graph_scope()
 
         async def operation() -> dict:

@@ -1,0 +1,344 @@
+"""Public Cypher boundary, source procedures and observation-preserving results.
+
+Resident MATCH queries pin one generation and never implicitly union external
+monitoring objects into Host. Source acquisition is explicit in CALL procedures;
+their private adapter projections use the existing native transport compiler.
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+from copy import deepcopy
+from types import SimpleNamespace
+
+from nerdush.observations.adapters import assess_groups, normalize_result
+from nerdush.observations.lineage import inherited_evidence
+from nerdush.topology2.cypher_graph import GraphSchema, GraphView, Node
+from nerdush.topology2.cypher_parser import Query, parse, walk
+from nerdush.topology2.cypher_runtime import Executor, Frame, Validator, expressions_in
+from nerdush.topology2.enrichment_provenance import attach
+from nerdush.topology2.query_common import QueryError, WorkBudget, member
+from nerdush.topology2.query_results import restore, row_schema
+from nerdush.topology2.repository import Topology2Unavailable
+
+from .planning import Request
+from .adapters import nested_row
+
+PROCEDURES = {
+    "topology.schema": "Declared types, every field and relationship; optional type name.",
+    "topology.catalog": "Complete declared graph catalogue and installed source collections.",
+    "infrastructure.schema": "Source-specific declared fields for a collection; collection name required.",
+    "infrastructure.collection": "Complete source selection: collection, optional options map.",
+    "infrastructure.problems": "Current monitoring problems; optional options map.",
+    "topology.result": "Complete retained selection in this scope; result reference required.",
+}
+
+
+def clauses(query):
+    """Visit nested pipeline clauses so each source call is acquired exactly once."""
+    for branch in query.branches:
+        for clause in branch:
+            yield clause
+            if clause.kind == "subquery":
+                yield from clauses(clause.data)
+            # EXISTS is pure graph execution: source I/O is never hidden in it.
+            for operand in expressions_in(Query(((clause,),))):
+                for expression in walk(operand):
+                    if expression.op == "exists":
+                        nested = list(clauses(expression.value))
+                        if any(item.kind == "call" for item in nested):
+                            raise QueryError("source_CALL_not_allowed_in_EXISTS")
+                        yield from nested
+
+
+def options_map(value, allowed):
+    """Reject misspelled acquisition directives rather than silently ignoring them."""
+    if not isinstance(value, dict) or set(value) - set(allowed):
+        raise QueryError(f"invalid_procedure_options: allowed={sorted(allowed)}")
+    return value
+
+
+def catalog(service, schema, kind=None):
+    """Generate the public language contract from the executable declaration."""
+    if kind is not None:
+        if not isinstance(kind, str):
+            raise QueryError("schema_type_requires_string")
+        schema.label(kind)
+    result = service.graph.schema.document([kind] if kind else None)
+    result["query_language"] = "cypher"
+    result["relationships"] = {name: [{"start": start, "path": list(path), "end": end}
+        for start, path, end in entries if not kind or start == kind or end == kind]
+        for name, entries in schema.relationships.items()
+        if not kind or any(start == kind or end == kind for start, _, end in entries)}
+    result["procedures"] = PROCEDURES
+    result["collector_collections"] = sorted({name for adapter in service.adapters.values()
+        for name in getattr(adapter, "collections", {})})
+    result["logical_collections"] = sorted(service.protocol.get("logical_collections", {}))
+    return result
+
+
+class CypherRequest:
+    """Prepare, validate, execute and retain one read-only source/graph pipeline."""
+
+    def __init__(self, service, query, parameters, freshness, scope):
+        """Only explicitly supplied parameters bind Cypher's $parameter syntax."""
+        if not isinstance(parameters, dict) or any(not isinstance(key, str) for key in parameters):
+            raise QueryError("parameters_require_string_keyed_map")
+        if freshness not in {"auto", "snapshot", "live"}:
+            raise QueryError("invalid_freshness")
+        self.service, self.parameters, self.freshness, self.scope = service, parameters, freshness, scope
+        self.budget = WorkBudget(service.graph.limits)
+        self.query = parse(query, service.graph.limits)
+        self.uses_resident = any(clause.kind in {"match", "optional"} for clause in clauses(self.query))
+        self.schema = GraphSchema(service.graph.schema)
+        # The source procedures can also operate before topology publication.
+        try:
+            self.resident = service.repository.capture()
+        except Topology2Unavailable:
+            self.resident = None
+        snapshot = self.resident.snapshot if self.resident else {}
+        self.view = GraphView(snapshot, self.schema, self.budget)
+        self.inputs, self.prepared, self.descriptors = [], {}, {}
+        self.catalog_result = None
+
+    def arguments(self, expressions):
+        """Acquisition arguments are constant or parameter-based, never per-row I/O."""
+        for expression in expressions:
+            if any(node.op in {"variable", "property", "aggregate", "exists"} for node in walk(expression)):
+                raise QueryError("procedure_arguments_require_constants_or_parameters")
+            Validator(self.schema, self.parameters, {}).expression(expression)
+        executor = Executor(self.view, self.parameters)
+        return [executor.evaluate(expr, Frame()) for expr in expressions]
+
+    async def acquire(self, name, args):
+        """Call configured acquisition methods with validated, narrow projections."""
+        service = self.service
+        if name in {"topology.schema", "topology.catalog"}:
+            if len(args) > (1 if name == "topology.schema" else 0):
+                raise QueryError("invalid_procedure_arity")
+            detail = catalog(service, self.schema, args[0] if args else None)
+            self.catalog_result = detail
+            return {"rows": [{"catalog": detail}], "columns": ["catalog"], "query_complete": True,
+                    "coverage": {"objects": "complete", "fields": "complete", "predicates": "complete"}}
+        if name == "topology.result":
+            if len(args) != 1 or not isinstance(args[0], str):
+                raise QueryError("topology.result_requires_reference")
+            return service.result(args[0], scope=self.scope)
+        if name == "infrastructure.schema":
+            if len(args) != 1 or not isinstance(args[0], str):
+                raise QueryError("infrastructure.schema_requires_collection")
+            result = await service._schema(Request("schema", "GET schema", (), "snapshot", schema_scope=args[0]))
+            self.catalog_result = result.get("catalog")
+            return {**result, "rows": [{"catalog": result["catalog"]}] if "catalog" in result else [], "columns": ["catalog"]}
+        if name == "infrastructure.problems":
+            if len(args) > 1:
+                raise QueryError("invalid_procedure_arity")
+            options = options_map(args[0] if args else {}, {"severity", "actionable", "host"})
+            severity = options.get("severity", service.standard.defaults["problems"]["severity"])
+            actionable = options.get("actionable", service.standard.defaults["problems"]["actionable"])
+            if severity not in {"all", "warning", "critical"} or type(actionable) is not bool:
+                raise QueryError("invalid_problem_options")
+            host = options.get("host")
+            self.target(host)
+            return await service._problems(Request("problems", "GET problems", (), self.freshness,
+                host=host, options={"Severity": severity, "Actionable": str(actionable).lower()}), self.scope)
+        if name != "infrastructure.collection":
+            raise QueryError(f"unknown_procedure: {name}")
+        if not 1 <= len(args) <= 2 or not isinstance(args[0], str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", args[0]):
+            raise QueryError("infrastructure.collection_requires_collection")
+        collection = args[0]
+        options = options_map(args[1] if len(args) == 2 else {}, {"freshness", "host", "time_range", "columns"})
+        freshness = options.get("freshness", self.freshness)
+        if freshness not in {"auto", "snapshot", "live"}:
+            raise QueryError("invalid_freshness")
+        host, time_range = options.get("host"), options.get("time_range")
+        self.target(host)
+        self.target(time_range)
+        fields = options.get("columns")
+        if fields is None:
+            declared = await service._schema(Request("schema", "GET schema", (), freshness, schema_scope=collection))
+            if "catalog" not in declared:
+                return declared
+            fields = list(dict.fromkeys(field for fields_by_source in declared["catalog"].get("fields_by_source", {}).values()
+                                        for field in fields_by_source))
+        if not isinstance(fields, list) or not fields or any(not isinstance(field, str) or
+                not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", field) for field in fields):
+            raise QueryError("columns_require_declared_field_path_list")
+        lines = [f"GET {collection}", "Columns: " + ", ".join(fields), f"Freshness: {freshness}"]
+        if host:
+            lines.append("Host: " + host)
+        if time_range:
+            lines.append("TimeRange: " + time_range)
+        result = await service._query_legacy("\n".join(lines), scope=self.scope)
+        result.setdefault("columns", fields)
+        return result
+
+    @staticmethod
+    def target(value):
+        """Keep source framing separate from arbitrary Cypher strings/parameters."""
+        if value is not None and (not isinstance(value, str) or any(ord(char) < 32 for char in value)):
+            raise QueryError("invalid_source_target_or_time_range")
+
+    def materialize(self, clause, result):
+        """Wrap full saved rows with typed nested fields and original cell lineage."""
+        if result.get("result_ref"):
+            result = self.service.result(result["result_ref"], scope=self.scope)
+        result = normalize_result(result, self.service.graph.observation_policy)
+        index = len(self.inputs)
+        self.inputs.append(result)
+        rows = restore(result.get("rows", []), self.budget)
+        columns = result.get("columns", [])
+        if clause.data[0] == "infrastructure.collection":
+            rows = [nested_row(row) for row in rows]
+            # Preserve typed paths even for an unavailable provider/empty scope.
+            root_columns = list(dict.fromkeys(field.split(".")[0] for field in columns))
+        else:
+            root_columns = columns
+        label = f"ProcedureRow{index}"
+        inferred = row_schema(rows, root_columns, self.budget, prefix=label)
+        self.schema.kinds.update({kind: spec for kind, spec in inferred.kinds.items() if kind != "Snapshot"})
+        self.descriptors[clause.data[0]] = {"row": label}
+        self.prepared[id(clause)] = [{"row": self.view.node(label, row, ("procedure", index, offset),
+                                      offset, "", None, (index, offset))}
+                                     for offset, row in enumerate(rows)]
+        # A procedure name may appear with different result schemas in one query.
+        # The validator uses per-clause descriptors, not the last invocation.
+        self.descriptors[id(clause)] = {"row": label}
+
+    async def run(self):
+        """Validate all resident expressions before source reads, then validate rows."""
+        called = [clause for clause in clauses(self.query) if clause.kind == "call"]
+        if getattr(self.service, "resident_only", False) and any(clause.data[0].startswith("infrastructure.") for clause in called):
+            raise QueryError("source_procedures_require_query_infrastructure")
+        placeholder = {name: {"row": "unknown"} for name in PROCEDURES}
+        Validator(self.schema, self.parameters, placeholder).validate(self.query)
+        for clause in called:
+            name, expressions, _, _ = clause.data
+            if name not in PROCEDURES:
+                raise QueryError(f"unknown_procedure: {name}")
+            args = self.arguments(expressions)
+            self.materialize(clause, await self.acquire(name, args))
+            self.budget.check()
+        if not self.resident and self.uses_resident:
+            raise QueryError("topology2_not_published")
+        if self.uses_resident and not getattr(self.service, "enabled", lambda _: True)("cache"):
+            raise QueryError("resident_source_disabled")
+        result = await asyncio.to_thread(self.calculate)
+        return self.service._retain(result, self.scope)
+
+    def calculate(self):
+        """Compute away from the event loop so progress/cancellation remain responsive."""
+        executor = Executor(self.view, self.parameters, self.prepared)
+        output = Validator(self.schema, self.parameters, self.descriptors).validate(self.query)
+        frames = executor.run(self.query)
+        result = executor.result(frames)
+        result.pop("_frames", None)
+        result["columns"] = list(output)
+        result["source_attempts"] = list(dict.fromkeys(source for item in self.inputs
+            for source in item.get("source_attempts", []))) or (["resident"] if self.uses_resident else [])
+        result["source_dependencies"] = [{"result_ref": item.get("result_ref"), "source": item.get("source")}
+                                         for item in self.inputs]
+        if self.resident and self.uses_resident:
+            result["generation"] = self.resident.generation
+            failures = getattr(self.resident.snapshot, "source_failures", {})
+            for source, failure in failures.items():
+                result["issues"].append({"source": source, "code": "retained_source_failure", "message": str(failure)})
+        for item in self.inputs:
+            result["issues"].extend(item.get("issues", []))
+            result["selection_limited"] = result["selection_limited"] or bool(item.get("selection_limited"))
+            for dimension in ("objects", "fields", "predicates"):
+                if item.get("coverage", {}).get(dimension) != "complete":
+                    result["coverage"][dimension] = "partial"
+        if result["issues"] or any(result["coverage"][key] != "complete" for key in ("objects", "fields", "predicates")):
+            result["query_complete"], result["execution_status"] = False, "partial"
+        result = normalize_result(result, self.service.graph.observation_policy)
+        self.evidence(result, frames)
+        if self.catalog_result is not None:
+            result["catalog"] = self.catalog_result
+        if len(self.inputs) == 1 and self.inputs[0].get("counts") and "kind" in result["columns"]:
+            # Monitoring counts describe the complete acquisition scope, not an
+            # arbitrary transformed result. Preserve them only for an unchanged
+            # complete projection of the acquired problem identities.
+            original = self.inputs[0]
+            def identity(row):
+                """Compare the actual problem identity independently of preview."""
+                return row.get("host"), row.get("service"), row.get("kind")
+            if sorted(map(identity, result["rows"])) == sorted(map(identity, original.get("rows", []))):
+                result["counts"], result["filters"] = original["counts"], original.get("filters", {})
+        return result
+
+    def evidence(self, result, frames):
+        """Preserve every operand's origin through filtering, joining and aggregation."""
+        observations = result["observations"]
+        observations.setdefault("row_overrides", {})
+        for item in self.inputs:
+            observations["groups"].update(deepcopy(item.get("observations", {}).get("groups", {})))
+        origins = {}
+        if self.resident:
+            for (host, branch), entries in getattr(self.resident.snapshot, "inventory_origins", {}).items():
+                for leaf, origin in entries.items():
+                    origins.setdefault(host, {})[f"{branch}.{leaf}".strip(".")] = origin
+        static_cells, selection_ids = {}, []
+
+        def references(reads):
+            """Resolve external cell evidence and resident leaf contributions."""
+            ids, retained = [], {}
+            for node, field in reads:
+                if not isinstance(node, Node):
+                    continue
+                path = ".".join(part for part in (node.path, field) if part)
+                if node.origin is not None:
+                    source, offset = node.origin
+                    ids.extend(inherited_evidence(self.inputs[source].get("observations", {}), offset, path))
+                elif node.host is not None:
+                    entries = origins.get(member(node.host, "name"), {})
+                    current = path
+                    matched = []
+                    while current:
+                        if current in entries:
+                            matched.append(entries[current])
+                            break
+                        current = current.rpartition(".")[0]
+                    matched.extend(origin for leaf, origin in entries.items() if not path or leaf.startswith(path + "."))
+                    for origin in matched:
+                        for contribution in origin.get("contributors", [origin]):
+                            retained[repr(contribution)] = contribution
+            return list(dict.fromkeys(ids)), list(retained.values())
+
+        for index, frame in enumerate(frames):
+            for column, reads in frame.reads.items():
+                ids, retained = references(reads)
+                if ids:
+                    observations["row_overrides"].setdefault(str(index), {}).setdefault("cells", {})[column] = {"evidence_ids": ids}
+                if retained:
+                    static_cells.setdefault(str(index), {})[column] = retained
+            ids, _ = references(frame.selection)
+            selection_ids.extend(ids)
+        attach(result, self.service.graph.observation_policy, static_cells)
+        observations["selection"] = {"evidence_ids": list(dict.fromkeys(selection_ids))}
+        observations["assessments"] = assess_groups(observations["groups"])
+
+
+async def execute(service, query, *, parameters=None, freshness=None, scope):
+    """One deadline covers parsing, acquisition, computation and retention."""
+    from .engine import issue
+    try:
+        async with asyncio.timeout(service.graph.limits.timeout_seconds):
+            request = CypherRequest(service, query, {} if parameters is None else parameters,
+                                    freshness or service.standard.defaults["request"]["freshness"], scope)
+            return await request.run()
+    except (QueryError, ValueError, TypeError, KeyError, ArithmeticError, RecursionError, Topology2Unavailable) as exc:
+        return service._failure(issue("query", "invalid_query", str(exc), stage="plan"))
+    except TimeoutError:
+        return service._failure(issue("query", "query_timeout", "Cypher query deadline exceeded"))
+
+
+async def execute_graph(graph, query, *, parameters=None, scope):
+    """Use the same compiler on the optional resident-only topology tool."""
+    service = SimpleNamespace(graph=graph, repository=graph.repository, adapters={}, protocol={}, resident_only=True,
+        standard=SimpleNamespace(defaults={"request": {"freshness": "snapshot"}}),
+        result=lambda reference, scope: graph.result(reference, scope=scope),
+        _retain=lambda result, scope: graph.retain_report(result, scope=scope),
+        _failure=lambda *issues: {"rows": [], "issues": list(issues), "error": issues[0]["message"],
+                                 "query_complete": False, "execution_status": "failed"})
+    return await execute(service, query, parameters=parameters, scope=scope)

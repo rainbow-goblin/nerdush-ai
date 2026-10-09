@@ -15,7 +15,8 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
-Version 1.0.65 uses the [topology2 executor architecture](architecture.md). The
+Version [1.0.88](releases/1.0.88.md) uses read-only [Cypher](cypher.md) within the
+[topology2 executor architecture](architecture.md). The
 [1.0.65 integrated understanding](releases/1.0.65.md) moves interpretation into the main call and removes the separate classifier/cache;
 [1.0.64 bounded delivery](releases/1.0.64.md) preserves interruptible output and explicit result selection;
 [DuckDB migration notes](releases/1.0.44.md) describe the SQL contract and required image rebuild;
@@ -40,6 +41,8 @@ Older collector/discovery guides below are historical operator references; those
 paths are not part of the active E0 bot.
 
 ## Guides
+
+- [Cypher infrastructure queries](cypher.md) — the current read-only language, complete tool contract, procedures, source patches and saved-result joins.
 
 - [Configuration usage and model policy audit](config-audit.md) — unused runtime
   settings, supported disabled features, LLM stages and proposed E0/E1/E2 choices.

@@ -1,7 +1,6 @@
 """Execute compiled NLP actions through resident topology and direct socket queries."""
 from __future__ import annotations
 
-import json
 from collections.abc import Awaitable, Callable
 
 from nerdush.topology2.repository import Topology2Repository
@@ -18,12 +17,10 @@ def host_query(*, names: list[str] | None = None, resources: bool = False, **unu
                     ", hardware.cpu.sockets * hardware.cpu.cores_per_socket * hardware.cpu.threads_per_core AS cpu_threads"
                     ", hardware.cpu.vcpus AS vcpus, len(hardware.disks) AS inventoried_disks"
                     ", len(storage.zfs) AS inventoried_zfs_pools, len(hardware.gpus) AS inventoried_gpus")
-    lines = ["GET hosts", "Columns: " + columns]
-    if names:
-        lines.extend("Filter: name = " + json.dumps(name, ensure_ascii=False) for name in names)
-        lines.append("Or: " + str(len(names)))
-    lines.append("OrderBy: name")
-    return {"query": "\n".join(lines)}
+    import re
+    columns = re.sub(r"\b(name|hardware|storage)\b", r"h.\1", columns).replace("len(", "size(")
+    text = "MATCH (h:Host) " + ("WHERE h.name IN $names " if names else "")
+    return {"query": text + "RETURN " + columns + " ORDER BY host", "parameters": {"names": names or []}}
 
 
 def monitoring_query(*, names: list[str] | None = None, selector: str = "monitoring.host_state") -> str:

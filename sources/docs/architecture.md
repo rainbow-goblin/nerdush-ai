@@ -1,3 +1,11 @@
+# Current query language (1.0.88)
+
+The public data boundary now uses [read-only Cypher](cypher.md). MATCH reads
+pinned registered inventory; explicit CALLs acquire source data or transform
+complete saved selections. Private LQL acquisition remains transport only.
+The historical architecture details below describe the resident source/lifecycle
+foundation; old GET examples are not public query_infrastructure syntax.
+
 # Nerdush AI runtime — 1.0.85
 
 The infrastructure inventory is the published Python `topology2.model.Snapshot`.
