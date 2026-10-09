@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
+from threading import Event
 from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import uuid4
 
@@ -102,10 +103,19 @@ class Topology2Repository:
         async with self._lock:
             previous = self.capture()
             staged = copy(previous.snapshot)
-            await asyncio.to_thread(reindex, staged, self.reader.catalogue.declaration)
+            cancel = Event()
+            previous_id = previous.snapshot.indexes.build_id if previous.snapshot.indexes is not None else None
+            logger.info("TOPOLOGY2 resident index rebuild started generation=%s previous_build_id=%s", previous.generation, previous_id)
+            try:
+                await asyncio.to_thread(reindex, staged, self.reader.catalogue.declaration, cancel=cancel)
+            except BaseException:
+                cancel.set()
+                logger.exception("TOPOLOGY2 resident index rebuild failed retained_generation=%s retained_build_id=%s", previous.generation, previous_id)
+                raise
             resident = ResidentGraph(staged, previous.generation, previous.collected_at, previous.inventory_path)
             self._resident = resident
-            logger.info("TOPOLOGY2 resident indexes rebuilt generation=%s", resident.generation)
+            logger.info("TOPOLOGY2 resident indexes rebuilt generation=%s build_id=%s previous_build_id=%s", resident.generation,
+                        staged.indexes.build_id if staged.indexes is not None else None, previous_id)
             return resident
 
     def resolve_reference(self, selector: str) -> list[str]:

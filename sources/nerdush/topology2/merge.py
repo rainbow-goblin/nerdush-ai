@@ -228,7 +228,7 @@ def _keep_observed(snapshot: Snapshot, run: Run) -> Run:
 
 
 # Produce the derived indexes; they are never serialized.
-def reindex(snapshot: Snapshot, declaration: Declaration | None = None) -> None:
+def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cancel=None) -> None:
     """Rebuild every index from the final graph; no old asset posting survives.
 
     Build dictionaries privately before assigning them. Repositories call this
@@ -236,10 +236,13 @@ def reindex(snapshot: Snapshot, declaration: Declaration | None = None) -> None:
     """
     import re
 
-    from .indexes import build_indexes
+    from .indexes import build_indexes, check_cancel
+    from .identity import check_assets
 
+    check_assets(snapshot)
+    check_cancel(cancel)
     declaration = declaration or default_declaration()
-    bundle = build_indexes(snapshot, declaration)
+    bundle = build_indexes(snapshot, declaration, cancel=cancel)
     namespaces = {name: {} for name in ("by_name", "by_ip", "by_mac", "by_serial")}
     if bundle is not None:
         namespaces.update(bundle.references)
@@ -253,6 +256,7 @@ def reindex(snapshot: Snapshot, declaration: Declaration | None = None) -> None:
                 namespaces["by_ip"].setdefault(host.checkmk_address, set()).add(asset)
     branch = {}
     for asset, host in snapshot.hosts.items():
+        check_cancel(cancel)
         address = snapshot.connection_targets.get(asset, {}).get("address")
         if address:
             try:
@@ -277,6 +281,9 @@ def reindex(snapshot: Snapshot, declaration: Declaration | None = None) -> None:
         bundle.reference_patterns = tuple((name, re.compile(
             r"(?<![\w.:-])" + re.escape(name) + r"(?!\w|[.:-]\w)", re.IGNORECASE))
             for name in sorted(names, key=len, reverse=True) if name)
+    # All work/checks precede publication; no cancellation point separates
+    # the compatibility dictionaries and the completed typed bundle.
+    check_cancel(cancel)
     for name, index in namespaces.items():
         setattr(snapshot, name, index)
     snapshot.by_branch, snapshot.by_reference, snapshot.indexes = branch, references, bundle

@@ -333,10 +333,13 @@ def execute(snapshot, query, schema, limits, *, metrics=None):
         result["_inventory_cells"] = source_cells(snapshot, result, result.pop("_row_lineage"), budget=budget)
     result.update(query_complete=not snapshot.source_failures, source="topology",
                   issues=[{"source": key, "error": value} for key, value in snapshot.source_failures.items()])
-    detail = {"access": "indexed_filter" if indexed is not None else "scope_index" if scope is not None else "full_scan",
+    detail = {"access": ("indexed_filter_residual" if indexed is not None and indexed.evaluations else
+                         "indexed_filter" if indexed is not None else "scope_index" if scope is not None else "full_scan"),
               "scope_rows": len(candidates), "matched": result["coverage"]["matched"],
-              "predicate_evaluations": 0 if indexed is not None else len(candidates) * len(plan[1]),
+              "candidate_rows": indexed.evaluated_rows if indexed is not None else len(candidates),
+              "predicate_evaluations": indexed.evaluations if indexed is not None else len(candidates) * len(plan[1]),
               "indexed_fields": indexed.used if indexed is not None else [],
+              "index_build_id": bundle.build_id if bundle is not None else None,
               "elapsed_s": perf_counter() - started}
     if metrics is not None:
         metrics.update(detail)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 from collections import OrderedDict
@@ -19,6 +20,8 @@ from .query_language import QueryError, execute
 from .query_results import execute_result
 from .query_schema import QuerySchema
 from .repository import Topology2Repository, Topology2Unavailable
+
+logger = logging.getLogger(__name__)
 
 
 def shape(value, allowed, required):
@@ -248,8 +251,14 @@ class GraphQueryService:
                 shape(request, {"operation", "query", "page_size"}, {"query"})
                 if not isinstance(request["query"], str):
                     raise QueryError("query must be an LQL string")
+                execution = {}
                 with progress_operation("topology_query", source="topology", generation=resident.generation):
-                    result = await asyncio.to_thread(execute, resident.snapshot, request["query"], self.schema, self.limits)
+                    result = await asyncio.to_thread(execute, resident.snapshot, request["query"], self.schema, self.limits,
+                                                     metrics=execution)
+                logger.info("TOPOLOGY2 query execution generation=%s index_build_id=%s path=%s access=%s scope_rows=%s candidate_rows=%s matched=%s predicate_evaluations=%s indexes=%s elapsed_s=%s",
+                            resident.generation, execution.get("index_build_id"), request["query"].splitlines()[0], execution.get("access"),
+                            execution.get("scope_rows"), execution.get("candidate_rows"), execution.get("matched"),
+                            execution.get("predicate_evaluations"), execution.get("indexed_fields"), execution.get("elapsed_s"))
                 if "rows" not in result:
                     return result
             finally:

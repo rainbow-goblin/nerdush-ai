@@ -1,4 +1,4 @@
-# Nerdush AI runtime — 1.0.84
+# Nerdush AI runtime — 1.0.85
 
 The infrastructure inventory is the published Python `topology2.model.Snapshot`.
 `Topology2Repository` pins its generation and collection time. Startup collects and
@@ -22,6 +22,15 @@ the existing reconciliation/merge chain. Hosts retain `sources.<collector>`
 raw/patch/metadata/coverage and `resolution` origins/conflicts; published legacy
 observation views derive from those records. Canonical query branches and Live
 properties retain their existing roles. See [source contract](topology-sources.md).
+
+`schema.yml.indexing` declares canonical hardware, source-patch and resolution
+scopes plus composite keys; field types supply equality, range, text-value and
+IP-range postings. LQL combines these indexes with residual expressions using
+the same three-valued logic as traversal. `reindex()` validates asset/map keys
+and rebuilds all derived references from the current graph. Repository rebuilds
+stage a separate snapshot shell; errors and cooperative worker cancellation
+retain the previous publication. A distinct index build ID connects dump reports
+with INFO query logs without changing graph generation or collection time.
 
 ## Request execution
 

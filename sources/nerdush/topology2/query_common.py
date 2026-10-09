@@ -4,6 +4,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, fields, is_dataclass
 from decimal import Decimal
+from functools import cache
 from typing import Any
 
 
@@ -48,6 +49,13 @@ class OwnerContext:
         return None
 
 
+@cache
+def record_fields(cls):
+    """Cache immutable generated record declarations instead of reflecting per cell."""
+    aliases = getattr(getattr(cls, "_FACTORY", None), "query_aliases", {}).get(cls.__name__, {})
+    return frozenset(aliases) | frozenset(f.name for f in fields(cls))
+
+
 def member(value, name):
     """Read declared fields and mapping keys, excluding virtual properties and methods."""
     if name.startswith("_"):
@@ -60,8 +68,7 @@ def member(value, name):
         return member(value.record, name)
     if is_dataclass(value):
         name = getattr(type(value), "_ALIASES", {}).get(name, name)
-        aliases = getattr(getattr(type(value), "_FACTORY", None), "query_aliases", {}).get(type(value).__name__, {})
-        if name not in aliases and name not in {f.name for f in fields(value)}:
+        if name not in record_fields(type(value)):
             raise QueryError(f"unknown_static_field: {type(value).__name__}.{name}")
         return getattr(value, name)
     if isinstance(value, dict):

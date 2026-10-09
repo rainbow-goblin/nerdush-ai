@@ -1,6 +1,6 @@
 # Nerdush AI
 
-Version **1.0.84** reads infrastructure inventory directly from the resident
+Version **1.0.85** reads infrastructure inventory directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
@@ -18,6 +18,13 @@ It traverses nested objects directly and reports nulls, coverage, source failure
 generation and collection time. It does not execute SQL or implement arbitrary
 joins. `query_livestatus` accepts native Checkmk LQL for live observations and
 metrics. `query_monitoring_problems` performs focused source-filtered problem reads.
+
+Static LQL filters consume schema-declared hardware/model, component, source and
+IPv4/IPv6 indexes. Mixed filters keep their indexed selection and evaluate only
+unresolved candidates. Indexes rebuild automatically on startup/refresh; an
+explicit `repository.rebuild_indexes()` replaces only the index bundle. Query
+logs and graph-dump index reports identify the exact build and fields consumed.
+See [release 1.0.85](sources/docs/releases/1.0.85.md).
 
 Complete selections are retained by request-scoped `result_ref`; model preview
 limits do not reduce the displayed selection. Telegram monitoring output uses

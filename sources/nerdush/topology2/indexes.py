@@ -8,17 +8,32 @@ three-valued logic, row order, coverage and provenance as ordinary traversal.
 from __future__ import annotations
 
 import ast
+import ipaddress
 import logging
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from time import perf_counter
 from types import SimpleNamespace
+from uuid import uuid4
 
-from .query_common import OwnerContext, member
+import regex
+
+from .query_common import OwnerContext, QueryError, member
 from .query_expressions import path_parts
 from .query_schema import QuerySchema, collection_type
 
 logger = logging.getLogger(__name__)
+
+
+class IndexBuildCancelled(RuntimeError):
+    """Stop a cancelled worker before it can finish an obsolete staged bundle."""
+
+
+def check_cancel(cancel):
+    """Make thread cancellation cooperative without imposing a rebuild deadline."""
+    if cancel is not None and cancel.is_set():
+        raise IndexBuildCancelled("topology2 index rebuild cancelled")
 
 
 def read_field(record, path):
@@ -54,6 +69,9 @@ class FieldIndex:
     folded: dict = field(default_factory=dict)
     empty: set = field(default_factory=set)
     ordered: list = field(default_factory=list)
+    ip_postings: dict = field(default_factory=dict)
+    ip_ordered: dict = field(default_factory=dict)
+    ip_present: set = field(default_factory=set)
 
     def add(self, row, value, scalar_types):
         """Index values without coercing numeric-looking text or missing evidence."""
@@ -77,9 +95,37 @@ class FieldIndex:
                 self.folded.setdefault(item.casefold(), set()).add(row)
 
     def finish(self):
-        """Sort distinct numeric keys once per normalized graph generation."""
+        """Sort numeric and parsed IP keys once, retaining invalid-IP unknowns."""
         if self.declared in {"int", "float", "decimal"}:
             self.ordered = sorted(self.postings)
+        if collection_type(self.declared) or self.declared in {"int", "float", "decimal", "bool"}:
+            return
+        for value, rows in self.postings.items():
+            if not isinstance(value, str):
+                continue
+            try:
+                address = ipaddress.ip_interface(value).ip if "/" in value else ipaddress.ip_address(value)
+            except ValueError:
+                continue
+            self.ip_postings.setdefault(address.version, {}).setdefault(int(address), set()).update(rows)
+            self.ip_present.update(rows)
+        self.ip_ordered = {version: sorted(postings) for version, postings in self.ip_postings.items()}
+
+    def supports(self, op, scalar_types):
+        """Plan an index lookup without reading records or executing a predicate."""
+        if op in {"exists", "!exists"}:
+            return True
+        collection = collection_type(self.declared)
+        if collection:
+            return (collection[0] == "list" and collection[1] in {"str", "text", "ip", "ipv4", "ipv6", "mac"}
+                    and op in {"=", "!=", ">=", "<", "<=", ">", "~", "~~", "!~", "!~~"})
+        if self.declared not in scalar_types:
+            return False
+        if op in {"=", "!="}:
+            return True
+        if self.declared in {"int", "float", "decimal"}:
+            return op in {">", ">=", "<", "<="}
+        return self.declared != "bool" and op in {"=~", "!=~", "contains", "icontains", "~", "~~", "!~", "!~~", "in_cidr", "!in_cidr"}
 
     def lookup(self, op, expected, universe, budget):
         """Return true/unknown row sets only for exactly supported comparisons."""
@@ -87,6 +133,33 @@ class FieldIndex:
         unknown = universe - self.present
         if op in {"exists", "!exists"}:
             return (self.present if op == "exists" else unknown), set()
+        if not self.supports(op, budget.index_scalar_types):
+            return None
+        if op in {"in_cidr", "!in_cidr"}:
+            network = ipaddress.ip_network(expected, strict=False)
+            keys = self.ip_ordered.get(network.version, [])
+            left, right = bisect_left(keys, int(network.network_address)), bisect_right(keys, int(network.broadcast_address))
+            matched = set()
+            for key in keys[left:right]:
+                budget.check()
+                matched.update(self.ip_postings[network.version][key])
+            return (self.ip_present - matched if op == "!in_cidr" else matched), universe - self.ip_present
+        if op in {"contains", "icontains", "~", "~~", "!~", "!~~"}:
+            folded = op == "icontains"
+            values = self.folded if folded else self.postings
+            needle = str(expected).casefold() if folded else str(expected)
+            pattern = regex.compile(expected, regex.IGNORECASE if op in {"~~", "!~~"} else 0) if op not in {"contains", "icontains"} else None
+            matched = set()
+            for value, rows in values.items():
+                budget.check()
+                try:
+                    found = (pattern.search(str(value), timeout=budget.limits.regex_timeout_seconds) is not None
+                             if pattern is not None else needle in str(value))
+                except TimeoutError as exc:
+                    raise QueryError("regex_timeout") from exc
+                if found:
+                    matched.update(rows)
+            return (self.present - matched if op.startswith("!") else matched), unknown
         collection = collection_type(self.declared)
         if collection:
             if collection[0] != "list" or collection[1] not in {"str", "text", "ip", "ipv4", "ipv6", "mac"}:
@@ -173,74 +246,115 @@ class IndexedScope:
             result.update(relation.get(row, ()))
         return result
 
-    def partition(self, predicate, budget, used):
-        """Execute a compiled filter tree with exactly the ordinary null semantics."""
+    def can_index(self, predicate):
+        """Detect usable leaves even inside mixed Boolean/expression filters."""
         spec = getattr(predicate, "index_spec", None)
         if spec is None:
-            return None
-        operation = spec[0]
-        if operation == "leaf":
+            return False
+        if spec[0] == "leaf":
+            resolved = self.resolve(spec[1])
+            return resolved is not None and resolved[0].fields[resolved[1]].supports(spec[2], self.scalar_types)
+        return any(self.can_index(child) for child in spec[1])
+
+    def composite_partition(self, children, domain, budget, used):
+        """Consume equality tuples even when optional constituent fields are absent.
+
+        Tuple postings establish true rows. Presence/equality postings establish
+        possible rows so a missing value remains unknown unless another term is
+        false. No graph record is read, and unrelated filters remain available.
+        """
+        conditions = {}
+        for child in children:
+            spec = getattr(child, "index_spec", None)
+            if spec and spec[0] == "leaf" and spec[2] == "=":
+                resolved = self.resolve(spec[1])
+                if resolved and resolved[0] is self:
+                    conditions.setdefault(resolved[1], (spec[3], child))
+        partitions, remaining = [], list(children)
+        for paths, postings in sorted(self.composites.items(), key=lambda item: -len(item[0])):
+            if not all(path in conditions for path in paths):
+                continue
+            budget.check()
+            true = set(postings.get(tuple(conditions[path][0] for path in paths), ())) & domain
+            possible = set(domain)
+            for path in paths:
+                index = self.fields[path]
+                possible.intersection_update(index.postings.get(conditions[path][0], set()) | (domain - index.present))
+            partitions.append((true, possible - true))
+            used.add(f"{self.path}:({','.join(paths)})")
+            for path in paths:
+                remaining.remove(conditions.pop(path)[1])
+        return partitions, remaining
+
+    def partition(self, predicate, budget, used, domain, work):
+        """Combine indexes and residual evaluation without changing null semantics."""
+        spec = getattr(predicate, "index_spec", None)
+        operation = spec[0] if spec else "residual"
+        if operation == "leaf" and self.can_index(predicate):
             _, expression, op, expected = spec
             resolved = self.resolve(expression)
-            if resolved is None:
-                return None
             scope, path = resolved
             found = scope.fields[path].lookup(op, expected, scope.universe, budget)
-            if found is None:
-                return None
-            used.add(f"{scope.path}:{path}")
-            return tuple(self.lift(scope, ids) for ids in found)
-        children = spec[1]
-        parts = [self.partition(child, budget, used) for child in children]
-        if any(part is None for part in parts):
-            return None
+            if found is not None:
+                used.add(f"{scope.path}:{path}")
+                return tuple(self.lift(scope, ids) & domain for ids in found)
+        if operation in {"leaf", "residual"}:
+            true, unknown = set(), set()
+            for row in sorted(domain):
+                budget.check()
+                work["evaluated"].add(row)
+                work["evaluations"] += 1
+                value = predicate(*self.rows[row])
+                if value is None:
+                    unknown.add(row)
+                elif value:
+                    true.add(row)
+            return true, unknown
+        children = list(spec[1])
         budget.check()
         if operation == "not":
-            true, unknown = parts[0]
-            return self.universe - true - unknown, unknown
+            true, unknown = self.partition(children[0], budget, used, domain, work)
+            return domain - true - unknown, unknown
         if operation == "and":
-            true, possible = set(self.universe), set(self.universe)
+            # Flatten conjunctions so separately declared filters can share a
+            # composite lookup. Indexed terms run before expression residuals.
+            def flatten(child):
+                """Keep OR/NOT intact while exposing only conjunctive leaves."""
+                child_spec = getattr(child, "index_spec", None)
+                return [leaf for part in child_spec[1] for leaf in flatten(part)] if child_spec and child_spec[0] == "and" else [child]
+            children = [leaf for child in children for leaf in flatten(child)]
+            parts, children = self.composite_partition(children, domain, budget, used)
+            true, possible = set(domain), set(domain)
             for yes, unknown in parts:
+                true.intersection_update(yes)
+                possible.intersection_update(yes | unknown)
+            for child in sorted(children, key=lambda item: not self.can_index(item)):
+                if not possible:
+                    break
+                yes, unknown = self.partition(child, budget, used, possible, work)
                 true.intersection_update(yes)
                 possible.intersection_update(yes | unknown)
         else:
             true, possible = set(), set()
-            for yes, unknown in parts:
+            for child in sorted(children, key=lambda item: not self.can_index(item)):
+                domain_left = domain - true
+                if not domain_left:
+                    break
+                yes, unknown = self.partition(child, budget, used, domain_left, work)
                 true.update(yes)
                 possible.update(yes | unknown)
         return true, possible - true
 
     def select(self, filters, budget):
-        """Use exact indexes only when the entire predicate plan is supported."""
+        """Use every available filter index and evaluate only unresolved candidates."""
         budget.index_scalar_types = self.scalar_types
-        used = set()
-        partitions = [self.partition(predicate, budget, used) for predicate in filters]
-        if any(part is None for part in partitions):
+        if filters and not any(self.can_index(predicate) for predicate in filters):
             return None
-        true, possible = set(self.universe), set(self.universe)
-        for yes, unknown in partitions:
-            true.intersection_update(yes)
-            possible.intersection_update(yes | unknown)
-        # Composite postings are genuinely consumed when all fields are known.
-        leaves = []
-        def flatten(predicate):
-            spec = getattr(predicate, "index_spec", None)
-            if spec and spec[0] == "and":
-                return all(flatten(child) for child in spec[1])
-            if spec and spec[0] == "leaf" and spec[2] == "=":
-                resolved = self.resolve(spec[1])
-                if resolved and resolved[0] is self:
-                    leaves.append((resolved[1], spec[3]))
-                    return True
-            return False
-        if filters and all(flatten(predicate) for predicate in filters):
-            conditions = dict(leaves)
-            for paths, postings in self.composites.items():
-                if all(path in conditions and len(self.fields[path].present) == len(self.rows) for path in paths):
-                    budget.check()
-                    true.intersection_update(postings.get(tuple(conditions[path] for path in paths), ()))
-                    used.add(f"{self.path}:({','.join(paths)})")
-        return IndexedSelection(self, true, possible - true, sorted(used))
+        used = set()
+        work = {"evaluations": 0, "evaluated": set()}
+        from .query_common import combine
+        true, unknown = self.partition(combine(filters, True), budget, used, self.universe, work)
+        return IndexedSelection(self, true, unknown, sorted(used), work["evaluations"], len(work["evaluated"]))
 
 
 @dataclass(slots=True)
@@ -250,6 +364,8 @@ class IndexedSelection:
     matching: set
     unknown: set
     used: list
+    evaluations: int = 0
+    evaluated_rows: int = 0
 
     @property
     def rows(self):
@@ -274,22 +390,31 @@ class GraphIndexes:
     build_seconds: float
     references: dict = field(default_factory=dict)
     reference_patterns: tuple = ()
+    build_id: str = field(default_factory=lambda: uuid4().hex)
+    built_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def report(self):
         """Expose structure/counts for diagnostics without dumping indexed values."""
         scopes = {path: {"rows": len(scope.rows), "fields": len(scope.fields),
-                         "composites": len(scope.composites)}
+                         "composites": len(scope.composites),
+                         "indexed_fields": sorted(scope.fields),
+                         "composite_fields": [list(paths) for paths in scope.composites],
+                         "ip_fields": sorted(name for name, index in scope.fields.items() if index.ip_present)}
                   for path, scope in self.scopes.items() if path}
         source_scopes = {path: value for path, value in scopes.items() if path.startswith("hosts.sources")}
-        canonical_scopes = {path: value for path, value in scopes.items() if not path.startswith("hosts.sources")}
+        diagnostic_scopes = {path: value for path, value in scopes.items() if path.startswith("hosts.resolution")}
+        canonical_scopes = {path: value for path, value in scopes.items() if path not in source_scopes and path not in diagnostic_scopes}
         return {"scopes": scopes, "canonical_scopes": canonical_scopes, "source_scopes": source_scopes,
+                "diagnostic_scopes": diagnostic_scopes,
+                "build_id": self.build_id, "built_at": self.built_at,
                 "build_seconds": self.build_seconds,
                 "field_indexes": sum(row["fields"] for row in scopes.values())}
 
 
-def build_indexes(snapshot, declaration):
+def build_indexes(snapshot, declaration, *, cancel=None):
     """Rebuild typed scopes and all postings after canonical normalization finishes."""
     started = perf_counter()
+    check_cancel(cancel)
     policy, scopes, contexts = declaration.indexing, {}, {}
     if not policy:
         return None
@@ -309,6 +434,7 @@ def build_indexes(snapshot, declaration):
         kind, _ = schema.traversal(path.split("."))
         rows, parent_ids = [], []
         for row, (record, owner) in enumerate(parent.rows):
+            check_cancel(cancel)
             value = member(record, name)
             items = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, (list, tuple, set, frozenset)) else [(None, value)]
             for key, child in items:
@@ -325,6 +451,7 @@ def build_indexes(snapshot, declaration):
         parent_owners = {ancestor.path: {child: owner for owner, children in parent.owner_rows[ancestor.path].items() for child in children}
                          for ancestor in parent.parents}
         for row, parent_id in enumerate(parent_ids):
+            check_cancel(cancel)
             relation[parent.path].setdefault(parent_id, set()).add(row)
             for ancestor in parent.parents:
                 relation[ancestor.path].setdefault(parent_owners[ancestor.path][parent_id], set()).add(row)
@@ -339,11 +466,13 @@ def build_indexes(snapshot, declaration):
         for path, declared, count in fields:
             field_index = FieldIndex(declared)
             for row, (record, owner) in enumerate(scope.rows):
+                check_cancel(cancel)
                 value = owner.key if path == "key" and "key" not in declaration.kinds[scope.kind]["fields"] else read_field(record, path[4:-1] if count else path)
                 field_index.add(row, len(value) if count and value is not None else value, scalar_types)
             field_index.finish()
             scope.fields[path] = field_index
         for paths in policy["composites"].get(scope.path, []):
+            check_cancel(cancel)
             postings = {}
             for row, (record, _) in enumerate(scope.rows):
                 values = tuple(read_field(record, path) for path in paths)
@@ -363,6 +492,7 @@ def build_indexes(snapshot, declaration):
                     if rule.get("short_names"):
                         references[namespace].setdefault(value.split(".")[0], set()).update(assets)
     result = GraphIndexes(scopes, contexts, perf_counter() - started, references)
+    check_cancel(cancel)
     logger.info("TOPOLOGY2 indexes rebuilt scopes=%s fields=%s rows=%s elapsed_s=%.3f",
                 len(scopes) - 1, sum(len(scope.fields) for scope in scopes.values()),
                 sum(len(scope.rows) for scope in scopes.values()), result.build_seconds)

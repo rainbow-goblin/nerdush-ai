@@ -549,19 +549,43 @@ indexing:
   - enum
   scopes:
   - hosts
+  - hosts.os
+  - hosts.timezone
+  - hosts.virtualization
+  - hosts.hosted_on
   - hosts.services
+  - hosts.services.listen
   - hosts.sources
+  - hosts.sources.patch.os
+  - hosts.sources.patch.hardware.server
+  - hosts.sources.patch.hardware.chassis
+  - hosts.sources.patch.hardware.cpu
+  - hosts.sources.patch.hardware.memory.modules
+  - hosts.sources.patch.hardware.disks
+  - hosts.sources.patch.hardware.ports
+  - hosts.sources.patch.network.interfaces.addresses
   - hosts.sources.coverage
   - hosts.sources.raw.objects
   - hosts.sources.raw.objects.fields
   - hosts.hardware.disks
+  - hosts.hardware.server
+  - hosts.hardware.server.board
+  - hosts.hardware.server.bios
+  - hosts.hardware.chassis
+  - hosts.hardware.cpu
+  - hosts.hardware.gpus
+  - hosts.hardware.sensor_groups
+  - hosts.hardware.sensors
   - hosts.hardware.ports
+  - hosts.hardware.ports.transceiver
   - hosts.hardware.modules
   - hosts.hardware.controllers
   - hosts.hardware.memory.modules
+  - hosts.hardware.memory.flash_devices
   - hosts.network.interfaces
   - hosts.network.interfaces.addresses
   - hosts.network.interfaces.lldp_neighbors
+  - hosts.network.interfaces.lldp_neighbors.management_addresses
   - hosts.network.routes
   - hosts.network.vlans
   - hosts.network.aggregates
@@ -572,6 +596,8 @@ indexing:
   - hosts.storage.mounts
   - monitoring_targets
   - monitoring_targets.checks
+  - hosts.resolution.branches.origins
+  - hosts.resolution.conflicts
   - subnets
   composites:
     hosts:
@@ -581,12 +607,46 @@ indexing:
       - criticality
     - - os.product
       - os.version
+    - - device_type
+      - hardware.server.model
+    - - hardware.server.vendor
+      - hardware.server.model
+    - - hardware.cpu.architecture
+      - hardware.cpu.model
+    hosts.hardware.server:
+    - [vendor, model]
+    - [vendor, family]
+    hosts.hardware.chassis:
+    - [vendor, model]
+    hosts.hardware.cpu:
+    - [architecture, model]
+    hosts.hardware.memory.modules:
+    - [manufacturer, part_number]
+    - [type, size_bytes]
     hosts.hardware.disks:
     - - kind
       - bus
+    - [vendor, model]
+    - [type, bus]
+    hosts.hardware.ports:
+    - [kind, speed_mbps]
+    - [driver, speed_mbps]
+    hosts.hardware.ports.transceiver:
+    - [vendor, model]
     hosts.network.interfaces:
     - - kind
       - oper_status
+    hosts.sources:
+    - [metadata.adapter, metadata.state]
+    hosts.sources.coverage:
+    - [state, complete]
+    hosts.sources.patch.hardware.server:
+    - [vendor, model]
+    hosts.sources.patch.hardware.disks:
+    - [vendor, model]
+    - [type, bus]
+    hosts.hardware.gpus:
+    - [vendor, model]
   references:
     by_name:
     - scope: hosts

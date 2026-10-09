@@ -12,7 +12,7 @@ and measurements remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.84
+## Current runtime: 1.0.85
 
 Collector declarations use enrichment version 2; schema version 14 and dump
 format 8 expose `hosts.<asset>.sources.<collector>` and `resolution`. See
@@ -20,11 +20,16 @@ format 8 expose `hosts.<asset>.sources.<collector>` and `resolution`. See
 [release 1.0.82](../docs/releases/1.0.82.md). Canonical inventory paths and virtual
 Live reads retain their existing behavior.
 
-Release [1.0.84](../docs/releases/1.0.84.md) checks schema applicability before
+Release [1.0.83](../docs/releases/1.0.83.md) checks schema applicability before
 registration extraction and remote normalization, rechecks retained observations
 when the platform becomes known, and seals exclusions as `not_applicable`
 coverage without missing-field issues. Canonical quality messages and source
 coverage/preservation messages are reported separately.
+
+Release [1.0.84](../docs/releases/1.0.84.md) normalizes Linux/FreeBSD setup facts,
+SMBIOS UUID encoding and BIOS calendar dates. Release
+[1.0.85](../docs/releases/1.0.85.md) expands hardware/source indexes and makes
+mixed filters and IPv4/IPv6 network selection consume them.
 
 The resident topology object supplies inventory to `query_infrastructure`.
 Its direct-object adapter uses GET, Columns, Filter, OrderBy, Stats and
@@ -133,19 +138,48 @@ keeps the previous publication. Generation, collection time and connection
 inventory stay attached to the same graph. A standalone process cannot replace
 another process's resident indexes; call this method in the running application.
 
-LQL consumes the indexes for supported complete filter plans, including Boolean
-combinations, missing values and ancestor fields. Simple column coverage uses
-presence postings rather than evaluating every record. Aggregation and ordering
-operate on matching records; unsupported expressions retain full evaluation over
-the cached scope, with ordinary traversal for undeclared index scopes. Results,
+LQL consumes the indexes for equality, casefold equality, numeric ranges,
+scalar-list membership, existence, cardinality and Boolean combinations.
+Substring/regex filters search distinct indexed values and combine their
+postings; they do not invoke the predicate for each graph record. `in_cidr` and
+`!in_cidr` use sorted IPv4/IPv6 integer ranges, retaining unknown results for
+malformed/absent addresses and the existing scoped-IPv6 semantics. Composite
+keys are used even when optional fields are absent; presence/equality postings
+preserve unknown outcomes instead of treating missing tuples as false.
+
+Mixed plans evaluate indexed conjuncts first and residual expressions only on
+still-possible rows. OR evaluates residuals only where another operand has not
+already established true; NOT retains unknown outcomes. Simple column coverage
+uses presence postings rather than evaluating every record. Aggregation and
+ordering operate on matching records; unindexed scopes retain ordinary traversal. Results,
 coverage, provenance and framing keep their existing standard. Host references
 use direct case-insensitive lookup; IPv4 extraction uses reverse asset postings.
 Compiled reference patterns are reused for NLP spans.
 
-`runs.json.indexes` reports scope/field/composite counts and construction time.
-DEBUG query logs report access mode, scope size, predicate evaluations and used
-fields. Counts do not serialize indexed values. See release 1.0.74 for measured
-performance and memory overhead on the supplied dump.
+Hardware scopes include system/chassis/board/BIOS/CPU, DIMMs/flash, disks,
+ports/transceivers, GPUs and sensor descriptors. All declared static fields have
+typed postings: model, vendor/manufacturer, family, form factor, architecture,
+device type, capacities, serial and WWN where those fields exist. Compound keys
+cover vendor/model, architecture/model, DIMM type/capacity, disk type/bus and port
+kind/speed. Separate source-patch scopes permit the same inspection per collector
+without counting source objects as canonical inventory.
+
+`runs.json.indexes` reports build ID/time, scope/field/composite counts, field and
+composite names, and IP-index fields. Canonical, source and resolution diagnostic
+scopes are reported separately. INFO tool-query logs report the same build ID,
+access mode, scope size, residual candidate rows, predicate evaluations and
+consumed fields. `indexed_filter` has zero row predicate evaluations;
+`indexed_filter_residual` identifies the remaining expression work. Counts and
+field names never serialize indexed values. See release 1.0.85 for read-only
+differential checks on the supplied dump.
+
+Explicit rebuilding validates asset/map-key consistency before construction and
+publishes only after all scope, identity, reverse-IP and reference-pattern work
+completes. Cancellation signals the worker to stop cooperatively; failure or
+cancellation leaves the old bundle and its pinned callers intact. Rebuild changes
+the index build ID, not the graph generation, collection time, asset IDs or
+connection inventory. Deleted hosts/components and removed source patches are
+absent from every new index.
 
 ## Complete source preservation
 
