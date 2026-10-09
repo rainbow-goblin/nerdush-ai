@@ -352,3 +352,8 @@ def test_malformed_mac_is_reported_separately_from_missing_metadata():
     issue = next(i for i in quality["observation_issues"] if i["path"] == "hardware.ports.eno1")
     assert issue["host"] == "node" and "incomplete or malformed format" in issue["issues"][0]
     assert host.hardware.ports["eno1"].reported_mac == "38:4F:49:60:4B"
+    assert all(not row["path"].startswith(("sources.", "resolution."))
+               for row in quality["observation_issues"])
+    source = [row for row in quality["source_issues"]
+              if row["source"] == "check_mk" and row["path"] == "hardware.ports"]
+    assert len(source) == 1 and "incomplete or malformed format" in source[0]["issues"][0]

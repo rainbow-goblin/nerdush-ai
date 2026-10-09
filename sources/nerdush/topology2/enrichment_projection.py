@@ -117,10 +117,16 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
             *, platform: str, observed_at: str, complete: bool = True) -> list[BranchObservation]:
     """Build source branches without borrowing values from another source."""
     source_spec = standard["sources"][source]
-    branches, branch_issues = {}, {}
+    branches, branch_issues, excluded = {}, {}, []
+    # Unknown is a pending classification, not a platform exclusion.
+    validation_platform = "" if platform == "unknown" else platform
     for path, spec in source_spec["projections"].items():
         mode = spec.get("mode", "record")
         if mode == "lldp":
+            continue
+        if not declaration.path_applies(path, platform):
+            excluded.append(BranchObservation(source, path, {}, None, observed_at,
+                                               True, [], "not_applicable"))
             continue
         root = "network" if path.startswith("network.") else path
         if path.startswith("hardware.server."):
@@ -155,7 +161,7 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
                     selected_port = branches.setdefault("hardware.ports", {})
                     selected_port[key] = port
                     branch_issues.setdefault("hardware.ports", []).extend(normalized.issues)
-            if not value or declaration.check_record(spec["kind"], value, platform=platform):
+            if not value or declaration.check_record(spec["kind"], value, platform=validation_platform):
                 if value:
                     issues.append(f"{path}: source row does not satisfy {spec['kind']}")
                 continue
@@ -177,7 +183,7 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
                 put_path(branches.setdefault(root, {}), path.removeprefix(root + "."), selected)
             else:
                 branches[root] = {**branches.get(root, {}), **selected}
-    result = []
+    result = excluded
     for path, value in branches.items():
         issues = list(dict.fromkeys(branch_issues.get(path, [])))
         covered = payload.get("_branch_complete", {}).get(path, complete)

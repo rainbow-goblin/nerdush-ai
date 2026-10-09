@@ -314,6 +314,7 @@ def _build(
                 continue
             function = str(spec.get("extract") or "")
             if not declaration.path_applies(path, platform):
+                enrichment.not_applicable(name, enrichment.backbone_source, path, attempted_at)
                 _merge_branch(snapshot, Fragment(
                     asset=asset, path=path, state="not_applicable", function=function or path,
                     observed_at=attempted_at, reason=f"{path} is not applicable to {platform}",

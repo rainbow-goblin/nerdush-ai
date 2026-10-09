@@ -201,6 +201,15 @@ class EnrichmentPass:
             stamp(observation)
             self.observations[(name, self.backbone_source, fragment.path)] = observation
 
+    def not_applicable(self, name, source, path, attempted_at):
+        """Record a schema exclusion without values, missing-field errors or retention."""
+        if source is None:
+            return
+        key = (name, source, path)
+        self.observations[key] = BranchObservation(source, path, {}, None,
+            attempted_at, True, [], "not_applicable")
+        self.previous_observations.pop(key, None)
+
     def _source(self, name, source, path):
         """Retain prior fields only when this source's current branch is incomplete."""
         key = (name, source, path)
@@ -227,7 +236,7 @@ class EnrichmentPass:
         value, origins, found, issues = {}, {}, False, []
         for source in self.policy.source_priority:
             observation = self._source(name, source, fragment.path)
-            if observation is None:
+            if observation is None or observation.state == "not_applicable":
                 continue
             self.observations[(name, source, fragment.path)] = observation
             if not found:
@@ -259,7 +268,16 @@ class EnrichmentPass:
         """Use canonical hardware evidence while preserving an established anchor."""
         from .inventory import chassis, server
         self.declaration = declaration
+        # Remote projections may have been acquired before the platform was known.
+        # Recheck both current and retained branches against the resolved schema.
+        keys = set(self.observations) | set(self.previous_observations)
+        for host_name, source, path in keys:
+            if host_name == name and path and not declaration.path_applies(path, platform):
+                self.not_applicable(name, source, path, attempted_at)
         for path, collector in (("hardware.server", server), ("hardware.chassis", chassis)):
+            if not declaration.path_applies(path, platform):
+                self.not_applicable(name, self.backbone_source, path, attempted_at)
+                continue
             result = collector(inventory, "hardware/system", declaration, platform)
             self.remember(name, Fragment(asset="", path=path, state=result.state, function="registration",
                 observed_at=attempted_at, value=result.value, reason=result.reason))
@@ -323,8 +341,11 @@ class EnrichmentPass:
             if len(matches) == 1:
                 previous_host = matches[0]
         # Reuse the current registration algorithm through its canonical inputs.
-        anchor = asset_of(None, ports.value or {}, platform=platform, declaration=declaration,
-                          system=canonical_server, chassis=canonical_chassis)
+        # Raw inventory identity is independent of the platform's canonical form.
+        # A switch can report a usable UUID without having a Server branch.
+        anchor_system = canonical_server if declaration.path_applies("hardware.server", platform) else None
+        anchor = asset_of(inventory, ports.value or {}, platform=platform, declaration=declaration,
+                          system=anchor_system, chassis=canonical_chassis)
         if previous_host is not None:
             if previous_host.identity_anchor != "base_mac" or not ports.value or any(
                     port.get("mac") == previous_host.identity_mac for port in ports.value.values()):
@@ -343,8 +364,9 @@ class EnrichmentPass:
                     function="registration", observed_at=attempted_at))
                 ports = self.compose(name, ports)
                 canonical_server, canonical_chassis = server_fragment.value or {}, chassis_fragment.value or {}
-                anchor = asset_of(None, ports.value or {}, platform=platform, declaration=declaration,
-                                  system=canonical_server, chassis=canonical_chassis)
+                anchor_system = canonical_server if declaration.path_applies("hardware.server", platform) else None
+                anchor = asset_of(inventory, ports.value or {}, platform=platform, declaration=declaration,
+                                  system=anchor_system, chassis=canonical_chassis)
                 previous_host = None
         return anchor, ports, previous_host
 

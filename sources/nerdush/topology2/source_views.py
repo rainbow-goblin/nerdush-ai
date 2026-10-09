@@ -121,6 +121,13 @@ def seal(snapshot, declaration, standard=None):
             if name != host.name:
                 continue
             source = canonical(source)
+            if observation.state == "not_applicable" or (branch and not declaration.path_applies(branch, host.platform)):
+                # Final classification is authoritative, including late platform changes.
+                coverage.setdefault(source, {})[branch] = {
+                    "observed_at": None, "attempted_at": observation.attempted_at,
+                    "complete": True, "state": "not_applicable", "issues": [],
+                    "origins": {}, "coverage_only": False}
+                continue
             patch = patches.setdefault(source, {})
             if branch and declaration.path_applies(branch, host.platform):
                 put_path(patch, branch, deepcopy(observation.value))
@@ -131,7 +138,7 @@ def seal(snapshot, declaration, standard=None):
                 "complete": observation.complete, "state": observation.state, "issues": observation.issues,
                 "origins": {path or "$value": origin for path, origin in observation.origins.items()},
                 "coverage_only": observation.coverage_only}
-        names = set(patches) | set(captures) | {source for name, source in states if name == host.name}
+        names = set(patches) | set(coverage) | set(captures) | {source for name, source in states if name == host.name}
         for source in sorted(names):
             metadata = states.get((host.name, source), {})
             if not metadata and source in captures:
@@ -147,7 +154,7 @@ def seal(snapshot, declaration, standard=None):
             evidence.lldp = deepcopy(retained_lldp.get((host.name, source), {}))
             host.sources[source] = evidence
         for (name, branch), selected in selected_origins.items():
-            if name == host.name:
+            if name == host.name and (not branch or declaration.path_applies(branch, host.platform)):
                 host.resolution.branches[branch or "$host"] = from_mapping(factory.classes["ResolutionBranch"], {"origins": {path or "$value": origin for path, origin in selected.items()}})
         for conflict in diagnostics.get("conflicts", []):
             if conflict.get("host") != host.name:

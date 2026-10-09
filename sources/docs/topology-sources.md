@@ -1,4 +1,4 @@
-# Source-owned topology, 1.0.82
+# Source-owned topology, 1.0.83
 
 `YAML/enrichment.yml` declares the sources, adapter symbols, applicability,
 probe dependencies, acquisition operations and projection references.
@@ -62,6 +62,23 @@ Asset allocation, monitoring targets, subnet roots and user query paths retain
 their contracts. Index diagnostics separate `canonical_scopes` and
 `source_scopes`; canonical object totals do not add source copies. There is no
 dump importer or persisted identity restoration.
+
+## Applicability and diagnostics
+
+From 1.0.83, schema applicability is checked before registration extractors and
+remote projection normalization. Unknown platforms retain typed observations
+until classification becomes available; registration rechecks current and
+retained branches, and publication checks the final platform. Excluded branches
+have `state: not_applicable`, `complete: true`, no value patch, no origins and no
+missing-field issues. Exclusion does not imply an acquisition failure. A UUID
+reported by the raw inventory can still identify a device whose canonical form
+is Chassis rather than Server.
+
+`runs.json.quality.observation_issues` contains canonical record issues only.
+`quality.source_issues` contains source/branch coverage and raw preservation
+issues with their owning source; it does not recount mirrored patch issues.
+Acquisition failures remain in `source_failures`, and required missing canonical
+fields remain in `quality.missing_fields`.
 
 ## Live data
 

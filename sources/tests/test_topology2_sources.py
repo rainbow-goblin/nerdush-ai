@@ -152,6 +152,47 @@ def test_checkmk_switch_alias_is_normalized_before_defaults():
         TopologyCollectorSettings(checkmk=True, check_mk=True)
 
 
+def test_projection_skips_inapplicable_forms_before_normalization(standard, monkeypatch):
+    from nerdush.topology2 import enrichment_projection as projection
+    original = projection.normalize
+    def checked(row, kind, *args, **kwargs):
+        """Protect the exclusion boundary, rather than just its serialized label."""
+        assert kind not in {"Server", "Board", "Bios"}
+        return original(row, kind, *args, **kwargs)
+    monkeypatch.setattr(projection, "normalize", checked)
+    projected = projection.project("ansible_facts", {"ansible_product_uuid": UUID},
+        standard, default_catalogue().declaration, platform="junos", observed_at=CAPTURED)
+    server = next(row for row in projected if row.path == "hardware.server")
+    assert server.state == "not_applicable" and not server.value and not server.issues
+
+
+@pytest.mark.parametrize("retained", [False, True])
+def test_registration_rechecks_source_platform_without_reviving_inapplicable_values(standard, retained):
+    from nerdush.topology2.enrichment_projection import BranchObservation
+    data = raw()
+    data.hosts["srv"]["labels"] = {"cmk/os_family": "junos"}
+    system = data.inventory["srv"]["Nodes"]["hardware"]["Nodes"]["system"]["Attributes"]["Pairs"]
+    system.update(model_name="Switch", serial="SWITCH-SERIAL")
+    previous = build(data) if retained else None
+    if previous:
+        previous._inventory_observations = {("srv", "ansible_facts", "hardware.server"):
+            BranchObservation("ansible_facts", "hardware.server", {"product_uuid": UUID},
+                              CAPTURED, CAPTURED, True)}
+    enrichment = acquired(standard, ["check_mk", "ansible_facts"], previous)
+    if not retained:
+        # No source platform was known when this remote payload was normalized.
+        enrichment.add("srv", "ansible_facts", {"ansible_product_uuid": UUID,
+                       "ansible_system_vendor": "Acquired", "ansible_product_name": "Server"},
+                       default_catalogue().declaration, CAPTURED)
+    snapshot = build(data, enrichment=enrichment)
+    host = next(iter(snapshot.hosts.values()))
+    excluded = host.sources["ansible_facts"].coverage["hardware.server"]
+    assert excluded.state == "not_applicable" and not excluded.issues and not excluded.origins
+    assert host.sources["ansible_facts"].patch.hardware is None
+    assert host.hardware.server is None and host.hardware.chassis.serial == "SWITCH-SERIAL"
+    assert host.identity_anchor == "product_uuid"  # Actual Checkmk UUID remains usable.
+
+
 def test_ssh_inventory_batches_declared_reads_and_marks_physical_interfaces(standard, monkeypatch):
     from nerdush.topology2 import collector_adapters as adapters
     from nerdush.discovery import linux_openssh

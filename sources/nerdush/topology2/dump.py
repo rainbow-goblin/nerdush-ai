@@ -64,6 +64,7 @@ def runs_report(snapshot: Snapshot, declaration: Declaration | None = None) -> d
                 for run in snapshot.runs.values() if run.missing_fields
             ],
             "observation_issues": _observation_issues(snapshot, declaration),
+            "source_issues": _source_issues(snapshot),
         },
         "unfilled_branches": {
             host.name: [path for path in factory_for(declaration).branch_types
@@ -91,7 +92,31 @@ def _observation_issues(snapshot: Snapshot, declaration: Declaration) -> list[di
                 visit(item, host, f"{path}[{index}]")
 
     for host in (*snapshot.hosts.values(), *snapshot.monitoring_targets.values()):
-        visit(to_mapping(host, declaration), host.name, "")
+        canonical = {key: value for key, value in to_mapping(host, declaration).items()
+                     if key not in {"sources", "resolution"}}
+        visit(canonical, host.name, "")
+    return result
+
+
+def _source_issues(snapshot: Snapshot) -> list[dict[str, Any]]:
+    """Report source coverage/preservation gaps without recounting patch mirrors."""
+    result = []
+    for host in snapshot.hosts.values():
+        for source, evidence in host.sources.items():
+            for path, coverage in evidence.coverage.items():
+                if coverage.state != "not_applicable" and coverage.issues:
+                    result.append({"host": host.name, "source": source, "path": path,
+                                   "state": coverage.state, "issues": list(coverage.issues)})
+            raw = evidence.raw
+            if raw is None:
+                continue
+            if raw.issues:
+                result.append({"host": host.name, "source": source, "path": "$raw",
+                               "state": raw.state, "issues": list(raw.issues)})
+            for path, record in raw.objects.items():
+                if record.issues:
+                    result.append({"host": host.name, "source": source, "path": "$raw." + path,
+                                   "state": "partial", "issues": list(record.issues)})
     return result
 
 

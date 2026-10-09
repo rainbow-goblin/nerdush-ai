@@ -39,15 +39,24 @@ def _raw(platform="linux", **system):
     ("linux", "server"), ("freebsd", "server"), ("windows", "server"), ("pfsense", "server"),
     ("junos", "chassis"), ("comware", "chassis"), ("supermicro", "chassis"),
 ])
-def test_platform_selects_hardware_before_collection(platform, branch, caplog):
+def test_platform_selects_hardware_before_collection(platform, branch, caplog, monkeypatch):
+    from nerdush.topology2 import inventory
+    other = "chassis" if branch == "server" else "server"
+    def forbidden(*args, **kwargs):
+        """An excluded canonical form must never invoke its extractor."""
+        raise AssertionError("inapplicable collector called")
+    monkeypatch.setattr(inventory, other, forbidden)
     snapshot = build(_raw(platform))
     asset, host = next(iter(snapshot.hosts.items()))
-    other = "chassis" if branch == "server" else "server"
     assert getattr(host.hardware, branch) is not None
     assert getattr(host.hardware, other) is None
     assert snapshot.runs[(asset, other)].state == "not_applicable"
     assert "fragment rejected" not in caplog.text
     assert not default_declaration().check_record("Host", to_mapping(host))
+    excluded = host.sources["check_mk"].coverage["hardware." + other]
+    assert excluded.state == "not_applicable" and excluded.complete
+    assert not excluded.issues and not excluded.origins
+    assert getattr(host.sources["check_mk"].patch.hardware, other) is None
 
 
 def test_dispatch_uses_modified_schema_instead_of_fixed_platform_lists():
@@ -59,6 +68,7 @@ def test_dispatch_uses_modified_schema_instead_of_fixed_platform_lists():
     asset, host = next(iter(snapshot.hosts.items()))
     assert host.hardware.server.model == "Model"
     assert snapshot.runs[(asset, "chassis")].state == "not_applicable"
+    assert host.sources["check_mk"].coverage["hardware.chassis"].state == "not_applicable"
 
 
 def test_chassis_without_serial_retains_hardware_evidence_and_reports_partial():
@@ -68,7 +78,8 @@ def test_chassis_without_serial_retains_hardware_evidence_and_reports_partial():
     assert host.hardware.chassis.serial is None
     assert snapshot.runs[(asset, "chassis")].state == "partial"
     assert "serial" in snapshot.runs[(asset, "chassis")].reason
-    with pytest.raises(ValueError, match="chassis needs"):
+    assert host.sources["check_mk"].coverage["hardware.chassis"].state == "partial"
+    with pytest.raises(ValueError, match="required"):
         from_mapping(Chassis, {})
 
 
