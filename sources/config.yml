@@ -885,7 +885,11 @@ logging:
     max_value_chars: 256
   llm:
     enabled: true
+    # summary: metadata/hashes; content: bounded text; full: untruncated inputs.
+    # Explicit verbosity overrides the legacy content switch below.
+    verbosity: full
     content: true
+    # Applied only in content mode; full mode keeps complete redacted content.
     max_content_chars: 4000
   tools:
     enabled: true

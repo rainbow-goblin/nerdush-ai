@@ -1,17 +1,19 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import re
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Iterator
+from typing import Iterator, Any
 
 from langchain_core.callbacks import BaseCallbackHandler
 
 from nerdush.config import LLMLoggingSettings
+from nerdush.prompts import prompt_component
 
 logger = logging.getLogger("nerdush.llm")
 
@@ -19,6 +21,21 @@ _request_id: ContextVar[str] = ContextVar("nerdush_llm_request_id", default="-")
 _usage: ContextVar["LLMTokenUsage | None"] = ContextVar(
     "nerdush_llm_usage", default=None
 )
+_prompt_components: ContextVar[tuple[dict, ...]] = ContextVar(
+    "nerdush_prompt_components", default=()
+)
+
+
+@contextmanager
+def prompt_component_context(components: list[dict]) -> Iterator[None]:
+    """Keep assembly provenance request-local across tool loops and provider retries."""
+    token = _prompt_components.set(tuple(components))
+    try:
+        yield
+    finally:
+        _prompt_components.reset(token)
+
+
 _SECRET_PATTERNS = (
     re.compile(r"(?i)\b(bearer\s+)[^\s]+"),
     re.compile(r"(?i)\b(api[_-]?key|token|password|secret)\b(\s*[:=]\s*)[^\s,;]+"),
@@ -206,13 +223,19 @@ def current_llm_usage() -> dict[str, object]:
 
 
 # Redact log content.
-def redact_log_content(value: str, limit: int) -> str:
+def redact_log_content(value: str, limit: int | None) -> str:
     return _redact(value, limit)
 
 
 # Redact the requested value.
-def _redact(value: str, limit: int) -> str:
+def _redact(value: str, limit: int | None) -> str:
     text = value
+    # Credential values inside JSON may contain whitespace and escaped quotes.
+    text = re.sub(
+        r'(?i)("(?:api[_-]?key|token|password|secret|access_token|authorization)"\s*:\s*")((?:\\.|[^"\\])*)(")',
+        lambda match: match[1] + "[REDACTED]" + match[3],
+        text,
+    )
     for pattern in _SECRET_PATTERNS:
         if pattern.groups >= 2:
             text = pattern.sub(r"\1\2[REDACTED]", text)
@@ -220,9 +243,140 @@ def _redact(value: str, limit: int) -> str:
             text = pattern.sub(r"\1[REDACTED]", text)
         else:
             text = pattern.sub("[REDACTED]", text)
-    if len(text) > limit:
+    if limit is not None and len(text) > limit:
         return text[:limit] + f"...[truncated {len(text) - limit} chars]"
     return text
+
+
+def redact_log_value(value: Any, limit: int | None, *, key: str = "") -> Any:
+    """Preserve diagnostic structures while masking credentials at every depth."""
+    if isinstance(value, str):
+        if key.lower().replace("-", "_") in {
+            "api_key",
+            "apikey",
+            "token",
+            "access_token",
+            "refresh_token",
+            "password",
+            "secret",
+            "authorization",
+            "proxy_authorization",
+            "cookie",
+            "set_cookie",
+        }:
+            return "[REDACTED]"
+        return _redact(value, limit)
+    if isinstance(value, dict):
+        return {
+            str(k): redact_log_value(v, limit, key=str(k)) for k, v in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [redact_log_value(item, limit) for item in value]
+    if isinstance(value, type) and hasattr(value, "model_json_schema"):
+        return redact_log_value(value.model_json_schema(), limit)
+    if hasattr(value, "model_dump"):
+        return redact_log_value(value.model_dump(mode="json"), limit)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    # Do not serialize arbitrary reprs: SDK/client objects can contain credentials.
+    return {"object_type": f"{type(value).__module__}.{type(value).__qualname__}"}
+
+
+def _system_text(message: object) -> str:
+    """Read text blocks without changing the provider's actual message structure."""
+    content = getattr(message, "content", "")
+    if isinstance(content, str):
+        return content
+    return (
+        "".join(block.get("text", "") for block in content if isinstance(block, dict))
+        if isinstance(content, list)
+        else ""
+    )
+
+
+def prompt_log_fields(
+    messages: list[list[object]], invocation_params: dict, settings: LLMLoggingSettings
+) -> dict:
+    """Capture the final LangChain model input, including bound tool/schema options.
+
+    This is a model-boundary snapshot, not an HTTP wire dump. Authentication,
+    SDK internals and the provider's internal transformations are not serialized.
+    Full mode has no text limit; all modes preserve request correlation and
+    assembly hashes. Original hashes describe pre-redaction input bytes.
+    """
+    fields: dict[str, Any] = {"verbosity": settings.effective_verbosity}
+    fields["message_manifest"] = [
+        [
+            {
+                "index": index,
+                "type": type(message).__name__,
+                "utf8_bytes": _prompt_content_bytes(message),
+                "content_sha256": hashlib.sha256(
+                    _message_text(message).encode()
+                ).hexdigest(),
+            }
+            for index, message in enumerate(batch)
+        ]
+        for batch in messages
+    ]
+    components = [dict(item) for item in _prompt_components.get()]
+    system_parts = [
+        item["content"] for item in components if item.get("section") == "system"
+    ]
+    system = (
+        _system_text(messages[0][0])
+        if messages and messages[0] and type(messages[0][0]).__name__ == "SystemMessage"
+        else ""
+    )
+    prefix = "\n\n".join(system_parts)
+    matches = bool(prefix and system.startswith(prefix))
+    fields["component_trace_matches_system_prefix"] = matches
+    if matches and system[len(prefix) :].strip():
+        components.append(
+            {
+                **prompt_component(
+                    "runtime_identity_and_static_prefix",
+                    system[len(prefix) :].lstrip("\n"),
+                ),
+                "section": "system_suffix",
+            }
+        )
+    actual_text = [_system_text(message) for batch in messages for message in batch]
+    for item in components:
+        item["present_in_messages"] = any(
+            item.get("content", "") in text for text in actual_text
+        )
+    if settings.log_content:
+        fields["messages"] = [
+            [
+                redact_log_value(
+                    {
+                        **(
+                            message.model_dump(mode="json")
+                            if hasattr(message, "model_dump")
+                            else {}
+                        ),
+                        "type": type(message).__name__,
+                        "content": getattr(message, "content", ""),
+                    },
+                    settings.content_limit,
+                )
+                for message in batch
+            ]
+            for batch in messages
+        ]
+        fields["invocation_params"] = redact_log_value(
+            invocation_params, settings.content_limit
+        )
+        fields["prompt_components"] = redact_log_value(
+            components, settings.content_limit
+        )
+    else:
+        fields["prompt_components"] = [
+            {k: v for k, v in item.items() if k != "content"} for item in components
+        ]
+        fields["invocation_parameter_names"] = sorted(invocation_params)
+    return fields
 
 
 # Format the message text from message.
@@ -262,8 +416,7 @@ def _prompt_sizes(messages: list[list[object]], profile: str) -> tuple[int, int]
         in_prefix = True
         for index, message in enumerate(batch):
             is_static = (index == 0 and type(message).__name__ == "SystemMessage") or (
-                in_prefix
-                and type(message).__name__ == "SystemMessage"
+                in_prefix and type(message).__name__ == "SystemMessage"
             )
             size = _prompt_content_bytes(message)
             if is_static:
@@ -323,20 +476,12 @@ class LLMLoggingCallback(BaseCallbackHandler):
             "batch_count": len(messages),
             "message_count": sum(len(batch) for batch in messages),
         }
-        if self.settings.content:
-            fields["messages"] = [
-                [
-                    {
-                        "type": type(message).__name__,
-                        "content": _redact(
-                            _message_text(message),
-                            self.settings.max_content_chars,
-                        ),
-                    }
-                    for message in batch
-                ]
-                for batch in messages
-            ]
+        if self.settings.enabled:
+            fields.update(
+                prompt_log_fields(
+                    messages, kwargs.get("invocation_params") or {}, self.settings
+                )
+            )
         self._emit(logging.INFO, "llm_start", **fields)
 
     # Respond to on llm end using response and run_id.
@@ -377,10 +522,13 @@ class LLMLoggingCallback(BaseCallbackHandler):
                 profile=self.profile,
                 prompt_sizes=prompt_sizes,
             )
-        if self.settings.content and first_message is not None:
+        if self.settings.log_content and first_message is not None:
             fields["response"] = _redact(
                 _message_text(first_message),
-                self.settings.max_content_chars,
+                self.settings.content_limit,
+            )
+            fields["response_message"] = redact_log_value(
+                first_message, self.settings.content_limit
             )
         self._emit(logging.INFO, "llm_end", **fields)
 
@@ -399,5 +547,7 @@ class LLMLoggingCallback(BaseCallbackHandler):
                 else None
             ),
             error_type=type(error).__name__,
-            error=_redact(str(error), self.settings.max_content_chars),
+            error=_redact(str(error), self.settings.content_limit)
+            if self.settings.log_content
+            else None,
         )

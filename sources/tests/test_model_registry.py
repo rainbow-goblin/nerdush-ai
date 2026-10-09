@@ -8,6 +8,7 @@ import pytest
 from nerdush.config import (
     ConnectionSettings,
     LLMDefaults,
+    LLMLoggingSettings,
     ModelDefinition,
     load_settings,
 )
@@ -193,8 +194,10 @@ def test_chat_ollama_translates_provider_neutral_options(monkeypatch) -> None:
 
 
 # Regression case: google interactions json uses native interactions.
-def test_google_interactions_json_uses_native_interactions(monkeypatch) -> None:
+def test_google_interactions_json_uses_native_interactions(monkeypatch, caplog) -> None:
     registry = _google_registry()
+    registry.llm_logging = LLMLoggingSettings(verbosity="full")
+    caplog.set_level("INFO", logger="nerdush.llm")
     captured = {}
 
     class FakeInteractions:
@@ -263,6 +266,12 @@ def test_google_interactions_json_uses_native_interactions(monkeypatch) -> None:
     assert captured["request"]["response_format"]["schema"] == schema
     assert captured["request"]["store"] is False
     assert captured["closed"] is True
+    logged = next(json.loads(record.message) for record in caplog.records
+                  if record.name == "nerdush.llm" and json.loads(record.message)["event"] == "llm_start")
+    assert logged["invocation_params"]["response_format"] == captured["request"]["response_format"]
+    assert logged["invocation_params"]["generation_config"] == captured["request"]["generation_config"]
+    assert logged["messages"][0][0]["content"] == captured["request"]["system_instruction"]
+    assert logged["messages"][0][1]["content"] == captured["request"]["input"]
 
 
 # Regression case: google interactions json rejects incomplete output.

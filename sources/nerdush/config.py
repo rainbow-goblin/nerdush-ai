@@ -36,7 +36,7 @@ from nerdush.message_formats import (
 )
 from nerdush.observations.records import ObservationSettings
 from nerdush.persona import PersonaSettings, load_persona_settings
-from nerdush.prompts import compose_prompt_files, load_prompt_file
+from nerdush.prompts import compose_prompt_files, load_prompt_file, prompt_component
 from nerdush.standards import load_standard
 
 ConnectionDriver = Literal["openai", "fireworks", "google", "ollama"]
@@ -707,12 +707,14 @@ class ExecutionLevelSettings(BaseModel):
     models: list[ModelCandidate] = Field(min_length=1)
     system_prompt_files: list[str] = Field(min_length=1)
     system_prompt: str = ""
+    prompt_components: list[dict[str, Any]] = Field(default_factory=list, exclude=True, repr=False)
 
 
 class LLMDefaults(BaseModel):
     chat_models: list[ModelCandidate] = Field(default_factory=list)
     execution_levels: dict[Literal["E0", "E1", "E2"], ExecutionLevelSettings] = Field(default_factory=dict)
     system_prompt: str = ""
+    prompt_components: list[dict[str, Any]] = Field(default_factory=list, exclude=True, repr=False)
     system_prompt_file: str | None = None
     system_prompt_files: list[str] = Field(default_factory=list)
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
@@ -1529,7 +1531,24 @@ class AgentSettings(BaseModel):
 class LLMLoggingSettings(BaseModel):
     enabled: bool = True
     content: bool = False
+    # Explicit verbosity takes precedence over the legacy content switch.
+    verbosity: Literal["summary", "content", "full"] | None = None
     max_content_chars: int = Field(default=4000, ge=100, le=100_000)
+
+    @property
+    def effective_verbosity(self) -> str:
+        """Preserve existing configurations while allowing complete diagnostic traces."""
+        return self.verbosity or ("content" if self.content else "summary")
+
+    @property
+    def log_content(self) -> bool:
+        """Only summary mode suppresses prompt and response contents."""
+        return self.effective_verbosity != "summary"
+
+    @property
+    def content_limit(self) -> int | None:
+        """Full diagnostics have no content truncation; redaction remains enabled."""
+        return None if self.effective_verbosity == "full" else self.max_content_chars
 
 
 class ToolLoggingSettings(BaseModel):
@@ -1757,14 +1776,14 @@ class Settings(BaseModel):
 
 
 # Read prompt file.
-def _read_prompt_file(path_value: str, *, relative_to: Path, description: str) -> str:
+def _read_prompt_file(path_value: str, *, relative_to: Path, description: str, components: list[dict] | None = None) -> str:
     path = Path(path_value)
     if not path.is_absolute():
         path = relative_to / path
     if not path.is_file():
         raise RuntimeError(f"{description} does not exist: {path}")
     try:
-        return load_prompt_file(path)
+        return load_prompt_file(path, components=components)
     except ValueError as exc:
         raise RuntimeError(f"Invalid {description.lower()} in {path}: {exc}") from exc
 
@@ -1940,22 +1959,26 @@ def load_settings(path: str | Path | None = None) -> Settings:
     if prompt_file and prompt_files:
         raise ValueError("Configure system_prompt_file or system_prompt_files, not both")
     if prompt_files:
+        defaults["prompt_components"] = []
         defaults["system_prompt"] = compose_prompt_files(
-            prompt_files, relative_to=config_path.parent
+            prompt_files, relative_to=config_path.parent, components=defaults["prompt_components"]
         )
     elif prompt_file:
+        defaults["prompt_components"] = []
         defaults["system_prompt"] = _read_prompt_file(
             prompt_file,
             relative_to=config_path.parent,
             description="Default system prompt file",
+            components=defaults["prompt_components"],
         )
     if not str(defaults.get("system_prompt", "")).strip():
         raise RuntimeError(
             "llm.defaults.system_prompt or configured prompt files are required"
         )
     for policy in defaults.get("execution_levels", {}).values():
+        policy["prompt_components"] = []
         policy["system_prompt"] = compose_prompt_files(
-            policy["system_prompt_files"], relative_to=config_path.parent
+            policy["system_prompt_files"], relative_to=config_path.parent, components=policy["prompt_components"]
         )
 
     agent = data.setdefault("agent", {})
@@ -1970,11 +1993,17 @@ def load_settings(path: str | Path | None = None) -> Settings:
     declaration = load_declaration(declaration_path, standard=standard)
     configure_declaration(declaration)
     agent["e0_declaration"] = declaration
-    contract_prompt = load_prompt_file(declaration_path)
-    interface_prompt = contract_prompt + "\n\n" + standard.answer_guide()
+    interface_components = []
+    contract_prompt = load_prompt_file(declaration_path, components=interface_components)
+    answer_guide = standard.answer_guide()
+    interface_components.append(prompt_component(str(standard_path), answer_guide, kind="interface_guide"))
+    interface_prompt = contract_prompt + "\n\n" + answer_guide
+    defaults.setdefault("prompt_components", [prompt_component("llm.defaults.system_prompt", defaults["system_prompt"])])
     defaults["system_prompt"] += "\n\n" + interface_prompt
+    defaults["prompt_components"].extend(interface_components)
     for policy in defaults.get("execution_levels", {}).values():
         policy["system_prompt"] += "\n\n" + interface_prompt
+        policy["prompt_components"].extend(interface_components)
     query_settings = agent["infrastructure_query"]
     for path_key, destination in (("protocol_file", "protocol"),
                                   ("collector_catalog_file", "collector_catalog")):

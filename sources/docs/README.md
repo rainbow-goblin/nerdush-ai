@@ -15,8 +15,9 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
-Version [1.0.89](releases/1.0.89.md) configures tool caching, sets infrastructure
-reuse to 30 seconds, and fixes repeated-query evidence registration. It uses
+Version [1.0.90](releases/1.0.90.md) adds configurable [full prompt diagnostics](prompt-logging.md),
+including tool/schema inputs and assembly provenance. It retains the 30-second
+infrastructure cache and repeat-query fixes from 1.0.89. It uses
 read-only [Cypher](cypher.md) within the
 [topology2 executor architecture](architecture.md). The
 [1.0.65 integrated understanding](releases/1.0.65.md) moves interpretation into the main call and removes the separate classifier/cache;
@@ -43,6 +44,8 @@ Older collector/discovery guides below are historical operator references; those
 paths are not part of the active E0 bot.
 
 ## Guides
+
+- [Prompt logging](prompt-logging.md) — verbosity, complete model input, schemas, component hashes and request correlation.
 
 - [Cypher infrastructure queries](cypher.md) — the current read-only language, complete tool contract, procedures, source patches and saved-result joins.
 

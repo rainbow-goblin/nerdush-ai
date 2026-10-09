@@ -12,7 +12,7 @@ and measurements remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.89
+## Current runtime: 1.0.90
 
 Collector declarations use enrichment version 2; schema version 14 and dump
 format 8 expose `hosts.<asset>.sources.<collector>` and `resolution`. See
@@ -41,7 +41,10 @@ fields, patches and relationship paths in the tool description, and preserves
 full saved selections and per-cell source evidence. Release
 [1.0.89](../docs/releases/1.0.89.md) adds global and per-tool cache configuration
 in `config.yml` (`agent.tool_cache`), with a 30-second infrastructure TTL and
-independent retention of each acquired result.
+independent retention of each acquired result. Release
+[1.0.90](../docs/releases/1.0.90.md) adds configurable full prompt logging and
+records the loaded/rendered YAML layers and selected persona components without
+changing their instructions. See [prompt diagnostics](../docs/prompt-logging.md).
 
 The resident topology object supplies inventory to `query_infrastructure` using
 `MATCH`, `WHERE`, `WITH`, `RETURN` and explicit source `CALL` procedures.

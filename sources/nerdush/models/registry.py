@@ -11,6 +11,7 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from langchain_core.messages import SystemMessage, HumanMessage
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from nerdush.config import (
@@ -24,6 +25,7 @@ from nerdush.observability.llm_logging import (
     LLMLoggingCallback,
     current_request_id,
     redact_log_content,
+    prompt_log_fields,
 )
 
 llm_logger = logging.getLogger("nerdush.llm")
@@ -284,21 +286,14 @@ class ModelRegistry:
             "batch_count": 1,
             "message_count": 2,
         }
-        if self.llm_logging.content:
-            start_fields["messages"] = [
-                {
-                    "type": "SystemInstruction",
-                    "content": redact_log_content(
-                        system_instruction, self.llm_logging.max_content_chars
-                    ),
-                },
-                {
-                    "type": "Input",
-                    "content": redact_log_content(
-                        input_text, self.llm_logging.max_content_chars
-                    ),
-                },
-            ]
+        generation_config = {"thinking_level": thinking_level, "max_output_tokens": max_output_tokens}
+        response_format = {"type": "text", "mime_type": "application/json", "schema": response_schema}
+        if self.llm_logging.enabled:
+            start_fields.update(prompt_log_fields(
+                [[SystemMessage(content=system_instruction), HumanMessage(content=input_text)]],
+                {"model": model.model, "generation_config": generation_config,
+                 "response_format": response_format, "store": False}, self.llm_logging,
+            ))
         if self.llm_logging.enabled:
             llm_logger.info(json.dumps(start_fields, ensure_ascii=False, default=str))
 
@@ -324,15 +319,8 @@ class ModelRegistry:
                         model=model.model,
                         input=input_text,
                         system_instruction=system_instruction,
-                        generation_config={
-                            "thinking_level": thinking_level,
-                            "max_output_tokens": max_output_tokens,
-                        },
-                        response_format={
-                            "type": "text",
-                            "mime_type": "application/json",
-                            "schema": response_schema,
-                        },
+                        generation_config=generation_config,
+                        response_format=response_format,
                         store=False,
                     )
                 finally:
@@ -381,9 +369,9 @@ class ModelRegistry:
             }
             if usage is not None:
                 end_fields["usage"] = usage
-            if self.llm_logging.content:
+            if self.llm_logging.log_content:
                 end_fields["response"] = redact_log_content(
-                    output_text, self.llm_logging.max_content_chars
+                    output_text, self.llm_logging.content_limit
                 )
             if self.llm_logging.enabled:
                 llm_logger.info(json.dumps(end_fields, ensure_ascii=False, default=str))
@@ -415,8 +403,8 @@ class ModelRegistry:
                             "usage": locals().get("usage"),
                             "error_type": type(exc).__name__,
                             "error": redact_log_content(
-                                str(exc), self.llm_logging.max_content_chars
-                            ),
+                                str(exc), self.llm_logging.content_limit
+                            ) if self.llm_logging.log_content else None,
                         },
                         ensure_ascii=False,
                         default=str,

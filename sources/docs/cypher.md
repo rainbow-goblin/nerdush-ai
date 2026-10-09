@@ -1,4 +1,4 @@
-# Cypher infrastructure queries (1.0.89)
+# Cypher infrastructure queries (1.0.90)
 
 The public `query_infrastructure` interface accepts `query`, `parameters` and
 `freshness`. It executes a documented **read-only Cypher subset** on resident
@@ -20,6 +20,9 @@ syntax; the model-facing extended LQL interface is retired.
 separate label. Explicit `infrastructure.collection('hosts', ...)` is a source
 selection that may include monitoring-only objects. Changing freshness cannot
 change the population of `MATCH (h:Host)`.
+
+Full model inputs, including this tool description and its generated schema,
+can be inspected with [prompt diagnostics](prompt-logging.md).
 
 ## Tool result cache
 

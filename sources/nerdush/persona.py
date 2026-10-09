@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from nerdush.prompts import load_prompt_file, render_prompt
+from nerdush.prompts import load_prompt_file, render_prompt, prompt_component
 
 
 class PersonaProfile(BaseModel):
@@ -20,6 +20,7 @@ class PersonaProfile(BaseModel):
     description: str
     file: str | None = None
     prompt: str = ""
+    prompt_components: list[dict] = Field(default_factory=list, exclude=True, repr=False)
 
     def label(self, language: str) -> str:
         """Resolve the display name without changing the profile identity."""
@@ -40,6 +41,8 @@ class PersonaSettings(BaseModel):
     styles: dict[str, PersonaProfile] = Field(default_factory=dict)
     answer_prompt: str = ""
     execution_guidance: str = ""
+    answer_components: list[dict] = Field(default_factory=list, exclude=True, repr=False)
+    guidance_component: dict = Field(default_factory=dict, exclude=True, repr=False)
     catalog_hash: str = ""
 
     @field_validator("roles", "styles")
@@ -82,27 +85,71 @@ class PersonaSettings(BaseModel):
             profiles.append(self.styles[resolved["style"]].prompt)
         return "\n\n".join(filter(None, [base, guidance, *profiles, self.answer_prompt]))
 
+    def execution_components(self, resolved: dict) -> list[dict]:
+        """Describe only the selected profiles, in the exact execution order."""
+        guidance = "\n".join(filter(None, [self.execution_guidance, self.task_catalog()]))
+        component = prompt_component(
+            self.guidance_component.get("source", "persona.catalog"),
+            guidance,
+            kind="persona_guidance",
+        )
+        if "source_sha256" in self.guidance_component:
+            component["source_sha256"] = self.guidance_component["source_sha256"]
+        parts = [component] if guidance else []
+        for kind, entries in (("role", self.roles), ("style", self.styles)):
+            if resolved[kind] in entries:
+                profile = entries[resolved[kind]]
+                if profile.prompt:
+                    parts.extend(
+                        profile.prompt_components
+                        or [
+                            prompt_component(
+                                f"persona.{kind}.{resolved[kind]}", profile.prompt
+                            )
+                        ]
+                    )
+        parts.extend(
+            self.answer_components
+            or (
+                [prompt_component("persona.answer", self.answer_prompt)]
+                if self.answer_prompt
+                else []
+            )
+        )
+        return parts
+
 
 def load_persona_settings(spec: dict, *, relative_to: Path) -> dict:
     """Resolve deployment-owned paths once, never a model-generated filename."""
     result = dict(spec)
     if spec.get("answer_file"):
-        result["answer_prompt"] = load_prompt_file(relative_to / spec["answer_file"])
+        result["answer_components"] = []
+        result["answer_prompt"] = load_prompt_file(relative_to / spec["answer_file"], components=result["answer_components"])
     if not spec.get("enabled", False):
         return result
     catalog_path = relative_to / spec["catalog_file"]
-    catalog = yaml.safe_load(catalog_path.read_text(encoding="utf-8"))
+    catalog_text = catalog_path.read_text(encoding="utf-8")
+    catalog = yaml.safe_load(catalog_text)
     roles = {}
     for key, entry in catalog["roles"].items():
-        roles[key] = {**entry, "prompt": load_prompt_file(catalog_path.parent / entry["file"])}
+        components = []
+        roles[key] = {**entry, "prompt": load_prompt_file(catalog_path.parent / entry["file"], components=components),
+                      "prompt_components": components}
     styles_path = relative_to / spec["styles_file"]
-    style_spec = yaml.safe_load(styles_path.read_text(encoding="utf-8"))
+    styles_text = styles_path.read_text(encoding="utf-8")
+    style_spec = yaml.safe_load(styles_text)
     styles = {key: {**entry, "prompt": render_prompt(entry["prompt"])}
               for key, entry in style_spec["styles"].items()}
+    for key, style in styles.items():
+        style["prompt_components"] = [prompt_component(f"{styles_path}#styles.{key}", style["prompt"],
+            kind="yaml_style", source_text=styles_text)]
     guidance = render_prompt(catalog["prompt"])
     result.update(roles=roles, styles=styles, execution_guidance=guidance)
+    result["guidance_component"] = prompt_component(str(catalog_path), guidance, kind="yaml_prompt", source_text=catalog_text)
     result["catalog_hash"] = hashlib.sha256(json.dumps(
-        {"roles": roles, "styles": styles, "prompt": guidance}, ensure_ascii=False, sort_keys=True
+        {"roles": {key: {k: v for k, v in item.items() if k != "prompt_components"} for key, item in roles.items()},
+         "styles": {key: {k: v for k, v in item.items() if k != "prompt_components"} for key, item in styles.items()},
+         "prompt": guidance}, ensure_ascii=False, sort_keys=True
     ).encode()).hexdigest()
     return result
 

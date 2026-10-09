@@ -23,6 +23,8 @@ from nerdush.observability import (
     record_route_decision,
 )
 from nerdush.presentation.answer import render_answer
+from nerdush.prompts import prompt_component
+from nerdush.observability.llm_logging import prompt_component_context
 
 from .context import ConversationContext
 from .model_pipeline import selected_model_candidate
@@ -177,18 +179,48 @@ class E0Nodes:
         """Budget the same available schemas the primary model receives."""
         return list(self.model_tools)
 
+    def _execution_prompt_components(self, state: dict) -> list[dict]:
+        """Mirror prompt assembly using loaded bytes and selected persona only."""
+        defaults = self.models.defaults
+        policy = defaults.execution_levels.get("E0")
+        base = policy.system_prompt if policy else self.system_prompt
+        parts = list(getattr(policy or defaults, "prompt_components", []))
+        if not parts:
+            parts = [prompt_component("execution.E0.system_prompt", base)]
+        persona = self.settings.persona
+        if persona.enabled:
+            parts.extend(
+                persona.execution_components(
+                    persona.resolve(state.get("persona_preferences", {}))
+                )
+            )
+        elif persona.answer_prompt:
+            parts.extend(
+                persona.answer_components
+                or [prompt_component("persona.answer", persona.answer_prompt)]
+            )
+        return [{**part, "section": "system"} for part in parts]
+
     async def _prepare_prompt_node(self, state: dict) -> dict:
         level, candidates, system_prompt = self._execution_policy(state)
         decision = dict(state.get("route_decision", {}))
         decision["profile"] = level
         decision["policy"] = {**decision.get("policy", {}), "profile": level}
         record_route_decision(decision)
-        logger.info("MAIN_EXECUTION_POLICY level=%s candidates=%s", level,
-                    [candidate.label for candidate in candidates])
+        logger.info(
+            "MAIN_EXECUTION_POLICY level=%s candidates=%s",
+            level,
+            [candidate.label for candidate in candidates],
+        )
         if self.settings.persona.enabled:
             persona = self.settings.persona.resolve(state.get("persona_preferences", {}))
-            logger.info("PERSONA_SELECTED role=%s role_source=%s style=%s style_source=%s", persona["role"],
-                        persona["role_source"], persona["style"], persona["style_source"])
+            logger.info(
+                "PERSONA_SELECTED role=%s role_source=%s style=%s style_source=%s",
+                persona["role"],
+                persona["role_source"],
+                persona["style"],
+                persona["style_source"],
+            )
             with progress_operation("routing", node="persona", **persona):
                 pass
         options = dict(self.models.defaults.options)
@@ -196,32 +228,67 @@ class E0Nodes:
             options["temperature"] = self.models.defaults.temperature
         if self.settings.max_model_output_tokens:
             options["max_tokens"] = self.settings.max_model_output_tokens
-        dynamic = "\n\n".join(
-            filter(
-                None,
-                [
-                    self._response_language_block(state),
-                    self.settings.e0_declaration.runtime_messages["execution_level"].format(level=level),
-                    (self.settings.e0_declaration.runtime_messages["persona_settings"].format(data=json.dumps(
-                        self.settings.persona.resolve(state.get("persona_preferences", {}))))
-                     if self.settings.persona.enabled else ""),
-                    self.settings.e0_declaration.runtime_messages["conversation_context"].format(
-                        data=json.dumps(ConversationContext.from_dict(state["context"]).prompt_values(), ensure_ascii=False)
-                    ),
-                    (self.settings.e0_declaration.runtime_messages["previous_selection"].format(data=
-                     json.dumps(self.query_service.previous_context(graph_scope()), ensure_ascii=False))
-                     if self.query_service.inherited_results.get(graph_scope()) else ""),
-                    (
-                        self.settings.e0_declaration.runtime_messages["previous_execution_provenance"].format(
-                            data=json.dumps(state["context"].get("last_execution_manifest", {}), ensure_ascii=False)
-                        )
-                        if state.get("route_decision", {}).get("request_kind")
-                        == "execution_provenance"
-                        else ""
-                    ),
-                ],
-            )
-        )
+        dynamic_parts = [
+            ("response_language", self._response_language_block(state)),
+            (
+                "execution_level",
+                self.settings.e0_declaration.runtime_messages["execution_level"].format(
+                    level=level
+                ),
+            ),
+            (
+                "persona_settings",
+                self.settings.e0_declaration.runtime_messages["persona_settings"].format(
+                    data=json.dumps(
+                        self.settings.persona.resolve(state.get("persona_preferences", {}))
+                    )
+                )
+                if self.settings.persona.enabled
+                else "",
+            ),
+            (
+                "conversation_context",
+                self.settings.e0_declaration.runtime_messages[
+                    "conversation_context"
+                ].format(
+                    data=json.dumps(
+                        ConversationContext.from_dict(state["context"]).prompt_values(),
+                        ensure_ascii=False,
+                    )
+                ),
+            ),
+            (
+                "previous_selection",
+                self.settings.e0_declaration.runtime_messages["previous_selection"].format(
+                    data=json.dumps(
+                        self.query_service.previous_context(graph_scope()),
+                        ensure_ascii=False,
+                    )
+                )
+                if self.query_service.inherited_results.get(graph_scope())
+                else "",
+            ),
+            (
+                "previous_execution_provenance",
+                self.settings.e0_declaration.runtime_messages[
+                    "previous_execution_provenance"
+                ].format(
+                    data=json.dumps(
+                        state["context"].get("last_execution_manifest", {}),
+                        ensure_ascii=False,
+                    )
+                )
+                if state.get("route_decision", {}).get("request_kind")
+                == "execution_provenance"
+                else "",
+            ),
+        ]
+        dynamic = "\n\n".join(text for _, text in dynamic_parts if text)
+        components = [
+            prompt_component(f"runtime_messages.{name}", text, kind="runtime_context")
+            for name, text in dynamic_parts
+            if text
+        ]
         budget = calculate_input_budget(
             self.conversation_segments,
             system_prompt=system_prompt,
@@ -256,11 +323,23 @@ class E0Nodes:
             *([SystemMessage(content=retrieval)] if retrieval else []),
             SystemMessage(content=dynamic),
         ]
+        components.extend(
+            prompt_component(name, text, kind="memory_context")
+            for name, text in (
+                ("segment_catalog", catalog),
+                ("segment_retrieval", retrieval),
+            )
+            if text
+        )
         return {
             "prepared_messages": prepared_messages,
             "route_decision": decision,
             "segment_rolled_over": rolled,
-            "response_plan": {"base_options": options, "execution_level": level},
+            "response_plan": {
+                "base_options": options,
+                "execution_level": level,
+                "prompt_components": components,
+            },
         }
 
     async def _respond_node(self, state: dict) -> dict:
@@ -285,11 +364,13 @@ class E0Nodes:
         from .output_sanitization import sanitize_model_output
 
         for repair in range(self.settings.e0.max_draft_repairs + 1):
-            result = await agent.ainvoke(
-                {"messages": messages},
-                config={"recursion_limit": self.settings.max_tool_iterations * 2 + 2},
-                context=await self._runtime_context(state["thread_id"]),
-            )
+            components = self._execution_prompt_components(state) + state["response_plan"].get("prompt_components", [])
+            with prompt_component_context(components):
+                result = await agent.ainvoke(
+                    {"messages": messages},
+                    config={"recursion_limit": self.settings.max_tool_iterations * 2 + 2},
+                    context=await self._runtime_context(state["thread_id"]),
+                )
             selected = selected_model_candidate(result["messages"])
             last = result["messages"][-1]
             # Infrastructure failures are execution metadata, never model prose.

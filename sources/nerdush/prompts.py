@@ -2,11 +2,37 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
+import hashlib
 
 import yaml
 
 
-def load_prompt_file(path: Path, *, _stack: tuple[Path, ...] = ()) -> str:
+def prompt_component(
+    source: str,
+    content: str,
+    *,
+    kind: str = "generated",
+    source_text: str | None = None,
+) -> dict:
+    """Describe the exact rendered bytes at assembly time, without rereading files."""
+    encoded = content.encode("utf-8")
+    result = {
+        "source": source,
+        "kind": kind,
+        "content": content,
+        "utf8_bytes": len(encoded),
+        "sha256": hashlib.sha256(encoded).hexdigest(),
+    }
+    if source_text is not None:
+        result["source_sha256"] = hashlib.sha256(
+            source_text.encode("utf-8")
+        ).hexdigest()
+    return result
+
+
+def load_prompt_file(
+    path: Path, *, _stack: tuple[Path, ...] = (), components: list[dict] | None = None
+) -> str:
     """Render only explicit YAML prompt text and ordered includes.
 
     Other mappings in a prompt file may declare tool schemas or runtime messages.
@@ -16,8 +42,8 @@ def load_prompt_file(path: Path, *, _stack: tuple[Path, ...] = ()) -> str:
     path = path.resolve()
     if path in _stack:
         raise ValueError(f"Cyclic prompt include: {path}")
-    with path.open(encoding="utf-8") as stream:
-        document = yaml.safe_load(stream)
+    source_text = path.read_text(encoding="utf-8")
+    document = yaml.safe_load(source_text)
     if not isinstance(document, dict) or "prompt" not in document:
         raise ValueError(f"Prompt file must contain a top-level prompt: {path}")
     includes = document.get("includes", [])
@@ -25,21 +51,34 @@ def load_prompt_file(path: Path, *, _stack: tuple[Path, ...] = ()) -> str:
         not isinstance(item, str) or not item.strip() for item in includes
     ):
         raise ValueError(f"Prompt includes must be a list of file paths: {path}")
-    parts = [render_prompt(document["prompt"])]
+    rendered = render_prompt(document["prompt"])
+    if components is not None:
+        components.append(
+            prompt_component(
+                str(path), rendered, kind="yaml_prompt", source_text=source_text
+            )
+        )
+    parts = [rendered]
     parts.extend(
-        load_prompt_file(path.parent / item, _stack=(*_stack, path))
+        load_prompt_file(
+            path.parent / item, _stack=(*_stack, path), components=components
+        )
         for item in includes
     )
     return "\n\n".join(parts)
 
 
-def compose_prompt_files(paths: list[str], *, relative_to: Path) -> str:
+def compose_prompt_files(
+    paths: list[str], *, relative_to: Path, components: list[dict] | None = None
+) -> str:
     """Compose configured layers in a deterministic order, preserving their bytes."""
     if not isinstance(paths, list) or any(
         not isinstance(path, str) or not path.strip() for path in paths
     ):
         raise ValueError("Prompt layers must be a list of nonempty file paths")
-    return "\n\n".join(load_prompt_file(relative_to / path) for path in paths)
+    return "\n\n".join(
+        load_prompt_file(relative_to / path, components=components) for path in paths
+    )
 
 
 # Produce as lines for this module's workflow.
@@ -92,7 +131,9 @@ def render_prompt(spec: Any) -> str:
 
         numbered = _as_lines(section.get("numbered"))
         if numbered:
-            parts.append("\n".join(f"{index}. {item}" for index, item in enumerate(numbered, 1)))
+            parts.append(
+                "\n".join(f"{index}. {item}" for index, item in enumerate(numbered, 1))
+            )
 
         code = section.get("code")
         if code is not None:
@@ -106,4 +147,3 @@ def render_prompt(spec: Any) -> str:
     if not rendered:
         raise ValueError("Rendered prompt is empty")
     return rendered
-
