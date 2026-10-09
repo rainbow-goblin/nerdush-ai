@@ -1,6 +1,6 @@
 # Nerdush AI
 
-Version **1.0.86** reads infrastructure inventory directly from the resident
+Version **1.0.87** reads infrastructure inventory directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
@@ -31,6 +31,11 @@ and field catalogue with the extended LQL instructions. `GET schema hosts` lists
 direct fields by source; `GET schema Host` describes the resident Host type.
 Source-owned patches and raw observations remain queryable through `hosts.sources`.
 See [release 1.0.86](sources/docs/releases/1.0.86.md).
+
+For a list of registered resident hosts, request `GET hosts` with
+`Freshness: snapshot`. `Freshness: auto` can also include monitoring-only
+Checkmk targets; [release 1.0.87](sources/docs/releases/1.0.87.md) clarifies
+that scope and reuses an already sorted result without another tool call.
 
 Complete selections are retained by request-scoped `result_ref`; model preview
 limits do not reduce the displayed selection. Telegram monitoring output uses
