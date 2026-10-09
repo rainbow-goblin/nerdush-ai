@@ -104,7 +104,7 @@ class InfrastructureQueryService:
         sources = [{"name": name, "registered": name in self.adapters, "enabled": self.enabled(name)}
                    for name in self.priority]
         catalog = self.graph.schema.document()
-        attempts = []
+        attempts, problems = [], []
         if request.schema_scope:
             target = request.schema_scope
             if target == "problems":
@@ -112,7 +112,7 @@ class InfrastructureQueryService:
             elif target in self.graph.schema.kinds:
                 catalog = self.graph.schema.document([target])
             else:
-                fields, problems = {}, []
+                fields = {}
                 for name in self.priority:
                     adapter = self.adapters.get(name)
                     if adapter is None or not adapter.supports(target):
@@ -121,21 +121,29 @@ class InfrastructureQueryService:
                         continue
                     try:
                         declared = await adapter.describe(target)
+                        # The graph adapter describes all nested descendants for query
+                        # planning. A schema lookup needs the direct record fields;
+                        # deeper branches can be requested by their declared type.
+                        if name == "cache" and target.split(".")[0] in self.graph.schema.roots:
+                            kind, _ = self.graph.schema.traversal(target.split("."))
+                            declared = self.graph.schema.kinds[kind]["fields"]
                         fields[name] = declared
                         attempts.append(name)
-                    except (ValueError, OSError) as exc:
+                    except (ValueError, OSError, QueryError) as exc:
                         problems.append(issue(name, "schema_discovery_failed", str(exc), stage="discover"))
                 if not fields:
                     return self._failure(*problems, issue("query", "unknown_collection", target, stage="discover"), attempts=attempts)
-                catalog = {"collection": target, "fields_by_source": fields, "issues": problems}
+                catalog = {"collection": target, "fields_by_source": fields}
                 catalog["logical_fields"] = self._logical_fields(target)
         catalog["collector_collections"] = sorted({collection for adapter in self.adapters.values()
             for collection in getattr(adapter, "collections", {})})
+        complete = not problems
         return self.standard.normalize_result({"catalog": catalog, "sources": sources,
             "query_language": self.protocol["version"], "operations": self.protocol["headers"],
-            "rows": [], "issues": [], "source_attempts": attempts, "availability": "present",
-            "query_complete": True, "execution_status": "complete",
-            "coverage": {"objects": "complete", "fields": "complete", "predicates": "complete", "scope": "schema"}})
+            "rows": [], "issues": problems, "source_attempts": attempts, "availability": "present",
+            "query_complete": complete, "execution_status": "complete" if complete else "partial",
+            "coverage": {"objects": "complete", "fields": "complete" if complete else "partial",
+                         "predicates": "complete", "scope": "schema"}})
 
     async def _retained(self, request, scope: str) -> dict:
         """Evaluate complete saved inputs, preserving source observation times."""
