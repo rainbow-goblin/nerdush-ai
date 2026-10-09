@@ -32,6 +32,7 @@ from pydantic import PrivateAttr
 
 class ScriptedModel(BaseChatModel):
     query: bool = False
+    repeat_query: bool = False
     malformed: bool = False
     plain_reply: str | list[dict] = ""
     flat_arguments: bool = False
@@ -49,7 +50,8 @@ class ScriptedModel(BaseChatModel):
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         self._seen.append(list(messages))
-        if self.query and not any(isinstance(m, ToolMessage) for m in messages):
+        tool_messages = [m for m in messages if isinstance(m, ToolMessage)]
+        if self.query and (not tool_messages or self.repeat_query and len(tool_messages) == 1):
             plan = dict(self.query_plan) if self.query_plan is not None else {
                 "query": "MATCH (h:Host) RETURN h.name AS host,h.hardware.memory.usable_bytes AS ram ORDER BY host"}
             arguments = {"query": plan["query"]}
@@ -132,6 +134,18 @@ async def test_e0_real_loop_renders_all_rows_after_first_page(runtime):
     assert [tool.name for tool in agent.model_tools] == ["query_infrastructure"]
     assert not hasattr(agent, "topology_repository")
     assert not hasattr(agent, "collector_registry")
+
+
+async def test_e0_repeated_identical_query_finishes_and_persists_all_rows(runtime):
+    """Replay the 1.0.88 failure through model, tool cache and final rendering."""
+    agent,model,sessions,service=runtime
+    model.query=model.repeat_query=True
+    agent.infrastructure_service.query=AsyncMock(wraps=agent.infrastructure_service.query)
+    answer=await agent.respond('telegram:1:2:repeat','RAM inventory',request_id='repeated-query')
+    assert all(host in answer for host in ('alpha','beta','gamma'))
+    assert len(model._seen)==3 and agent.infrastructure_service.query.await_count==1
+    sessions.append_turn.assert_awaited_once()
+    assert not service.results and not service.active_scopes
 
 
 async def test_e0_production_call_shape_finishes_without_repair_or_pagination(runtime, caplog):

@@ -581,6 +581,16 @@ agent:
       block:
         kind: text
         language: ''
+  tool_cache:
+    # Reuse is scoped to one bot request; retained evidence outlives cache expiry.
+    enabled: true
+    live_freshness_seconds: 120
+    # Tool overrides take precedence over a collector's default freshness.
+    # enabled:false or ttl_seconds:0 disables reuse without discarding evidence.
+    tools:
+      query_infrastructure:
+        enabled: true
+        ttl_seconds: 30
   infrastructure_query:
     protocol_file: YAML/standards/query.yml
     action_catalog_file: YAML/standards/actions.yml
@@ -655,7 +665,8 @@ agent:
   max_tool_iterations: 24
   max_model_calls: 24
   max_model_tool_calls: 24
-  max_identical_model_tool_calls: 1
+  # Permit reacquisition after tool TTL expiry within the overall call budget.
+  max_identical_model_tool_calls: 24
   max_model_output_tokens: 4096
   # Explicit broker policy: do not rely on Pydantic defaults.
   context_broker:

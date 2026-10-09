@@ -38,6 +38,7 @@ def register_web_tools(
         return await execute_tool(
             "search_web", values, operation_impl, tool_logging, tool_result_encoding,
             cache_enabled=tool_cache.enabled,
+            cache_policy=tool_cache,
             cache_freshness_seconds=web_search.settings.cache_freshness_seconds if web_search is not None else None,
         )
 

@@ -15,7 +15,9 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
-Version [1.0.88](releases/1.0.88.md) uses read-only [Cypher](cypher.md) within the
+Version [1.0.89](releases/1.0.89.md) configures tool caching, sets infrastructure
+reuse to 30 seconds, and fixes repeated-query evidence registration. It uses
+read-only [Cypher](cypher.md) within the
 [topology2 executor architecture](architecture.md). The
 [1.0.65 integrated understanding](releases/1.0.65.md) moves interpretation into the main call and removes the separate classifier/cache;
 [1.0.64 bounded delivery](releases/1.0.64.md) preserves interruptible output and explicit result selection;

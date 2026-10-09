@@ -920,6 +920,7 @@ class AgentService(E0Nodes):
             chars_per_token=self.conversation_segments.chars_per_token,
             enabled_collector_sources=self.enabled_collector_sources,
             interface_standard=self.standard,
+            tool_cache=getattr(self.settings, "tool_cache", None),
         ):
             logger.info(
                 "COLLECTOR_SOURCE_POLICY request_id=%s enabled=%s disabled=%s",

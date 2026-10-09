@@ -12,7 +12,7 @@ and measurements remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.88
+## Current runtime: 1.0.89
 
 Collector declarations use enrichment version 2; schema version 14 and dump
 format 8 expose `hosts.<asset>.sources.<collector>` and `resolution`. See
@@ -38,7 +38,10 @@ snapshot population and avoids redundant result transformations.
 Release [1.0.88](../docs/releases/1.0.88.md) replaces the model-facing extended
 LQL interface with read-only [Cypher](../docs/cypher.md), publishes all types,
 fields, patches and relationship paths in the tool description, and preserves
-full saved selections and per-cell source evidence.
+full saved selections and per-cell source evidence. Release
+[1.0.89](../docs/releases/1.0.89.md) adds global and per-tool cache configuration
+in `config.yml` (`agent.tool_cache`), with a 30-second infrastructure TTL and
+independent retention of each acquired result.
 
 The resident topology object supplies inventory to `query_infrastructure` using
 `MATCH`, `WHERE`, `WITH`, `RETURN` and explicit source `CALL` procedures.

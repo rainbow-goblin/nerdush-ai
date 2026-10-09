@@ -1,6 +1,6 @@
 # Nerdush AI
 
-Version **1.0.88** reads infrastructure inventory directly from the resident
+Version **1.0.89** reads infrastructure inventory directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
@@ -30,7 +30,7 @@ Alphabetical classification uses declared machine_type, device_type and
 checkmk_address fields. Label/equality indexes are reused; all computations
 preserve null uncertainty and original per-cell source evidence.
 See [the Cypher reference](sources/docs/cypher.md) and
-[release 1.0.88](sources/docs/releases/1.0.88.md).
+[release 1.0.89](sources/docs/releases/1.0.89.md).
 
 Complete selections are retained by request-scoped `result_ref`; model preview
 limits do not reduce the displayed selection. Telegram monitoring output uses
@@ -40,7 +40,10 @@ Other inventory tables keep their existing formatting.
 
 ## Configuration and deployment
 
-The single configuration is `sources/config.yml`. Application YAML catalogues
+The single configuration is `sources/config.yml`. Tool result reuse is configured
+under `agent.tool_cache`: a global switch and per-tool `enabled` / `ttl_seconds`
+overrides. `query_infrastructure` has a 30-second TTL within one bot request;
+complete retained evidence survives expiry. See [cache configuration](sources/docs/cypher.md#tool-result-cache). Application YAML catalogues
 are under `sources/YAML/`; Git, GitHub, `container-files` and
 `sources/routing/nlp/` stay in place. NLP compilation artifacts share
 `/opt/nerdush/nlp/compiled/`. Static

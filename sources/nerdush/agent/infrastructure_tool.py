@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from langchain_core.tools import StructuredTool
 
+from nerdush.config import ToolCacheSettings
 from nerdush.infrastructure_query.declaration import InfrastructureDeclaration
 from nerdush.standards import InterfaceStandard
 from nerdush.topology2.cypher_graph import GraphSchema
@@ -15,6 +16,7 @@ from .topology2_tool import graph_scope
 def register_infrastructure_tool(
     service, *, tool_logging, tool_result_encoding,
     standard: InterfaceStandard, declaration: InfrastructureDeclaration,
+    tool_cache: ToolCacheSettings | None = None,
 ):
     """Expose one shared data service, keeping schema declarations out of Python."""
     arguments = standard.tool_arguments("query_infrastructure", declaration)
@@ -28,7 +30,8 @@ def register_infrastructure_tool(
                                   freshness=values["freshness"], scope=graph_scope()),
             # The declared exchange keeps arrays as arrays; generic table
             # compression belongs to tools without this structural standard.
-            tool_logging, standard.document["model_delivery"]["encoding"], cache_enabled=False,
+            tool_logging, standard.document["model_delivery"]["encoding"],
+            cache_policy=tool_cache, cache_return_reference=False,
             result_normalizer=standard.normalize_result,
         )
 

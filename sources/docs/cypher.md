@@ -1,4 +1,4 @@
-# Cypher infrastructure queries (1.0.88)
+# Cypher infrastructure queries (1.0.89)
 
 The public `query_infrastructure` interface accepts `query`, `parameters` and
 `freshness`. It executes a documented **read-only Cypher subset** on resident
@@ -20,6 +20,51 @@ syntax; the model-facing extended LQL interface is retired.
 separate label. Explicit `infrastructure.collection('hosts', ...)` is a source
 selection that may include monitoring-only objects. Changing freshness cannot
 change the population of `MATCH (h:Host)`.
+
+## Tool result cache
+
+Configure result reuse in `sources/config.yml`:
+
+```yaml
+agent:
+  tool_cache:
+    enabled: true
+    live_freshness_seconds: 120
+    tools:
+      query_infrastructure:
+        enabled: true
+        ttl_seconds: 30
+```
+
+`enabled: false` globally disables reuse. A tool override can disable one tool
+or set its TTL; `ttl_seconds: 0` also disables reuse. A tool cannot override the
+global disable switch or enable caching for a non-cacheable control operation.
+TTL precedence is the per-tool override, then the collector's default freshness,
+then `live_freshness_seconds`. Unknown policy keys fail configuration validation.
+The policy applies at the shared execution boundary; `tools` can contain other
+cacheable tool names, including `search_web`.
+
+The cache belongs to one bot request, including its model/tool loop. It is not
+shared between conversations, Telegram requests or workers. The key includes
+the tool name and all resolved arguments (query, parameters and freshness for
+infrastructure queries); this is exact argument reuse, not semantic matching.
+Concurrent identical cacheable calls acquire once. A cache hit does not consume
+the source-acquisition budget and returns the retained infrastructure preview.
+Failed acquisitions are retried within the configured acquisition budget.
+
+Expiry, disabled reuse and forced refresh produce new evidence with its own
+hash and acquisition time. Earlier references remain readable; a new payload is
+never checked against an earlier payload's hash. The retained-result lifetime
+is independent from cache TTL. Expiry renews acquisition time even when the
+new data bytes are identical. Hash verification still rejects corrupted evidence.
+
+For a fixed resident generation and the same ordered query/parameters, selected
+rows, columns and coverage remain equal when execution is repeated without the
+cache. Fresh executions have different `result_ref` and acquisition metadata.
+Explicit source procedures can observe changed live data after expiry; caching
+does not guarantee that a changing source always returns the same observations.
+The configured duplicate acquisition limit is 24, within the overall 24-call
+budget, so cache expiry can trigger another acquisition in the same turn.
 
 ## Executable tool contract
 

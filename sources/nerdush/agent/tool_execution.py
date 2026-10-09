@@ -20,7 +20,7 @@ from typing import Any
 from uuid import uuid4
 
 from nerdush.agent.paging import estimate_tokens, split_evidence_payload
-from nerdush.config import ToolLoggingSettings, ToolResultEncoding
+from nerdush.config import ToolCacheSettings, ToolLoggingSettings, ToolResultEncoding
 from nerdush.data_integrity import assert_payload_hash
 from nerdush.observability import current_request_id, redact_log_content
 from nerdush.tool_runtime import (
@@ -43,6 +43,7 @@ from nerdush.tool_runtime import (
     remember_entry,
     remember_model_view,
     reserve_model_tool_call,
+    tool_cache_key,
 )
 from nerdush.tool_serialization import serialize_tool_result
 
@@ -271,7 +272,51 @@ async def execute_tool(
     cache_freshness_seconds: float | None = None,
     force_refresh: bool = False,
     result_normalizer: Callable[[object], object] | None = None,
+    cache_policy: ToolCacheSettings | None = None,
+    cache_return_reference: bool = True,
 ) -> str:
+    """Resolve configured reuse and serialize concurrent identical cache reads.
+
+    Locks and results belong to the current request, so no other conversation
+    can obtain its evidence or retained-result references. The callable's cache
+    flag declares whether it is cacheable; configuration can disable that reuse
+    or override its TTL without enabling caching for control operations.
+    """
+    state = current_tool_state()
+    policy = cache_policy or (state.tool_cache if state is not None else None) or ToolCacheSettings()
+    enabled, ttl = policy.resolve(name, cache_freshness_seconds)
+    reuse = cache_enabled and enabled and cache_source_enabled()
+
+    async def run():
+        """Execute under the effective policy, preserving original call arguments."""
+        return await _execute_tool(
+            name, arguments, operation, settings, result_encoding,
+            cache_enabled=reuse, cache_freshness_seconds=ttl,
+            force_refresh=force_refresh, result_normalizer=result_normalizer,
+            cache_return_reference=cache_return_reference,
+        )
+
+    if reuse and state is not None:
+        lock = state.cache_locks.setdefault(tool_cache_key(name, arguments), asyncio.Lock())
+        async with lock:
+            return await run()
+    return await run()
+
+
+async def _execute_tool(
+    name: str,
+    arguments: dict[str, Any],
+    operation: Callable[[], object | Awaitable[object]],
+    settings: ToolLoggingSettings,
+    result_encoding: ToolResultEncoding,
+    *,
+    cache_enabled: bool,
+    cache_freshness_seconds: float | None,
+    force_refresh: bool,
+    result_normalizer: Callable[[object], object] | None,
+    cache_return_reference: bool,
+) -> str:
+    """Acquire or replay data, then register the matching immutable evidence."""
     start = time.monotonic()
     origin = current_origin()
     source_class = collector_source(name)
@@ -280,12 +325,6 @@ async def execute_tool(
     logged_arguments = loggable_arguments(
         arguments,
         content_enabled=settings.content,
-    )
-    allowed, budget_error = reserve_model_tool_call(
-        name,
-        arguments,
-        max_calls=None,
-        max_identical_calls=None,
     )
     progress_started = _tool_progress_started(name, arguments)
 
@@ -311,6 +350,8 @@ async def execute_tool(
     if cached is not None:
         if force_refresh:
             cache_bypass_reason = "force_refresh"
+        elif cached.status == "error":
+            cache_bypass_reason = "failed_result"
         elif not entry_is_fresh(cached, cache_freshness_seconds):
             cache_bypass_reason = "stale"
         elif origin == "agent" and not is_internal_tool_call() and not model_readable(cached):
@@ -325,11 +366,11 @@ async def execute_tool(
             else:
                 cache_bypass_reason = "model_view_required"
 
-    if allowed and cached is not None and cache_bypass_reason is None:
+    if cached is not None and cache_bypass_reason is None:
         assert_payload_hash(cached.payload, cached.payload_hash)
         # If the model has already seen the exact payload in this request, return
         # only a stable reference. Otherwise deliver the cached evidence.
-        returned_reference = bool(model_readable(cached) and cached.model_result_complete)
+        returned_reference = bool(cache_return_reference and model_readable(cached) and cached.model_result_complete)
         if returned_reference:
             payload = _json(
                 {
@@ -391,6 +432,11 @@ async def execute_tool(
         _tool_progress_completed(progress_started, cached=True)
         return payload
 
+    # Replaying immutable evidence performs no acquisition. Reserve the source
+    # budget only after cache lookup; duplicate-call guards must not reject a hit.
+    allowed, budget_error = reserve_model_tool_call(
+        name, arguments, max_calls=None, max_identical_calls=None,
+    )
     try:
         if not allowed:
             result = {
@@ -464,8 +510,11 @@ async def execute_tool(
             baseline_chars=serialized.baseline_chars,
             encoding=serialized.encoding,
             visible_to_model=_origin_exposes_evidence(origin),
-            replace_existing=(cached is not None or name == "query_topology"),
-            preserve_previous=(name == "query_topology"),
+            # Acquisition is independent from cache lookup. A fresh execution
+            # always registers the bytes it actually produced, including when
+            # reuse is disabled or expired. Earlier evidence stays readable.
+            replace_existing=True,
+            preserve_previous=True,
         )
     payload = _model_delivery(stored_payload, entry, origin=origin)
     evidence_id = entry.evidence_id if entry is not None else ""

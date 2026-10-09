@@ -94,6 +94,8 @@ class ToolRequestState:
     chars_per_token: float = 3.0
     enabled_collector_sources: frozenset[str] | None = None
     interface_standard: Any = None
+    tool_cache: Any = None
+    cache_locks: dict[str, Any] = field(default_factory=dict)
 
 
 _current_state: ContextVar[ToolRequestState | None] = ContextVar(
@@ -201,6 +203,7 @@ def tool_request_scope(
     chars_per_token: float = 3.0,
     enabled_collector_sources: frozenset[str] | None = None,
     interface_standard: Any = None,
+    tool_cache: Any = None,
 ) -> Iterator[ToolRequestState]:
     state = ToolRequestState(
         request_id=request_id,
@@ -215,6 +218,7 @@ def tool_request_scope(
         chars_per_token=max(1.0, float(chars_per_token)),
         enabled_collector_sources=enabled_collector_sources,
         interface_standard=interface_standard,
+        tool_cache=tool_cache,
     )
     token = _current_state.set(state)
     try:
@@ -528,8 +532,8 @@ def _evidence_status(payload: str) -> str:
     return (
         "error"
         if isinstance(decoded, dict)
-        and "error" in decoded
-        and decoded["error"] is not None
+        and (("error" in decoded and decoded["error"] is not None)
+             or decoded.get("execution_status") == "failed")
         else "ok"
     )
 
@@ -555,10 +559,10 @@ def remember_entry(
     key = tool_cache_key(name, arguments)
     existing = state.entries.get(key)
     if existing is not None and preserve_previous:
-        if existing.payload == payload:
+        if existing.payload == payload and not replace_existing:
             return existing
-        # Keep the earlier immutable reference readable when the same delivery
-        # operation returns a different budget-sized envelope on a later pass.
+        # Earlier immutable references remain readable after every new execution,
+        # even when its data bytes match and only the cache lifetime restarts.
         state.entries[f"{key}:retained:{existing.evidence_id}"] = existing
     if existing is not None and not replace_existing:
         return existing

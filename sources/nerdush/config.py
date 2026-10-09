@@ -944,9 +944,30 @@ class NlpRoutingSettings(BaseModel):
         return self
 
 
-class ToolCacheSettings(BaseModel):
+class ToolCachePolicy(BaseModel):
+    """Override cache reuse for one cacheable tool; omitted values inherit."""
+
+    model_config = ConfigDict(extra="forbid")
     enabled: bool = True
-    live_freshness_seconds: float = Field(default=120.0, ge=0.0, le=300.0)
+    ttl_seconds: float | None = Field(default=None, ge=0.0, le=86400.0)
+
+
+class ToolCacheSettings(BaseModel):
+    """Request-local result caching, independent from evidence retention."""
+
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool = True
+    live_freshness_seconds: float = Field(default=120.0, ge=0.0, le=86400.0)
+    tools: dict[str, ToolCachePolicy] = Field(default_factory=dict)
+
+    def resolve(self, name: str, ttl_seconds: float | None) -> tuple[bool, float]:
+        """Apply the global switch; prefer tool TTL over collector/default TTL."""
+        override = self.tools.get(name)
+        ttl = ttl_seconds
+        if override is not None and override.ttl_seconds is not None:
+            ttl = override.ttl_seconds
+        ttl = self.live_freshness_seconds if ttl is None else ttl
+        return self.enabled and (override is None or override.enabled) and ttl > 0, ttl
 
 
 class SummarySchemaSettings(BaseModel):
@@ -1485,7 +1506,7 @@ class AgentSettings(BaseModel):
     max_tool_iterations: int = Field(default=12, ge=1, le=50)
     max_model_calls: int = Field(default=13, ge=1, le=100)
     max_model_tool_calls: int = Field(default=6, ge=1, le=50)
-    max_identical_model_tool_calls: int = Field(default=1, ge=1, le=10)
+    max_identical_model_tool_calls: int = Field(default=1, ge=1, le=50)
     max_model_output_tokens: int | None = Field(default=2400, ge=256, le=16_384)
     max_concurrent_requests: int = Field(default=2, ge=1, le=32)
     tool_result_encoding: ToolResultEncoding = "compact"
