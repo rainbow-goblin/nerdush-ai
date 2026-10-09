@@ -21,6 +21,7 @@ class QuerySchema:
     def __init__(self, catalogue):
         """Copy static declarations without adding virtual monitoring aliases."""
         self.kinds = deepcopy(catalogue.declaration.kinds)
+        self.scalars = tuple(sorted(getattr(catalogue.declaration, "scalars", ())))
         for owner, aliases in getattr(catalogue.declaration, "query_aliases", {}).items():
             self.kinds[owner]["fields"].update(deepcopy(aliases))
         self.roots = self.kinds["Snapshot"]["fields"]
@@ -137,6 +138,8 @@ class QuerySchema:
         while omitting private runtime fields that LQL cannot traverse.
         """
         lines = ["DECLARED TOPOLOGY TYPES (field:type; enum choices in brackets):"]
+        if self.scalars:
+            lines.append("Scalars: " + ", ".join(self.scalars))
         for kind in sorted(self.kinds):
             definition = self.kinds[kind]
             summary = str(definition.get("description") or "").strip().replace("\n", " ")
