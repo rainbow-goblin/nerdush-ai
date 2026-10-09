@@ -35,14 +35,17 @@ tools:
       and Negate: combine filter stack entries with three-valued null logic.
       String operators = != =~ !=~ ~ ~~ !~ !~~, contains and icontains;
       numeric comparisons = != < <= > >=; in_cidr and !in_cidr compare IPs
-      with a network. Use exists/!exists to test known values, len(collection)
-      for size, and any_where/all_where/count_where/count_known_where/
+      with a network. For lists, >= tests exact membership, < absence, and
+      <=/> case-insensitive membership/absence. Use exists/!exists to test
+      known values, len(collection) for size, and any_where/all_where/count_where/count_known_where/
       count_unknown_where/sum_where for declared child collections.
       Stats: count, count FIELD, count_distinct FIELD, sum/min/max/avg/std FIELD,
       or a conditional predicate. Columns groups Stats; StatsGroupBy is an
-      alternative grouping header. OrderBy: expression asc|desc sorts all
-      selected rows before an optional output Limit. Never compute totals from
-      preview rows.
+      alternative grouping header. StatsAnd: N, StatsOr: N and StatsNegate:
+      combine conditional statistic entries. Arithmetic and perf(mapping,
+      "metric name") operate on retained values without source reads.
+      OrderBy: expression asc|desc sorts all selected rows before an optional
+      output Limit. Never compute totals from preview rows.
 
       Source-owned observations are under Host.sources, a map keyed by source
       name (for example ansible_facts or check_mk). Each SourceEvidence has
@@ -69,10 +72,12 @@ tools:
       field error.
 
       Freshness: auto|snapshot|live controls source eligibility. Host: selects
-      a resolved target when supported. GET problems selects current non-OK
+      a resolved target when supported. TimeRange: requests a supported
+      historical window; unsupported sources report a gap. GET problems selects current non-OK
       monitoring problems; Severity and Actionable narrow that source. GET result
-      with ResultRef transforms complete retained selections without rereading
-      sources; Combine and On correlate two retained results. The renderer
+      with ResultRef: <ref> transforms complete retained selections without rereading
+      sources; Combine: inner <other_ref> and On: left.key = right.key
+      correlate two retained results. The renderer
       consumes ready result_refs, including all rows when requested. Return
       execution_status, coverage, freshness, source_attempts and issues as
       evidence; a bounded preview does not bound the retained selection.
