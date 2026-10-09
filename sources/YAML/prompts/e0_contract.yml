@@ -49,7 +49,7 @@ tools:
 
       Source-owned observations are under Host.sources, a map keyed by source
       name (for example ansible_facts or check_mk). Each SourceEvidence has
-      patch (canonical Host-shaped contribution), raw (sanitized typed source
+      patch (SourcePatch, a canonical Host-shaped contribution), raw (sanitized typed source
       objects), metadata (attempt/capture status), and coverage. The reconciled
       Host fields can differ from an individual patch; resolution records the
       selected origins and conflicts. For per-source OS facts use:
