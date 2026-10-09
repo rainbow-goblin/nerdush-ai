@@ -45,7 +45,9 @@ tools:
       combine conditional statistic entries. Arithmetic and perf(mapping,
       "metric name") operate on retained values without source reads.
       OrderBy: expression asc|desc sorts all selected rows before an optional
-      output Limit. Never compute totals from preview rows. Apply the requested\n      order in the first GET; reuse its result_ref unless another transformation\n      is needed.
+      output Limit. Never compute totals from preview rows. Apply the requested
+      order in the first GET; reuse its result_ref unless another transformation
+      is needed.
 
       Source-owned observations are under Host.sources, a map keyed by source
       name (for example ansible_facts or check_mk). Each SourceEvidence has
@@ -71,7 +73,10 @@ tools:
       with a valid path. Do not invent an unavailable-source conclusion from a
       field error.
 
-      Freshness: auto|snapshot|live controls source eligibility. GET hosts with\n      Freshness: snapshot lists registered resident Host records. GET hosts with\n      Freshness: auto unions eligible Checkmk monitoring targets, which can\n      lack canonical Host fields; report that scope explicitly. Host: selects
+      Freshness: auto|snapshot|live controls source eligibility. GET hosts with
+      Freshness: snapshot lists registered resident Host records. GET hosts with
+      Freshness: auto unions eligible Checkmk monitoring targets, which can
+      lack canonical Host fields; report that scope explicitly. Host: selects
       a resolved target when supported. TimeRange: requests a supported
       historical window; unsupported sources report a gap. GET problems selects current non-OK
       monitoring problems; Severity and Actionable narrow that source. GET result
