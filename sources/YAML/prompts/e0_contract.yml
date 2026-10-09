@@ -16,20 +16,66 @@ prompt:
         - Keep provenance and contradictory observations. A storage layer such as memory or Redis is not the original observation source. If a field query fails, use GET schema for that collection or type and retry with a declared path. Report a failed schema discovery by source; do not invent a field list or infer that another source is unavailable.
 tools:
   query_infrastructure:
-    description: >-
-      Query logical infrastructure data with one read-only extended multiline LQL
-      GET request. The tool resolves object identity, selects eligible configured
-      sources, collects and joins observations, applies filters and computations,
-      and reports independent execution_status, coverage, freshness and preview.
-      GET schema <collection-or-type> discovers fields and supported operations;
-      GET schema problems describes the focused monitoring selection. GET result
-      with ResultRef transforms complete retained selections without recollection;
-      Combine and On join ready selections. GET problems supports standard
-      projection, filters and aggregates over current monitoring problems. Freshness:
-      auto|snapshot|live controls source eligibility. Results include result_ref,
-      bounded rows, full row counts, observations, source_attempts and issues.
-      The renderer consumes ready result_refs; request every required data
-      transformation here before preparing the final AnswerDraft.
+    description: |-
+      Read-only extended LQL over resident topology, registered collectors, and
+      Checkmk Livestatus. Supply ONE multiline query string. Use the declared
+      catalogue below for topology paths; Checkmk columns are dynamic and must
+      be discovered with GET schema <collection>. A type name is not a field.
+
+      GET <Snapshot path> traverses record fields and expands map/list entries.
+      Start with GET hosts, GET hosts.hardware.disks, GET hosts.sources, or
+      GET hosts.network.interfaces.addresses. A dot path follows declared
+      fields; a map's key is selected with key, not a made-up scalar field.
+      host refers to the owning Host, parent to the immediate enclosing record,
+      and typed lowercase ancestor aliases refer to the nearest ancestor of
+      that type. value refers to the current entry. Null means unknown.
+
+      Columns: expression AS label, ... selects fields. Filter: expression OP
+      literal can repeat; multiple filters are AND by default. And: N, Or: N,
+      and Negate: combine filter stack entries with three-valued null logic.
+      String operators = != =~ !=~ ~ ~~ !~ !~~, contains and icontains;
+      numeric comparisons = != < <= > >=; in_cidr and !in_cidr compare IPs
+      with a network. Use exists/!exists to test known values, len(collection)
+      for size, and any_where/all_where/count_where/count_known_where/
+      count_unknown_where/sum_where for declared child collections.
+      Stats: count, count FIELD, count_distinct FIELD, sum/min/max/avg/std FIELD,
+      or a conditional predicate. Columns groups Stats; StatsGroupBy is an
+      alternative grouping header. OrderBy: expression asc|desc sorts all
+      selected rows before an optional output Limit. Never compute totals from
+      preview rows.
+
+      Source-owned observations are under Host.sources, a map keyed by source
+      name (for example ansible_facts or check_mk). Each SourceEvidence has
+      patch (canonical Host-shaped contribution), raw (sanitized typed source
+      objects), metadata (attempt/capture status), and coverage. The reconciled
+      Host fields can differ from an individual patch; resolution records the
+      selected origins and conflicts. For per-source OS facts use:
+      GET hosts.sources
+      Columns: host.name AS host, key AS source, patch.os.product AS os, patch.os.version AS version
+      Filter: key = ansible_facts
+      OrderBy: host asc
+      For source-specific hardware use patch.hardware.server.model or traverse
+      GET hosts.sources.patch.hardware.disks. To inspect retained raw facts use
+      GET hosts.sources.raw.objects.fields, with host.name, sourceevidence.key,
+      parent.source_path, key, value_type and the matching typed value field.
+      Raw source fields are not automatically canonical. Never infer freshness
+      from graph publication time; inspect metadata, coverage and resolution.
+
+      GET schema hosts returns source-specific host fields; GET schema Host
+      returns the resident Host type. GET schema <Type> describes a nested type;
+      GET schema problems describes monitoring problem fields. After an unknown
+      field error, use the declared catalogue or a scoped schema query and retry
+      with a valid path. Do not invent an unavailable-source conclusion from a
+      field error.
+
+      Freshness: auto|snapshot|live controls source eligibility. Host: selects
+      a resolved target when supported. GET problems selects current non-OK
+      monitoring problems; Severity and Actionable narrow that source. GET result
+      with ResultRef transforms complete retained selections without rereading
+      sources; Combine and On correlate two retained results. The renderer
+      consumes ready result_refs, including all rows when requested. Return
+      execution_status, coverage, freshness, source_attempts and issues as
+      evidence; a bounded preview does not bound the retained selection.
     arguments:
       query:
         description: One extended, multiline read-only LQL GET request.
