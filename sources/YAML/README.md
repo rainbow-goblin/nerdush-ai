@@ -12,7 +12,7 @@ and measurements remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.86
+## Current runtime: 1.0.87
 
 Collector declarations use enrichment version 2; schema version 14 and dump
 format 8 expose `hosts.<asset>.sources.<collector>` and `resolution`. See
@@ -32,7 +32,9 @@ SMBIOS UUID encoding and BIOS calendar dates. Release
 mixed filters and IPv4/IPv6 network selection consume them. Release
 [1.0.86](../docs/releases/1.0.86.md) publishes the complete generated topology
 catalogue and extended LQL instructions to the model, and reports schema lookup
-failures per source.
+failures per source. Release
+[1.0.87](../docs/releases/1.0.87.md) guides resident host queries to the
+snapshot population and avoids redundant result transformations.
 
 The resident topology object supplies inventory to `query_infrastructure`.
 Its direct-object adapter uses GET, Columns, Filter, OrderBy, Stats and
