@@ -81,8 +81,30 @@ class Declaration:
         kinds = document.get("kinds")
         if not isinstance(kinds, dict) or not kinds:
             raise SchemaError("schema.yml has no kinds")
+        kinds = deepcopy(kinds)
         self.kinds: dict[str, dict[str, Any]] = kinds
+        # Projection containers reuse canonical fields, including future schema additions.
+        for name, kind in kinds.items():
+            shape = kind.get("fields_from")
+            if shape is None:
+                continue
+            if (not isinstance(shape, dict) or set(shape) != {"kind", "exclude"}
+                    or shape["kind"] not in kinds or shape["kind"] == name
+                    or not isinstance(shape["exclude"], list)):
+                raise SchemaError(f"{name}: invalid fields_from declaration")
+            selected = {field: deepcopy(spec) for field, spec in kinds[shape["kind"]]["fields"].items()
+                        if field not in shape["exclude"]}
+            for spec in selected.values():
+                for flag in ("required", "constructor_required", "construct", "default"):
+                    spec.pop(flag, None)
+            kind["fields"] = {**selected, **kind.get("fields", {})}
         self.scalars: set[str] = set(document.get("scalars") or [])
+        self.query_aliases = deepcopy(document.get("query_aliases") or {})
+        for owner, aliases in self.query_aliases.items():
+            if owner not in kinds:
+                raise SchemaError("unknown query alias owner")
+            for field, spec in aliases.items():
+                self._check_spec(owner, field, spec)
         for name, kind in kinds.items():
             fields = kind.get("fields")
             if not isinstance(fields, dict):

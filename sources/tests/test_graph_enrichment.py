@@ -92,7 +92,7 @@ def test_missing_checkmk_inventory_is_registered_from_facts(standard, settings):
     assert host.asset in snapshot.by_ip["192.0.2.1"]
     assert set(as_tree(snapshot)["root"]) == {"hosts", "monitoring_targets", "subnets"}
     # Source-specific evidence has a bounded typed extension envelope, not raw facts.
-    extensions = as_tree(snapshot)["root"]["hosts"][host.asset]["extensions"]
+    extensions = {source: value["raw"] for source, value in as_tree(snapshot)["root"]["hosts"][host.asset]["sources"].items() if "raw" in value}
     assert extensions["ansible_facts"]["source"] == "ansible_facts"
     assert all("fields" in obj for obj in extensions["ansible_facts"]["objects"].values())
 
@@ -209,7 +209,7 @@ async def test_collection_uses_prepared_inventory_and_preserves_unmonitored_host
     monkeypatch.setattr(module, "resolve_inventory", lambda *_: {})
     monkeypatch.setattr(connections.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="{}"))
 
-    def collect(selected, config, spec):
+    def collect(selected, config, spec, source="ansible_facts"):
         content = Path(config.runtime_inventory_path).read_text()
         assert "[managed]" in content and "[linux]" in content
         return {target.name: (facts(UUID if target.name == "srv" else "b632bd36-550c-4e88-9b63-9d5720dd3c53"), CAPTURED, True)

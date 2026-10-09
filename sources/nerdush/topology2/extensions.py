@@ -79,6 +79,8 @@ def _object(path, value, observed_at="", *, policy):
 
 def capture(source, payload, declaration, observed_at, *, complete=True, standard=None):
     """Preserve selected evidence; intentional omissions are not coverage gaps."""
+    source_spec = (standard or {}).get("sources", {}).get(source, {})
+    source_format = source_spec.get("source_format", source)
     policy = declaration.inventory_extensions
     sensitive = re.compile(policy["sensitive_field_pattern"], re.IGNORECASE)
     safe_fact = re.compile(policy["safe_fact_pattern"])
@@ -92,13 +94,13 @@ def capture(source, payload, declaration, observed_at, *, complete=True, standar
             return
         # Capture exact safe source evidence before reconciliation. Equality to
         # a source projection does not prove the final canonical winner keeps it.
-        record = _object(path, value, None if source == "checkmk" else observed_at, policy=policy)
+        record = _object(path, value, None if source_format == "checkmk" else observed_at, policy=policy)
         record["complete"] = record["complete"] and complete
         if len(record["fields"]) > 1 or record["issues"] or not isinstance(value, dict) or not value:
             objects[path] = record
     if not isinstance(payload, dict):
         issues.append("source payload is not an inventory object")
-    elif source == "checkmk":
+    elif source_format == "checkmk":
         def walk(node, parts):
             """Traverse the source tree without a depth cap or recursive calls."""
             pending = [(node, parts)]
@@ -132,13 +134,13 @@ def capture(source, payload, declaration, observed_at, *, complete=True, standar
                 continue
             if sensitive.search(name):
                 issues.append(f"sensitive inventory root excluded: {name}")
-            elif name in roots or name in interface_facts or safe_fact.fullmatch(name) or name in policy["additional_source_roots"].get(source, []):
+            elif name in roots or name in interface_facts or safe_fact.fullmatch(name) or name in policy["additional_source_roots"].get(source, []) or name in source_spec.get("raw_roots", []):
                 add(name, value)
             else:
                 issues.append(f"unsupported inventory root: {name}")
     capture_complete = complete
     complete = complete and not issues and all(obj["complete"] for obj in objects.values())
-    return {"source": source, "observed_at": None if source == "checkmk" else observed_at, "attempted_at": observed_at,
+    return {"source": source, "observed_at": None if source_format == "checkmk" else observed_at, "attempted_at": observed_at,
             "state": "ok" if complete else "partial", "complete": complete, "capture_complete": capture_complete,
             "objects": objects, "issues": list(dict.fromkeys(issues))}
 

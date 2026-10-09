@@ -361,7 +361,14 @@ def test_graph2_dump_handler_exports_resident_graph_without_recollection(chat_ty
 
     monkeypatch.setattr(resident_module, "collect", collect_reader)
 
+    from nerdush.message_formats import default_message_formats
+    from nerdush.config import TelegramSettings
+    async def send_page(update, text, *_):
+        """Use the real rendered text while isolating the Telegram transport."""
+        await update.effective_message.reply_text(text)
     namespace = {
+        "_message_formats": lambda _: default_message_formats(),
+        "_send_reply_page": send_page, "TelegramSettings": TelegramSettings,
         "__file__": str(handler_path), "_container": lambda _: container,
         "asyncio": asyncio, "Topology2Unavailable": Topology2Unavailable,
         "write_graph2_dump": write_graph2_dump, "logger": logging.getLogger("test_graph2"),

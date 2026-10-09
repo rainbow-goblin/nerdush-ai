@@ -1,4 +1,4 @@
-version: 12
+version: 13
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -128,6 +128,13 @@ normalization:
       resolution: 1048576
       coarser_source: ansible_facts
   profiles:
+    pfsense.interface:
+      kinds: [Port, Interface]
+      key: {from: [name], steps: [{op: interface_name}]}
+      fields:
+        description: {from: [description]}
+        addresses: {default: {}}
+      classification: {use: network_interface, default: unknown}
     checkmk.interface:
       kinds: [Port, Interface]
       key:
@@ -518,6 +525,10 @@ indexing:
   scopes:
   - hosts
   - hosts.services
+  - hosts.sources
+  - hosts.sources.coverage
+  - hosts.sources.raw.objects
+  - hosts.sources.raw.objects.fields
   - hosts.hardware.disks
   - hosts.hardware.ports
   - hosts.hardware.modules
@@ -604,6 +615,7 @@ inventory_extensions:
   # Software inventory is outside the graph contract, including retained captures.
   excluded_source_roots:
     checkmk: [software]
+    check_mk: [software]
     ansible_facts: [software, ansible_pkg_mgr, ansible_packages]
   additional_source_roots:
     # Ordinary inventory acquired by the fixed collectors, not auth/env/custom facts.
@@ -634,6 +646,11 @@ inventory_extensions:
   - id
   - wwn
 
+# Read compatibility only: extensions is a view of sources.raw, not graph storage.
+query_aliases:
+  Host:
+    extensions: {type: 'map[str -> ExtensionSource]'}
+
 kinds:
 
   Host:
@@ -659,7 +676,9 @@ kinds:
       reported_checkmk_address: {type: str, description: "Original Checkmk address text, including DNS names or unsupported/invalid address forms."}
       os:               {type: Os, description: "Operating system inventory branch."}
       timezone:         {type: Timezone, description: "Static timezone inventory branch."}
-      extensions: {type: 'map[str -> ExtensionSource]', description: "Source-scoped queryable unmapped inventory evidence with explicit completeness and provenance.", default: {}}
+      sources: {type: 'map[str -> SourceEvidence]', description: "Isolated source-owned raw evidence, canonical patches and collection coverage.", default: {}}
+      resolution: {type: Resolution, description: "Selected field origins and source conflicts.", construct: true}
+
       virtualization: {type: Virtualization, description: "Reported virtualization role and technologies, independent of hardware identity and workload role."}
       hosted_on:        {type: HostedOn, description: "Reported virtualization host/provider relation."}
       hardware:         {type: Hardware, description: "Hardware inventory and monitored component identities.", construct: true}
@@ -667,6 +686,8 @@ kinds:
       network:          {type: NetworkSection, description: "Network inventory and monitored interface identities.", construct: true}
       services:         {type: 'map[str -> Service]', description: "Attached services keyed by graph service identifier; iterate to retain each service correlation.", default: {}}
 
+    runtime_fields:
+      _extensions: {type: any, default: {}}
     construction:
       mutable: true
       behavior: host_live
@@ -2542,16 +2563,16 @@ kinds:
       ips_by_asset:
         type: map[str -> AssetSet]
         default: {}
-      inventory_observations:
+      _inventory_observations:
         type: any
         default: {}
-      inventory_lldp:
+      _inventory_lldp:
         type: any
         default: {}
-      inventory_origins:
+      _inventory_origins:
         type: any
         default: {}
-      inventory_report:
+      _inventory_report:
         type: any
         default: {}
       connection_targets:
@@ -2692,3 +2713,73 @@ kinds:
       it as a collection, retaining all candidates.
     fields: {}
     construction: {collection: set, item_type: str}
+
+
+  SourcePatch:
+    description: "One source's normalized contribution before reconciliation; reuses canonical Host field forms."
+    fields_from: {kind: Host, exclude: [sources, resolution]}
+    fields: {}
+
+  SourceOrigin:
+    description: "Existing branch/field observation provenance, retaining mixed capture times."
+    fields:
+      source: {type: str, required: true}
+      observed_at: {type: text}
+      attempted_at: {type: text}
+      state: {type: str}
+      contributors: {type: 'list[SourceOrigin]'}
+
+  SourceCoverage:
+    description: "BranchObservation metadata; values reside only in the source patch."
+    fields:
+      observed_at: {type: text}
+      attempted_at: {type: text}
+      complete: {type: bool, required: true}
+      state: {type: str, required: true}
+      issues: {type: 'list[str]', required: true}
+      origins: {type: 'map[str -> SourceOrigin]', required: true}
+      coverage_only: {type: bool, default: false}
+
+  SourceMetadata:
+    description: "Latest source acquisition outcome, distinct from retained observation age."
+    fields:
+      state: {type: str}
+      observed_at: {type: text}
+      attempted_at: {type: text}
+      reason: {type: text}
+      adapter: {type: str}
+      content_hash: {type: str}
+
+  SourceEvidence:
+    description: "Source-owned retained evidence; raw contains sanitized typed source values. Live results are excluded."
+    fields:
+      raw: {type: ExtensionSource}
+      patch: {type: SourcePatch, construct: true, required: true}
+      metadata: {type: SourceMetadata, construct: true, required: true}
+      coverage: {type: 'map[str -> SourceCoverage]', default: {}, required: true}
+    runtime_fields:
+      lldp: {type: any, default: {}}
+    construction: {mutable: true}
+
+  ResolutionBranch:
+    description: "Origins of the selected canonical leaves in one writable branch."
+    fields:
+      origins: {type: 'map[str -> SourceOrigin]', required: true}
+
+  SourceConflict:
+    description: "Retained conflict with exact typed safe values and source attribution."
+    fields:
+      branch: {type: text}
+      path: {type: text}
+      source: {type: str}
+      reason: {type: text}
+      preferred: {type: ExtensionObject}
+      other: {type: ExtensionObject}
+
+  Resolution:
+    description: "Canonical selection provenance and conflicts; diagnostic reports are derived views."
+    fields:
+      branches: {type: 'map[str -> ResolutionBranch]', default: {}}
+      conflicts: {type: 'list[SourceConflict]', default: [], mutable_list: true}
+      classification: {type: ExtensionObject}
+    construction: {mutable: true}

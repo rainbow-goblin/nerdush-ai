@@ -245,6 +245,6 @@ async def test_checkmk_inventory_age_stays_unknown(settings):
     selected = await service.query("GET hosts\nColumns: hardware.server.vendor AS vendor", scope="provenance")
     result = service.result(selected["result_ref"], scope="provenance")
     assert result["rows"] == [{"vendor": "Checkmk vendor"}]
-    assert {item.source for item in origins(result, 0, "vendor")} == {"checkmk"}
+    assert {item.source for item in origins(result, 0, "vendor")} == {"check_mk"}
     assert {item.source_observed_at for item in origins(result, 0, "vendor")} == {None}
     assert {item.freshness()[0] for item in origins(result, 0, "vendor")} == {"unknown"}

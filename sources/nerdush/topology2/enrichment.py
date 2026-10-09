@@ -1,6 +1,6 @@
 """Reconcile source observations before the graph's single branch write.
 
-Source snapshots and provenance are side tables, not new hardware record forms.
+Source snapshots reuse canonical hardware forms and publish under Host.sources.
 Every collector projects to the same canonical records, then the configured
 priority fills gaps. Source failures preserve earlier observations and their
 original timestamps; successful complete collections replace their own data.
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from copy import deepcopy
+from copy import deepcopy, copy
 from dataclasses import replace
 from uuid import uuid4
 
@@ -117,10 +117,18 @@ class EnrichmentPass:
         """Keep only normalized retained observations and connection locators."""
         from .merge import default_declaration
         self.declaration = declaration or default_declaration()
+        from .collector_registry import CollectorRegistry
+        registry = CollectorRegistry(standard)
+        policy = copy(policy)
+        policy.source_priority = [registry.canonical(source) for source in policy.source_priority]
+        self.backbone_source = next((name for name, spec in standard["sources"].items()
+                                     if spec["phase"] == "static" and name in policy.source_priority), None)
         self.standard, self.policy, self.plan, self.previous = standard, policy, plan, previous
         self.observations = {}
-        self.previous_observations = deepcopy(previous.inventory_observations) if previous else {}
-        self.previous_lldp = deepcopy(previous.inventory_lldp) if previous else {}
+        self.previous_observations = {key: deepcopy(value) for key, value in previous.inventory_observations.items()
+                                      if key[1] in policy.source_priority} if previous else {}
+        self.previous_lldp = {key: deepcopy(value) for key, value in previous.inventory_lldp.items()
+                              if key[1] in policy.source_priority} if previous else {}
         self.lldp, self.aliases, self.classifications, self.conflicts, self.origins = {}, {}, {}, [], {}
         self.failures, self.source_states, self.replaced_hosts = {}, {}, set()
         self.selected = {target.name: target for target in plan.targets} if plan else {}
@@ -164,7 +172,11 @@ class EnrichmentPass:
                    if isinstance(payload.get(field), str) and payload.get(field).strip()}
         self.aliases.setdefault(name, set()).update(aliases)
         self.source_aliases[(name, source)] = aliases
-        self.source_states[(name, source)] = {"state": "ok" if complete else "partial", "observed_at": observed_at}
+        self.source_states[(name, source)] = {"state": "ok" if complete else "partial", "observed_at": observed_at,
+                                              "attempted_at": observed_at}
+        digest_path = self.standard["sources"][source].get("content_hash_path")
+        if digest_path and get_path(payload, digest_path):
+            self.source_states[(name, source)]["content_hash"] = get_path(payload, digest_path)
 
     def candidate_rows(self, raw):
         """Add declared unmonitored candidates without fabricating Checkmk fields."""
@@ -176,18 +188,18 @@ class EnrichmentPass:
 
     def remember(self, name, fragment):
         """Record Checkmk projection separately from its unknown inventory age."""
-        if fragment.value is not None and fragment.state in {"ok", "partial"}:
-            observation = BranchObservation("checkmk", fragment.path, deepcopy(fragment.value), None,
+        if self.backbone_source is not None and fragment.value is not None and fragment.state in {"ok", "partial"}:
+            observation = BranchObservation(self.backbone_source, fragment.path, deepcopy(fragment.value), None,
                 fragment.observed_at, fragment.state == "ok", [fragment.reason] if fragment.reason else [], fragment.state)
-            from .class_factory import default_declaration, factory_for
-            target = factory_for(default_declaration()).branch_types.get(fragment.path)
+            from .class_factory import factory_for
+            target = factory_for(self.declaration).branch_types.get(fragment.path)
             if target and fragment.missing_fields:
                 gap = f"{target.__name__}: fields absent: {', '.join(fragment.missing_fields)}"
                 observation.coverage_only = fragment.reason == gap
                 if observation.coverage_only:
                     observation.issues = []
             stamp(observation)
-            self.observations[(name, "checkmk", fragment.path)] = observation
+            self.observations[(name, self.backbone_source, fragment.path)] = observation
 
     def _source(self, name, source, path):
         """Retain prior fields only when this source's current branch is incomplete."""
@@ -339,7 +351,7 @@ class EnrichmentPass:
     def extra_paths(self, name, declared):
         """Expose supplemental writable branches absent from the Checkmk catalogue."""
         return sorted({key[2] for key in (*self.observations, *self.previous_observations)
-                       if key[0] == name and key[2] not in declared})
+                       if key[0] == name and key[2] not in declared and key[1] != self.backbone_source})
 
     def _lldp_source(self, name, source):
         """Retain missing rows and their capture times until a complete refresh."""
@@ -382,7 +394,7 @@ class EnrichmentPass:
         interfaces = base.get("interfaces", {})
         values, origins, found, issues = {}, {}, False, []
         for source in self.policy.source_priority:
-            if source == "checkmk" and inode(inventory, "networking/lldp_cache/neighbors") is not None:
+            if source == self.backbone_source and inode(inventory, "networking/lldp_cache/neighbors") is not None:
                 self.lldp[(name, source)] = {
                     "rows": irows(inventory, "networking/lldp_cache/neighbors"),
                     "observed_at": None, "complete": True}
@@ -399,6 +411,19 @@ class EnrichmentPass:
             projected = {"interfaces": {key: {"lldp_neighbors": row.get("lldp_neighbors", [])}
                                         for key, row in fragment.value.get("interfaces", {}).items()},
                          "lldp_unresolved": fragment.value.get("lldp_unresolved", [])}
+            existing = self.observations.get((name, source, "network"))
+            source_network = deepcopy(existing.value) if existing else {}
+            for key, row in projected.get("interfaces", {}).items():
+                # Copy identity fields only from this source's observations or its own LLDP evidence.
+                source_network.setdefault("interfaces", {}).setdefault(key, {"name": key, "addresses": {}}).update(row)
+            source_network["lldp_unresolved"] = projected["lldp_unresolved"]
+            observed = BranchObservation(source, "network", source_network, record["observed_at"],
+                attempted_at, record["complete"], [], state)
+            stamp(observed)
+            if existing:
+                observed.origins.update(existing.origins)
+                observed.complete = observed.complete and existing.complete
+            self.observations[(name, source, "network")] = observed
             contributors = []
             for entry in record["captures"]:
                 origin = {"source": source, "observed_at": entry["observed_at"],
@@ -406,7 +431,7 @@ class EnrichmentPass:
                 if origin not in contributors:
                     contributors.append(origin)
             source_origin = {path: {"source": source,
-                "observed_at": None if source == "checkmk" else record["observed_at"],
+                "observed_at": None if source == self.backbone_source else record["observed_at"],
                 "attempted_at": attempted_at, "state": state,
                 **({"contributors": deepcopy(contributors)} if contributors else {})}
                 for path, _ in leaves(projected)}
@@ -439,13 +464,13 @@ class EnrichmentPass:
                         port_origins[f"{key}.lldp_neighbor"] = deepcopy(origin)
 
     def finish(self, snapshot):
-        """Attach non-secret side tables without changing serialized graph records."""
+        """Stage source observations for publication into source-owned records."""
         from .extensions import retain
         from .records import from_mapping
         for asset, host in snapshot.hosts.items():
             previous = self.previous.hosts.get(asset) if self.previous and host.name not in self.replaced_hosts else None
             for source in self.policy.source_priority:
-                if source == "checkmk":
+                if source == self.backbone_source:
                     continue
                 if self.source_states.get((host.name, source), {}).get("reason") == "hardware identity conflict":
                     continue
@@ -460,7 +485,7 @@ class EnrichmentPass:
         for (name, branch), origins in self.origins.items():
             host = next((host for host in snapshot.hosts.values() if host.name == name), None)
             if host is not None:
-                existing = {path for path, _ in leaves(to_mapping(read_path(snapshot, host.asset, branch)))}
+                existing = {path for path, _ in leaves(to_mapping(read_path(snapshot, host.asset, branch), self.declaration))}
                 snapshot.inventory_origins[(name, branch)] = {
                     path: deepcopy(origin) for path, origin in origins.items() if path in existing}
         import json
@@ -483,10 +508,29 @@ class GraphEnricher:
         """Read source standard once; do no network work in container construction."""
         self.settings, self.declaration = settings, declaration
         self.standard = load_standard(settings.enrichment.standard_file, declaration)
+        from .collector_registry import CollectorRegistry
+        self.registry = CollectorRegistry(self.standard)
+        self.policy = self.registry.configure(settings)
+
+    async def collect_static(self, reader):
+        """Acquire static source data from YAML-selected adapters."""
+        from .sources import RawData
+        result = RawData(required_queries=())
+        for source, spec, adapter in self.registry.phase("static", self.settings):
+            acquired = await adapter.acquire(reader, self.settings, self.standard)
+            result.hosts.update(acquired.hosts)
+            result.inventory.update(acquired.inventory)
+            result.services.update(acquired.services)
+            result.failures.update(acquired.failures)
+            result.source_queries.update(acquired.source_queries)
+            result.required_queries = tuple(dict.fromkeys((*result.required_queries, *acquired.required_queries)))
+        return result
 
     async def acquire(self, raw, previous=None, *, generation=None):
         """Form targets first, then collect independent sources with bounded concurrency."""
-        settings, policy = self.settings, self.settings.enrichment
+        settings, policy = self.settings, self.policy
+        if not any(True for _ in self.registry.phase("remote", settings)):
+            return EnrichmentPass(self.standard, policy, previous=previous, declaration=self.declaration)
         try:
             resolved = await asyncio.to_thread(resolve_inventory, settings)
         except Exception as exc:
@@ -513,52 +557,41 @@ class GraphEnricher:
                     len(plan.targets), sum(target.method == "unclassified" for target in plan.targets), plan.generation)
         semaphore = asyncio.Semaphore(policy.concurrency)
 
-        async def setup():
-            """Batch setup only against the validated Linux/FreeBSD inventory intersection."""
-            selected = [target for target in plan.targets if target.method in {"linux", "freebsd", "truenas"}]
-            if not selected or not settings.collectors.ansible_facts or not settings.ansible_facts_enabled:
+        async def run(source, spec, adapter, selected):
+            """Isolate source/host failure through one transport-neutral executor."""
+            if not selected:
                 return
             try:
-                answers = await asyncio.to_thread(collect_setup, selected, collector_settings, self.standard)
-            except Exception as exc:  # noqa: BLE001 - a setup failure must not cancel other sources
-                answers = {}
-                result.failures["ansible_facts"] = type(exc).__name__
-            for target in selected:
-                if target.name in answers:
-                    payload, captured, complete = answers[target.name]
-                    result.add(target.name, "ansible_facts", payload, self.declaration, captured, complete=complete)
+                async with semaphore:
+                    async with asyncio.timeout(getattr(settings, spec["timeout_setting"]) if spec.get("timeout_setting") else policy.host_timeout_seconds):
+                        answer = await adapter.acquire(selected if adapter.batch else selected[0], collector_settings, self.standard)
+                if adapter.batch:
+                    for target in selected:
+                        if target.name not in answer:
+                            result.source_states[(target.name, source)] = {"state": "failed", "attempted_at": now()}
+                            result.failures[f"{source}:{target.name}"] = "facts not returned"
+                            continue
+                        payload, captured, complete = answer[target.name]
+                        result.add(target.name, source, payload, self.declaration, captured, complete=complete)
                 else:
-                    result.failures[f"ansible_facts:{target.name}"] = "facts not returned"
-                    result.source_states[(target.name, "ansible_facts")] = {"state": "failed"}
-
-        service = BoundedSnmpService(settings, self.standard)
-
-        async def remote(target, source):
-            """Isolate host/source failure without cancelling successful siblings."""
-            async with semaphore:
-                try:
-                    async with asyncio.timeout(policy.host_timeout_seconds):
-                        if source == "netconf":
-                            payload = await asyncio.to_thread(collect_netconf, target, collector_settings, self.standard)
-                            complete, issues = payload.pop("_complete", False), []
-                        else:
-                            payload, complete, issues = await service.collect(target)
-                        result.add(target.name, source, payload, self.declaration, now(), complete=complete)
-                        if issues:
-                            result.failures[f"{source}:{target.name}"] = "; ".join(issues)
-                except Exception as exc:  # noqa: BLE001 - isolate a bounded host/source acquisition
+                    payload, complete, issues = answer
+                    target = selected[0]
+                    result.add(target.name, source, payload, self.declaration, now(), complete=complete)
+                    if issues:
+                        result.failures[f"{source}:{target.name}"] = "; ".join(issues)
+            except Exception as exc:
+                for target in selected:
                     result.failures[f"{source}:{target.name}"] = type(exc).__name__
-                    result.source_states[(target.name, source)] = {"state": "failed"}
-                    logger.warning("TOPOLOGY2 enrichment failed host=%s source=%s error_type=%s",
-                                   target.name, source, type(exc).__name__)
+                    result.source_states[(target.name, source)] = {"state": "failed", "attempted_at": now()}
+                logger.warning("TOPOLOGY2 enrichment failed source=%s error_type=%s", source, type(exc).__name__)
 
-        calls = [setup()]
-        for target in plan.targets:
-            if settings.collectors.netconf and settings.juniper_netconf_enabled and target.method == "junos":
-                calls.append(remote(target, "netconf"))
-            if settings.collectors.snmp and settings.snmp_tools_enabled and (
-                    target.method in {"snmp", "junos"} or target.probes.get("snmp", {}).get("available")):
-                calls.append(remote(target, "snmp"))
+        calls = []
+        for source, spec, adapter in self.registry.phase("remote", settings):
+            selected = [target for target in plan.targets if self.registry.selected(source, target)]
+            if adapter.batch:
+                calls.append(run(source, spec, adapter, selected))
+            else:
+                calls.extend(run(source, spec, adapter, [target]) for target in selected)
         try:
             await asyncio.gather(*calls)
         except BaseException:
@@ -568,6 +601,8 @@ class GraphEnricher:
 
     async def publish_inventory(self, enrichment, generation):
         """Keep the operator inventory marker aligned with the staged graph generation."""
+        if enrichment.plan is None:
+            return
         enrichment.plan.generation = generation
         for target in enrichment.plan.targets:
             platform, _ = enrichment.classifications.get(target.name, (target.platform, "unknown"))

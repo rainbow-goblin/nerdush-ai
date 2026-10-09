@@ -208,8 +208,8 @@ class Topology2Repository:
             previous_snapshot = previous.snapshot if previous else None
             # Disabling Checkmk suppresses every static Livestatus source read.
             # Remote collectors can still discover candidates from the inventory.
-            raw = (await collect(self.reader) if self.check_mk_enabled
-                   else RawData(required_queries=()))
+            raw = (await self.enricher.collect_static(self.reader) if self.enricher is not None
+                   else await collect(self.reader) if self.check_mk_enabled else RawData(required_queries=()))
             failed = [name for name in raw.required_queries if name in raw.failures]
             if failed:
                 raise Topology2Unavailable(f"required topology2 sources failed: {', '.join(failed)}")
@@ -227,8 +227,8 @@ class Topology2Repository:
             if enrichment is not None:
                 await self.enricher.publish_inventory(enrichment, generation)
             collected_at = datetime.now(UTC).isoformat()
-            inventory_path = enrichment.plan.inventory_path if enrichment is not None else None
-            if enrichment is not None and not inventory_path:
+            inventory_path = enrichment.plan.inventory_path if enrichment is not None and enrichment.plan is not None else None
+            if enrichment is not None and enrichment.plan is not None and not inventory_path:
                 raise Topology2Unavailable("validated staged connection inventory is unavailable")
             resident = ResidentGraph(snapshot, generation, collected_at, inventory_path)
             if inventory_path:
@@ -282,11 +282,12 @@ def build_repository(settings: CheckmkSettings, query_limits: Topology2QuerySett
     catalogue = load_catalogue(Path(__file__).resolve().parents[2] / "YAML/queries.yml")
     enricher = None
     check_mk_enabled = topology_settings.collectors.check_mk if topology_settings is not None else True
-    if topology_settings is not None and topology_settings.collectors.remote_enabled:
-        if topology_settings.enrichment is None:
-            raise ValueError("remote topology collectors require topology.enrichment settings")
+    if topology_settings is not None and topology_settings.enrichment is not None:
         from .enrichment import GraphEnricher
         enricher = GraphEnricher(topology_settings, catalogue.declaration)
+        check_mk_enabled = any(True for _ in enricher.registry.phase("static", topology_settings))
+    elif topology_settings is not None and topology_settings.collectors.remote_enabled:
+        raise ValueError("remote topology collectors require topology.enrichment settings")
     return Topology2Repository(build_reader(
         settings.livestatus_socket, catalogue, timeout_seconds=settings.query_timeout_seconds,
         max_concurrent=settings.max_concurrent_queries,

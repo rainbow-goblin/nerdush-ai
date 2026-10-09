@@ -65,13 +65,25 @@ def test_nested_type_and_field_can_be_added_only_in_yaml(tmp_path):
     merge(snapshot, Fragment(asset=ASSET, path="", state="ok", function="register",
                              observed_at="t0", value=header()), declaration)
     value = {"label": "rack1", "slots": {"child": {"label": "rack2"}}}
-    merge(snapshot, Fragment(asset=ASSET, path="hardware.rack", state="ok", function="rack",
-                             observed_at="t1", value=value), declaration)
+    from types import SimpleNamespace
+    from nerdush.topology2.enrichment import EnrichmentPass
+    from nerdush.topology2.enrichment_collectors import load_standard
+    from nerdush.topology2.source_views import seal
+    standard = load_standard(str(SCHEMA.with_name("enrichment.yml")), declaration)
+    enrichment = EnrichmentPass(standard, SimpleNamespace(source_priority=["check_mk"]), declaration=declaration)
+    fragment = Fragment(asset=ASSET, path="hardware.rack", state="ok", function="rack",
+                        observed_at="t1", value=value)
+    merge(snapshot, enrichment.compose("server", fragment), declaration)
     rack = snapshot.hosts[ASSET].hardware.rack
     assert isinstance(rack, factory.classes["RackSlot"])
     assert isinstance(rack.slots["child"], type(rack))
     assert to_mapping(rack, declaration) == value
     assert is_dataclass(type(snapshot)) and is_dataclass(type(snapshot.hosts[ASSET]))
+    enrichment.finish(snapshot)
+    seal(snapshot, declaration, standard)
+    assert to_mapping(snapshot.hosts[ASSET].sources["check_mk"].patch.hardware.rack, declaration) == value
+    assert snapshot.inventory_observations[("server", "check_mk", "hardware.rack")].value == value
+    assert snapshot.hosts[ASSET].resolution.branches["hardware.rack"].origins["label"].source == "check_mk"
 
 
 def test_generated_defaults_are_owned_by_each_graph():
@@ -109,7 +121,7 @@ def test_recursive_types_aliases_and_immutable_records():
     with pytest.raises(FrozenInstanceError):
         dataset.nfs_export = False
     assert replace(dataset, nfs_export=True).nfs_export
-    assert {f.name for f in fields(Host)} == set(default_declaration().kinds["Host"]["fields"])
+    assert {f.name for f in fields(Host) if not f.name.startswith("_")} == set(default_declaration().kinds["Host"]["fields"])
 
 
 def test_query_catalogue_uses_the_same_factory_for_live_shapes():

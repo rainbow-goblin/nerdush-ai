@@ -67,7 +67,7 @@ def runs_report(snapshot: Snapshot, declaration: Declaration | None = None) -> d
         },
         "unfilled_branches": {
             host.name: [path for path in factory_for(declaration).branch_types
-                        if path not in {"hardware", "storage", "network"}
+                        if path.split(".")[0] not in {"sources", "resolution"} and path not in {"hardware", "storage", "network"}
                         and declaration.path_applies(path, host.platform)
                         and to_mapping(read_path(snapshot, asset, path), declaration) in (None, {}, [])]
             for asset, host in snapshot.hosts.items()
@@ -153,7 +153,7 @@ def write_graph2_dump(
         raise ValueError("resident metadata belongs to another graph")
 
     manifest = {
-        "format_version": 7,
+        "format_version": 8,
         "generated_at": f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
         "version": __version__,
         "hosts": len(snapshot.hosts),

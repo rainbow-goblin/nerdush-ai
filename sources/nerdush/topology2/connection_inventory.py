@@ -194,8 +194,11 @@ def classify_target(target: ConnectionTarget, standard: dict) -> None:
 async def probe_targets(plan: ConnectionInventory, settings, standard: dict) -> None:
     """Reuse bounded discovery probes on declared candidates, before facts."""
     semaphore = asyncio.Semaphore(settings.service_probe_concurrency)
-    engine = (transports.SnmpEngine()
-              if settings.collectors.snmp and settings.snmp_probe_enabled else None)
+    from .collector_registry import CollectorRegistry
+    registry = CollectorRegistry(standard)
+    probes = [probe for source, spec in registry.sources.items() if registry.enabled(source, settings)
+              for probe in spec.get("probes", []) if getattr(settings, probe["enabled_setting"])]
+    engine = transports.SnmpEngine() if any(probe["protocol"] == "snmp" for probe in probes) else None
 
     async def one(target):
         """Keep one host's probe failure from removing its inventory entry."""
@@ -206,17 +209,19 @@ async def probe_targets(plan: ConnectionInventory, settings, standard: dict) -> 
             return
         async with semaphore:
             calls = {}
-            if engine is not None:
-                calls["snmp"] = transports.probe_snmp_host(target.address, host=target.name,
-                    settings=settings, engine=engine,
-                    timeout_seconds=settings.service_probe_timeout_seconds, retries=settings.snmp_probe_retries)
-            if settings.collectors.check_mk and settings.checkmk_agent_probe_enabled:
-                calls["checkmk_agent"] = transports._probe_checkmk_agent(target.address,
-                    port=settings.checkmk_agent_port, timeout_seconds=settings.service_probe_timeout_seconds,
-                    max_bytes=settings.checkmk_agent_max_bytes)
-            if settings.collectors.netconf and settings.juniper_netconf_enabled:
-                calls["netconf"] = transports._probe_tcp_port(target.address,
-                    port=settings.juniper_netconf_port, timeout_seconds=settings.service_probe_timeout_seconds)
+            for probe in probes:
+                protocol = probe["protocol"]
+                if protocol == "snmp":
+                    calls[probe["name"]] = transports.probe_snmp_host(target.address, host=target.name,
+                        settings=settings, engine=engine, timeout_seconds=settings.service_probe_timeout_seconds,
+                        retries=settings.snmp_probe_retries)
+                elif protocol == "agent":
+                    calls[probe["name"]] = transports._probe_checkmk_agent(target.address,
+                        port=getattr(settings, probe["port_setting"]), timeout_seconds=settings.service_probe_timeout_seconds,
+                        max_bytes=getattr(settings, probe["max_bytes_setting"]))
+                elif protocol == "tcp":
+                    calls[probe["name"]] = transports._probe_tcp_port(target.address,
+                        port=getattr(settings, probe["port_setting"]), timeout_seconds=settings.service_probe_timeout_seconds)
             results = await asyncio.gather(*calls.values(), return_exceptions=True)
             target.probes = {key: value if isinstance(value, dict) else {"available": False}
                              for key, value in zip(calls, results, strict=True)}

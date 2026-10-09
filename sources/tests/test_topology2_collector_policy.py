@@ -25,12 +25,13 @@ def test_checkmk_only_repository_does_not_prepare_remote_inventory(settings, mon
     """Static Checkmk operation must not construct any enrichment collector."""
     def forbidden(*args, **kwargs):
         raise AssertionError("remote inventory was prepared")
-    monkeypatch.setattr(enrichment_module, "GraphEnricher", forbidden)
+    monkeypatch.setattr(enrichment_module, "resolve_inventory", forbidden)
     repo = build_repository(settings.checkmk, topology_settings=settings.topology)
-    assert repo.check_mk_enabled and repo.enricher is None
+    assert repo.check_mk_enabled and repo.enricher is not None
     assert not hasattr(repo, "identity_store")
     assert settings.topology.collectors.model_dump() == {
         "check_mk": True, "ansible_facts": False, "netconf": False, "snmp": False,
+        "ssh": False, "pfsense_config": False,
     }
 
 

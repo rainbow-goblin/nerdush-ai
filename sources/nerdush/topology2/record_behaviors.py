@@ -34,6 +34,16 @@ class HostLiveProperties(LiveProperties):
 
     __slots__ = ()
 
+    @property
+    def extensions(self):
+        """Compatibility view; published evidence lives only under sources.raw."""
+        if not hasattr(type(self), "_extensions"):
+            return {}
+        if self._extensions is not None and (self._extensions or not self.sources):
+            return self._extensions
+        return {("checkmk" if source == "check_mk" else source): evidence.raw
+                for source, evidence in self.sources.items() if evidence.raw is not None}
+
 
 class ServiceLiveProperties(LiveProperties):
     """Identify source service owners in request-time dispatch."""
@@ -60,3 +70,55 @@ class SnapshotOperations:
     def host_names(self) -> dict[str, str]:
         """Return the current resident name-to-asset mapping."""
         return {host.name: asset for asset, host in self.hosts.items() if host.name}
+
+    @property
+    def inventory_observations(self):
+        """Return staging state while building, then a derived source view."""
+        if self._inventory_observations is not None:
+            return self._inventory_observations
+        from .source_views import observations
+        return observations(self)
+
+    @inventory_observations.setter
+    def inventory_observations(self, value):
+        """Keep build-time compatibility without retaining published duplicates."""
+        self._inventory_observations = value
+
+    @property
+    def inventory_origins(self):
+        """Return staging state while building, then a derived source view."""
+        if self._inventory_origins is not None:
+            return self._inventory_origins
+        from .source_views import origins
+        return origins(self)
+
+    @inventory_origins.setter
+    def inventory_origins(self, value):
+        """Keep build-time compatibility without retaining published duplicates."""
+        self._inventory_origins = value
+
+    @property
+    def inventory_lldp(self):
+        """Return staging state while building, then a derived source view."""
+        if self._inventory_lldp is not None:
+            return self._inventory_lldp
+        from .source_views import lldp
+        return lldp(self)
+
+    @inventory_lldp.setter
+    def inventory_lldp(self, value):
+        """Keep build-time compatibility without retaining published duplicates."""
+        self._inventory_lldp = value
+
+    @property
+    def inventory_report(self):
+        """Return staging state while building, then a derived source view."""
+        if self._inventory_report is not None:
+            return self._inventory_report
+        from .source_views import report
+        return report(self)
+
+    @inventory_report.setter
+    def inventory_report(self, value):
+        """Keep build-time compatibility without retaining published duplicates."""
+        self._inventory_report = value

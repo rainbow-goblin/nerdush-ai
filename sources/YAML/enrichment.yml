@@ -1,6 +1,6 @@
 # Fixed acquisition and projection declarations. Canonical types, units and
 # field mappings are defined once in schema.yml; this file references them.
-version: 1
+version: 2
 identity_fields: [hardware.server.product_uuid, hardware.server.serial, hardware.chassis.serial]
 aliases: [ansible_hostname, ansible_fqdn, ansible_net_hostname]
 inventory:
@@ -28,7 +28,23 @@ classification:
   virtualization_field: ansible_virtualization_role
   virtual_values: [guest]
 sources:
+  check_mk:
+    aliases: [checkmk]
+    adapter: nerdush.topology2.collector_adapters:CheckmkAdapter
+    phase: static
+    requires: [livestatus]
+    probes:
+      - {name: checkmk_agent, protocol: agent, enabled_setting: checkmk_agent_probe_enabled, port_setting: checkmk_agent_port, max_bytes_setting: checkmk_agent_max_bytes}
+    source_format: checkmk
+    query_catalogue: queries.yml
+    projections: {}
   ansible_facts:
+    adapter: nerdush.topology2.collector_adapters:SetupAdapter
+    phase: remote
+    methods: [linux, freebsd, truenas]
+    requires: [ansible]
+    enabled_settings: [ansible_facts_enabled]
+    timeout_setting: ansible_facts_timeout_seconds
     groups: [linux, freebsd]
     platforms: [linux, freebsd]
     playbook:
@@ -52,8 +68,26 @@ sources:
       storage.system_disk: {kind: SystemDisk, profile: inventory.root_mount, mode: root_mount, from: ansible_mounts}
       storage.mounts: {kind: Mount, profile: ansible.mount, mode: rows, from: ansible_mounts, key: mount, select: {field: fstype, values: [nfs, nfs4, cifs, smbfs]}}
   netconf:
+    adapter: nerdush.topology2.collector_adapters:NetconfAdapter
+    phase: remote
+    methods: [junos]
+    requires: [netconf]
+    enabled_settings: [juniper_netconf_enabled]
+    probes:
+      - {name: netconf, protocol: tcp, enabled_setting: juniper_netconf_enabled, port_setting: juniper_netconf_port}
     groups: [juniper_netconf, junos, juniper]
     platforms: [junos]
+    system_reply: nerdush-system-information
+    system_fields:
+      ansible_net_hostname: {field: host-name}
+      ansible_net_model: {field: hardware-model}
+      ansible_net_serialnum: {field: serial-number}
+      ansible_net_system: {field: os-name, fallback: Junos}
+      ansible_net_version: {field: os-version}
+    reply_parsers:
+      - {message_id: nerdush-chassis-inventory, parser: _parse_chassis_inventory, destination: ansible_net_chassis_inventory, branch: hardware.modules}
+      - {message_id: nerdush-interface-information, parser: _parse_interfaces, destination: '', branch: network}
+      - {message_id: nerdush-lldp-neighbors, parser: _parse_lldp_neighbors, destination: ansible_net_neighbors, branch: lldp}
     requests:
       - {message_id: nerdush-system-information, body: '<get-system-information/>'}
       - {message_id: nerdush-chassis-inventory, body: '<get-chassis-inventory/>'}
@@ -71,8 +105,22 @@ sources:
         from: ansible_net_neighbors
         fields: {local_port: local_interface, neighbor_name: remote_system, neighbor_id: remote_chassis_id, neighbor_port: remote_port_id, neighbor_port_label: remote_port_description}
   snmp:
+    adapter: nerdush.topology2.collector_adapters:SnmpAdapter
+    phase: remote
+    methods: [snmp, junos]
+    requires: [snmp]
+    enabled_settings: [snmp_tools_enabled]
     groups: [snmp, junos, juniper, comware, supermicro]
-    platforms: [junos, comware, supermicro]
+    platforms: [linux, freebsd, windows, junos, comware, supermicro, pfsense]
+    probes:
+      - {name: snmp, protocol: snmp, enabled_setting: snmp_probe_enabled}
+    available_probe: snmp
+    operations: [inventory, interfaces, neighbors]
+    system_columns:
+      description: '1.3.6.1.2.1.1.1.0'
+      object_id: '1.3.6.1.2.1.1.2.0'
+      uptime_ticks: '1.3.6.1.2.1.1.3.0'
+      name: '1.3.6.1.2.1.1.5.0'
     interface_columns:
       mac: '1.3.6.1.2.1.2.2.1.6'
       interface_type: '1.3.6.1.2.1.2.2.1.3'
@@ -95,3 +143,62 @@ sources:
         mode: lldp
         from: neighbors
         fields: {local_port: local_interface, neighbor_name: remote_system, neighbor_id: remote_chassis, neighbor_port: remote_port, neighbor_port_label: remote_port_description, local_port_id: local_port_id, local_port_id_subtype: local_port_id_subtype, local_port_number: local_port_number}
+
+  ssh:
+    adapter: nerdush.topology2.collector_adapters:SshInventoryAdapter
+    phase: remote
+    methods: [linux, freebsd, truenas]
+    platforms: [linux, freebsd]
+    groups: [linux, freebsd]
+    requires: [ssh]
+    default_user_setting: linux_ssh_default_user
+    operations:
+      linux:
+        - {key: ansible_hostname, command: hostname -s, parser: text}
+        - {key: ansible_fqdn, command: hostname -f, parser: text}
+        - {key: ansible_system, command: uname -s, parser: text}
+        - {key: ansible_kernel, command: uname -r, parser: text}
+        - {key: ansible_architecture, command: uname -m, parser: text}
+        - {key: ansible_product_uuid, command: cat /sys/class/dmi/id/product_uuid, parser: text}
+        - {key: ansible_product_serial, command: cat /sys/class/dmi/id/product_serial, parser: text}
+        - {key: ansible_product_name, command: cat /sys/class/dmi/id/product_name, parser: text}
+        - {key: ansible_system_vendor, command: cat /sys/class/dmi/id/sys_vendor, parser: text}
+        - {key: ansible_memtotal_mb, command: "awk '/^MemTotal:/ {print $2}' /proc/meminfo", parser: kib_to_mb}
+        - {key: ansible_processor_vcpus, command: getconf _NPROCESSORS_ONLN, parser: integer}
+        - {key: physical_interfaces, command: 'for dev in /sys/class/net/*; do [ -e "$dev/device" ] && basename "$dev"; done; true', parser: interface_names}
+        - {key: interfaces, command: ip -j address show, parser: json_interfaces}
+      freebsd:
+        - {key: ansible_hostname, command: hostname -s, parser: text}
+        - {key: ansible_fqdn, command: hostname, parser: text}
+        - {key: ansible_system, command: uname -s, parser: text}
+        - {key: ansible_kernel, command: uname -r, parser: text}
+        - {key: ansible_architecture, command: uname -m, parser: text}
+        - {key: ansible_product_uuid, command: kenv smbios.system.uuid, parser: text}
+        - {key: ansible_product_serial, command: kenv smbios.system.serial, parser: text}
+        - {key: ansible_product_name, command: kenv smbios.system.product, parser: text}
+        - {key: ansible_system_vendor, command: kenv smbios.system.maker, parser: text}
+        - {key: ansible_processor_vcpus, command: sysctl -n hw.ncpu, parser: integer}
+        - {key: ansible_memtotal_mb, command: sysctl -n hw.physmem, parser: bytes_to_mb}
+        - {key: interfaces, command: ifconfig -a, parser: ifconfig}
+    projections:
+      hardware.server: {kind: Server, profile: ansible.server}
+      hardware.cpu: {kind: Cpu, profile: ansible.cpu}
+      hardware.memory: {kind: Memory, profile: ansible.memory}
+      os: {kind: Os, profile: ansible.os}
+      network.interfaces: {kind: Interface, profile: ansible.interface, mode: interfaces}
+
+  pfsense_config:
+    adapter: nerdush.topology2.collector_adapters:PfSenseConfigAdapter
+    phase: remote
+    methods: [pfsense]
+    platforms: [pfsense]
+    groups: [pfsense]
+    requires: [scp]
+    enabled_settings: [pfsense_config_enabled]
+    default_user_setting: linux_ssh_default_user
+    remote_path: /cf/conf/config.xml
+    content_hash_path: source.config_sha256
+    retain_sections: [schema, source, summary, system, interfaces, gateways, static_routes, virtual_ips, high_availability, dns, ntp, haproxy, firewall, nat, aliases, packages]
+    raw_roots: [schema, source, summary, system, interfaces, gateways, static_routes, virtual_ips, high_availability, dns, ntp, haproxy, firewall, nat, aliases, packages]
+    projections:
+      network.interfaces: {kind: Interface, profile: pfsense.interface, mode: rows, from: projected_interfaces, key: name}

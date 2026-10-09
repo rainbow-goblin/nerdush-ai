@@ -60,7 +60,8 @@ def member(value, name):
         return member(value.record, name)
     if is_dataclass(value):
         name = getattr(type(value), "_ALIASES", {}).get(name, name)
-        if name not in {f.name for f in fields(value)}:
+        aliases = getattr(getattr(type(value), "_FACTORY", None), "query_aliases", {}).get(type(value).__name__, {})
+        if name not in aliases and name not in {f.name for f in fields(value)}:
             raise QueryError(f"unknown_static_field: {type(value).__name__}.{name}")
         return getattr(value, name)
     if isinstance(value, dict):

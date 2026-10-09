@@ -98,6 +98,18 @@ class ClassFactory:
                 cls.__dataclass_fields__[attribute].type = annotation
             cls.__annotations__ = hints
             cls.__init__.__annotations__.update(hints)
+        if "sources" in kinds["Host"]["fields"]:
+            original_init = self.classes["Host"].__init__
+            def host_init(record, *args, extensions=None, **kwargs):
+                """Accept legacy raw captures without creating independent storage."""
+                original_init(record, *args, **kwargs)
+                if extensions:
+                    for source, raw in extensions.items():
+                        canonical = "check_mk" if source == "checkmk" else source
+                        record.sources[canonical] = self.classes["SourceEvidence"](raw=raw)
+                    record._extensions = None
+            host_init.__annotations__ = original_init.__annotations__
+            self.classes["Host"].__init__ = host_init
         self._branches("Host")
 
     def _default(self, spec: dict):
@@ -204,16 +216,18 @@ class ClassFactory:
 
 
 @lru_cache(maxsize=16)
-def _compile(kinds_json: str) -> ClassFactory:
+def _compile(kinds_json: str, aliases_json: str = "{}") -> ClassFactory:
     """Share classes across separately loaded identical declarations."""
-    return ClassFactory(json.loads(kinds_json))
+    factory = ClassFactory(json.loads(kinds_json))
+    factory.query_aliases = json.loads(aliases_json)
+    return factory
 
 
 def factory_for(declaration: Declaration) -> ClassFactory:
     """Attach the registry once to its parsed declaration for hot merge paths."""
     factory = getattr(declaration, "record_factory", None)
     if factory is None:
-        factory = _compile(json.dumps(declaration.kinds))
+        factory = _compile(json.dumps(declaration.kinds), json.dumps(getattr(declaration, "query_aliases", {})))
         declaration.record_factory = factory
     return factory
 

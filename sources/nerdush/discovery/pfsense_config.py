@@ -35,6 +35,7 @@ def _read_config_via_scp(
     settings: TopologySettings,
     timeout_seconds: float,
     max_output_bytes: int,
+    remote_path: str | None = None,
 ) -> bytes:
     """Fetch pfSense config through SCP; pfSense SSH accounts expose a menu shell."""
     _validate_target(target)
@@ -79,7 +80,8 @@ def _read_config_via_scp(
         command.extend(shlex.split(target.ssh_common_args))
     with tempfile.TemporaryDirectory(prefix="nerdush-pfsense-scp-") as directory:
         destination = os.path.join(directory, "config.xml")
-        command.extend([f"{target.user}@{target.host}:/cf/conf/config.xml", destination])
+        source_path = remote_path or "/cf/conf/config.xml"
+        command.extend([f"{target.user}@{target.host}:{source_path}", destination])
         environment = os.environ.copy()
         environment["LC_ALL"] = "C"
         try:

@@ -314,24 +314,36 @@ class NetworkDiscoverySettings(BaseModel):
 
 
 class TopologyCollectorSettings(BaseModel):
-    """Select static graph acquisition sources independently of request-time tools."""
+    """Extensible source switches; loaded YAML validates the available names."""
 
-    model_config = ConfigDict(extra="forbid")
-
+    model_config = ConfigDict(extra="allow")
+    __pydantic_extra__: dict[str, bool] = Field(init=False)
     check_mk: bool = True
-    ansible_facts: bool = False
-    netconf: bool = False
-    snmp: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def source_aliases(cls, value):
+        """Normalize the established Checkmk alias before applying defaults."""
+        if isinstance(value, dict) and "checkmk" in value:
+            value = dict(value)
+            if "check_mk" in value:
+                raise ValueError("configure check_mk only once")
+            value["check_mk"] = value.pop("checkmk")
+        return value
+
+    def enabled(self, source: str) -> bool:
+        """Read an optional switch without implicitly enabling a new collector."""
+        return bool(self.model_dump().get(source, False))
 
     @property
     def remote_enabled(self) -> bool:
-        """Prepare connection inventory only when a remote graph collector can run."""
-        return self.ansible_facts or self.netconf or self.snmp
+        """Compatibility accessor for inventory preparation at the boundary."""
+        return any(value for name, value in self.model_dump().items() if name not in {"check_mk", "checkmk"})
 
     @model_validator(mode="after")
     def at_least_one_source(self) -> TopologyCollectorSettings:
-        """Reject an empty acquisition policy before constructing the repository."""
-        if not self.check_mk and not self.remote_enabled:
+        """Reject empty acquisition policy before constructing the repository."""
+        if not any(self.model_dump().values()):
             raise ValueError("topology.collectors requires at least one enabled source")
         return self
 
@@ -340,7 +352,7 @@ class GraphEnrichmentSettings(BaseModel):
     """Operator policy for static graph enrichment; values come from config.yml."""
 
     standard_file: str
-    source_priority: list[Literal["checkmk", "ansible_facts", "netconf", "snmp"]]
+    source_priority: list[str]
     include_inventory_hosts: bool
     concurrency: int = Field(ge=1, le=64)
     host_timeout_seconds: float = Field(ge=1, le=7200)
@@ -348,11 +360,10 @@ class GraphEnrichmentSettings(BaseModel):
 
     @model_validator(mode="after")
     def valid_priority(self) -> GraphEnrichmentSettings:
-        """Require every acquisition source exactly once in the priority list."""
-        if len(self.source_priority) != len(set(self.source_priority)) or set(self.source_priority) != {
-            "checkmk", "ansible_facts", "netconf", "snmp",
-        }:
-            raise ValueError("graph enrichment source_priority must contain each source once")
+        """Validate syntax here; the loaded registry checks names and aliases."""
+        if (not self.source_priority or len(self.source_priority) != len(set(self.source_priority))
+                or any(not re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in self.source_priority)):
+            raise ValueError("graph enrichment source_priority must contain unique source names")
         return self
 
 

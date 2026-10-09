@@ -64,6 +64,8 @@ async def test_source_locators_share_resident_identity_and_reject_ambiguous_host
     host.aliases = ("node-alias",)
     host.checkmk_address = "192.0.2.10"
     repo.snapshot.by_ip["192.0.2.10"] = {host.asset}
+    from nerdush.topology2.merge import reindex
+    reindex(repo.snapshot)
     resolved = await repo.resolve_host_identity("NODE-ALIAS")
     assert resolved["canonical_name"] == host.name
     assert resolved["locators"] == {
@@ -77,6 +79,7 @@ async def test_source_locators_share_resident_identity_and_reject_ambiguous_host
     duplicate.asset = "other-asset"
     duplicate.name = "other-host"
     repo.snapshot.hosts[duplicate.asset] = duplicate
+    reindex(repo.snapshot)
     assert (await resolve_host_locator(repo, "node-alias", backend="inventory"))[2]["error"] == "host_identity_ambiguous"
     assert (await repo.resolve_host_identity("missing"))["error"] == "host_identity_not_found"
     assert calls == [True]

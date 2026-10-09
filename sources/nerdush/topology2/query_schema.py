@@ -21,6 +21,8 @@ class QuerySchema:
     def __init__(self, catalogue):
         """Copy static declarations without adding virtual monitoring aliases."""
         self.kinds = deepcopy(catalogue.declaration.kinds)
+        for owner, aliases in getattr(catalogue.declaration, "query_aliases", {}).items():
+            self.kinds[owner]["fields"].update(deepcopy(aliases))
         self.roots = self.kinds["Snapshot"]["fields"]
         self.ancestors = ()
         self.aliases = {}

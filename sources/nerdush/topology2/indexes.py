@@ -280,7 +280,10 @@ class GraphIndexes:
         scopes = {path: {"rows": len(scope.rows), "fields": len(scope.fields),
                          "composites": len(scope.composites)}
                   for path, scope in self.scopes.items() if path}
-        return {"scopes": scopes, "build_seconds": self.build_seconds,
+        source_scopes = {path: value for path, value in scopes.items() if path.startswith("hosts.sources")}
+        canonical_scopes = {path: value for path, value in scopes.items() if not path.startswith("hosts.sources")}
+        return {"scopes": scopes, "canonical_scopes": canonical_scopes, "source_scopes": source_scopes,
+                "build_seconds": self.build_seconds,
                 "field_indexes": sum(row["fields"] for row in scopes.values())}
 
 

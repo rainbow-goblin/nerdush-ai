@@ -35,10 +35,12 @@ def now() -> str:
 def load_standard(path: str, declaration) -> dict:
     """Validate profiles and destinations once, before any network collection."""
     document = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(document, dict) or document.get("version") != 1:
+    if not isinstance(document, dict) or document.get("version") != 2:
         raise ValueError("invalid graph enrichment standard")
-    if set(document.get("sources", {})) != {"ansible_facts", "netconf", "snmp"}:
+    if not isinstance(document.get("sources"), dict) or not document["sources"]:
         raise ValueError("graph enrichment sources must be explicitly declared")
+    from .collector_registry import CollectorRegistry
+    CollectorRegistry(document)
     for source, spec in document["sources"].items():
         for destination, projection in spec["projections"].items():
             owner = "network" if destination.startswith("network.") else (
@@ -58,11 +60,6 @@ def load_standard(path: str, declaration) -> dict:
                     or not isinstance(selection["field"], str)
                     or not isinstance(selection["values"], list)):
                 raise ValueError(f"{source}: invalid row selection declaration")
-    playbook = document["sources"]["ansible_facts"]["playbook"]
-    if len(playbook) != 1 or not playbook[0].get("tasks") or any(
-            set(task) - {"name", "ansible.builtin.setup"} or "ansible.builtin.setup" not in task
-            for task in playbook[0]["tasks"]):
-        raise ValueError("graph facts playbook only allows ansible.builtin.setup")
     return document
 
 
@@ -93,7 +90,7 @@ def resolve_inventory(settings) -> dict:
     return value
 
 
-def collect_setup(selected: list[ConnectionTarget], settings, standard: dict) -> dict[str, tuple[dict, str, bool]]:
+def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, source="ansible_facts") -> dict[str, tuple[dict, str, bool]]:
     """Collect fixed setup facts, retaining per-host failure and capture times."""
     import ansible_runner  # type: ignore
 
@@ -114,7 +111,7 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict) ->
                 answers[name] = (facts, now(), event.get("event") == "runner_on_ok")
         return True
 
-    playbook = deepcopy(standard["sources"]["ansible_facts"]["playbook"])
+    playbook = deepcopy(standard["sources"][source]["playbook"])
     playbook[0]["tasks"][0]["ansible.builtin.setup"]["gather_subset"] = settings.ansible_gather_subset
     if settings.ansible_vault_vars_path:
         playbook[0]["vars_files"] = [settings.ansible_vault_vars_path]
@@ -139,36 +136,28 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict) ->
     return answers
 
 
-def collect_netconf(target: ConnectionTarget, settings, standard: dict) -> dict:
+def collect_netconf(target: ConnectionTarget, settings, standard: dict, source="netconf") -> dict:
     """Adapt the old Junos parser to the new YAML-declared fixed RPC set."""
     connection = netconf.target_from_inventory(settings.runtime_inventory_path, target.inventory_name)
     if connection is None:
         raise RuntimeError("NETCONF target is absent from validated runtime inventory")
     if not Path(connection.private_key_file).is_file():
         raise RuntimeError("configured NETCONF key file does not exist")
-    requests = tuple(netconf.NetconfRequest(**item) for item in standard["sources"]["netconf"]["requests"])
+    requests = tuple(netconf.NetconfRequest(**item) for item in standard["sources"][source]["requests"])
     replies = netconf.execute_netconf_requests(connection, requests,
         ssh_binary=settings.juniper_netconf_ssh_binary,
         ssh_common_args=settings.juniper_netconf_ssh_common_args,
         timeout_seconds=min(settings.juniper_netconf_timeout_seconds, settings.enrichment.host_timeout_seconds))
-    system = netconf._required_reply(replies, "nerdush-system-information")
-    facts = {key: value for key, value in {
-        "ansible_net_hostname": netconf._first_text(system, "host-name"),
-        "ansible_net_model": netconf._first_text(system, "hardware-model"),
-        "ansible_net_serialnum": netconf._first_text(system, "serial-number"),
-        "ansible_net_system": netconf._first_text(system, "os-name") or "Junos",
-        "ansible_net_version": netconf._first_text(system, "os-version"),
-    }.items() if value}
+    spec = standard["sources"][source]
+    system = netconf._required_reply(replies, spec["system_reply"])
+    facts = {key: value for key, field in spec["system_fields"].items()
+             if (value := netconf._first_text(system, field["field"]) or field.get("fallback"))}
     errors = []
     coverage = {"hardware.chassis": True, "os": True}
-    for message, parser, destination in (
-        ("nerdush-chassis-inventory", netconf._parse_chassis_inventory, "ansible_net_chassis_inventory"),
-        ("nerdush-interface-information", netconf._parse_interfaces, ""),
-        ("nerdush-lldp-neighbors", netconf._parse_lldp_neighbors, "ansible_net_neighbors"),
-    ):
+    for item in standard["sources"][source]["reply_parsers"]:
+        message, destination, branch = item["message_id"], item["destination"], item["branch"]
+        parser = getattr(netconf, item["parser"])
         reply = netconf._optional_reply(replies, message, errors)
-        branch = {"nerdush-chassis-inventory": "hardware.modules",
-                  "nerdush-interface-information": "network", "nerdush-lldp-neighbors": "lldp"}[message]
         coverage[branch] = reply is not None
         if branch == "network":
             coverage["hardware.ports"] = reply is not None
@@ -186,16 +175,16 @@ def collect_netconf(target: ConnectionTarget, settings, standard: dict) -> dict:
 class BoundedSnmpService(snmp.SnmpInterfaceService):
     """Reuse the legacy transport with bounded ENTITY reads and physical evidence."""
 
-    def __init__(self, settings, standard: dict) -> None:
+    def __init__(self, settings, standard: dict, source="snmp") -> None:
         """Bind the fixed MIB columns declared by the enrichment standard."""
         super().__init__(settings)
-        self.standard = standard["sources"]["snmp"]
+        self.standard = standard["sources"][source]
 
     async def _collect_inventory(self, engine, target):
         """Bound ENTITY rows, including an extra row to detect truncation."""
         values = await snmp._get(engine, target, self.settings,
-            [snmp.ObjectType(snmp.ObjectIdentity(oid)) for oid in snmp.SYSTEM_OIDS.values()])
-        identity = {key: snmp._snmp_value(value) for key, value in zip(snmp.SYSTEM_OIDS, values, strict=False)}
+            [snmp.ObjectType(snmp.ObjectIdentity(oid)) for oid in self.standard["system_columns"].values()])
+        identity = {key: snmp._snmp_value(value) for key, value in zip(self.standard["system_columns"], values, strict=False)}
         spec = self.standard["entity"]
         rows = []
         async for oid, raw in snmp._walk_column(engine, target, self.settings,
@@ -229,7 +218,7 @@ class BoundedSnmpService(snmp.SnmpInterfaceService):
     async def collect(self, target: ConnectionTarget) -> tuple[dict, bool, list[str]]:
         """Isolate failed SNMP branches and resolve LLDP local names explicitly."""
         payload, complete, issues, coverage = {}, True, [], {}
-        for operation in ("inventory", "interfaces", "neighbors"):
+        for operation in self.standard["operations"]:
             try:
                 if operation == "inventory":
                     answer = await self.query_inventory(host=target.name, address=target.address)

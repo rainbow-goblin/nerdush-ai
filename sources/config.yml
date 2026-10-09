@@ -141,9 +141,11 @@ topology:
     ansible_facts: false
     netconf: false
     snmp: false
+    ssh: false
+    pfsense_config: false
   enrichment:
     standard_file: YAML/enrichment.yml
-    source_priority: [checkmk, ansible_facts, netconf, snmp]
+    source_priority: [check_mk, ansible_facts, netconf, snmp, ssh, pfsense_config]
     include_inventory_hosts: true
     concurrency: 4
     host_timeout_seconds: 120

@@ -90,7 +90,7 @@ def _rows(payload: dict, spec: dict, source_spec: dict) -> list[tuple[str, dict]
         for name in payload.get("ansible_interfaces", []):
             row = payload.get("ansible_" + str(name).replace("-", "_"))
             if isinstance(row, dict):
-                row = {**row, "name": str(name), "physical_evidence": bool(row.get("pciid"))}
+                row = {**row, "name": str(name), "physical_evidence": bool(row.get("pciid") or row.get("physical_evidence"))}
                 result.append((str(name), row))
         return result
     if mode in {"rows", "modules", "chassis", "root_mount", "lldp"}:

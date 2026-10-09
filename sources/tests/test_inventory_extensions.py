@@ -82,7 +82,7 @@ def test_source_collisions_are_nested_and_queryable_without_flattening_host():
     snapshot = Snapshot(hosts={host.asset: host})
     reindex(snapshot)
     result = to_mapping(host)
-    assert set(result["extensions"]) == {"ansible_facts", "snmp"}
+    assert set(result["sources"]) == {"ansible_facts", "snmp"}
     assert default_declaration().check_record("Host", result) == []
     from nerdush.config import Topology2QuerySettings
     from nerdush.topology2.catalogue import default_catalogue
@@ -376,6 +376,6 @@ def test_real_graph_build_and_dump_exclude_raw_software_but_keep_normalized_os()
     assert host["os"]["product"] == "Debian"
     assert host["os"]["version"] == "13"
     assert not any(path == "software" or path.startswith("software/")
-                   for path in host["extensions"]["checkmk"]["objects"])
+                   for path in host["sources"]["check_mk"]["raw"]["objects"])
     assert "unneeded-package" not in str(host)
 

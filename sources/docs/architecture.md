@@ -1,4 +1,4 @@
-# Nerdush AI runtime — 1.0.80
+# Nerdush AI runtime — 1.0.82
 
 The infrastructure inventory is the published Python `topology2.model.Snapshot`.
 `Topology2Repository` pins its generation and collection time. Startup collects and
@@ -15,6 +15,13 @@ until unique within the new graph, retaining both hosts.
 `YAML/prompts/topology.yml` defines the small direct-object query language; it is not a
 second inventory schema. Compatibility Live properties remain available to Python
 consumers and read the monitoring socket on demand.
+
+`YAML/enrichment.yml` selects static/remote adapters, applicability and acquisition
+operations. The common executor projects independent source observations through
+the existing reconciliation/merge chain. Hosts retain `sources.<collector>`
+raw/patch/metadata/coverage and `resolution` origins/conflicts; published legacy
+observation views derive from those records. Canonical query branches and Live
+properties retain their existing roles. See [source contract](topology-sources.md).
 
 ## Request execution
 

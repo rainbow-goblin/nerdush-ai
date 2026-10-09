@@ -119,6 +119,14 @@ def build(
     paths = catalogue.document["paths"] if paths is None else paths
     logger.info("TOPOLOGY2 build started source_hosts=%s inventories=%s source_failures=%s",
                 len(raw.hosts), len(raw.inventory), len(raw.failures))
+    if enrichment is None:
+        from pathlib import Path
+        from types import SimpleNamespace
+        from .enrichment import EnrichmentPass
+        from .enrichment_collectors import load_standard
+        standard = load_standard(str(Path(__file__).resolve().parents[2] / "YAML/enrichment.yml"), declaration)
+        policy = SimpleNamespace(source_priority=[name for name, spec in standard["sources"].items() if spec["phase"] == "static"])
+        enrichment = EnrichmentPass(standard, policy, declaration=declaration)
     try:
         snapshot = _build(raw, declaration, paths=paths, enrichment=enrichment)
         if enrichment is not None:
@@ -129,6 +137,8 @@ def build(
         from .quality import finalize_diagnostics
         finalize_diagnostics(snapshot, declaration)
         check_assets(snapshot)
+        from .source_views import seal
+        seal(snapshot, declaration, enrichment.standard)
         reindex(snapshot, declaration)
     except Exception:
         logger.exception("TOPOLOGY2 build failed elapsed_s=%.3f", perf_counter() - started)
@@ -284,6 +294,19 @@ def _build(
             snapshot.inventory_origins.setdefault((name, ""), {}).update({field: {
                 "source": "previous_classification", "observed_at": None,
                 "attempted_at": attempted_at, "state": "partial"} for field in retained_header_fields})
+        if enrichment.backbone_source is not None and not row.get("_inventory_only"):
+            from copy import deepcopy
+            from .enrichment import stamp
+            from .enrichment_projection import BranchObservation
+            source_header = {"name": name, **_metadata(row)}
+            captured = BranchObservation(enrichment.backbone_source, "", source_header, None,
+                attempted_at, True)
+            stamp(captured)
+            enrichment.observations[(name, enrichment.backbone_source, "")] = captured
+            snapshot.inventory_origins.setdefault((name, ""), {}).update(deepcopy(captured.origins))
+            enrichment.source_states[(name, enrichment.backbone_source)] = {
+                "state": "ok" if inventory is not None else "partial", "attempted_at": attempted_at,
+                "observed_at": None}
         logger.debug("TOPOLOGY2 host registered host=%s anchor=%s asset=%s", name, anchor_kind, asset)
 
         for path, spec in paths.items():
@@ -326,12 +349,12 @@ def _build(
             _merge_branch(snapshot, fragment, declaration)
         from .extensions import capture as capture_extensions
         from .extensions import retain as retain_extensions
-        extension = capture_extensions("checkmk", inventory, declaration, attempted_at,
-            complete=inventory is not None) if inventory is not None else None
+        extension = capture_extensions(enrichment.backbone_source, inventory, declaration, attempted_at,
+            complete=inventory is not None, standard=enrichment.standard) if inventory is not None else None
         old_extension = to_mapping(previous_host.extensions.get("checkmk"), declaration) if previous_host and "checkmk" in previous_host.extensions else None
         extension = retain_extensions(extension, old_extension, declaration)
-        if extension:
-            snapshot.hosts[asset].extensions["checkmk"] = from_mapping(factory_for(declaration).classes["ExtensionSource"], extension)
+        if extension and enrichment.backbone_source is not None:
+            snapshot.hosts[asset].extensions[enrichment.backbone_source] = from_mapping(factory_for(declaration).classes["ExtensionSource"], extension)
         if enrichment is not None:
             for path in enrichment.extra_paths(name, paths):
                 if not declaration.path_applies(path, platform):

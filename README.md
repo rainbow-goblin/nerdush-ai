@@ -1,6 +1,6 @@
 # Nerdush AI
 
-Version **1.0.81** reads infrastructure inventory directly from the resident
+Version **1.0.82** reads infrastructure inventory directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
@@ -32,7 +32,12 @@ are under `sources/YAML/`; Git, GitHub, `container-files` and
 `sources/routing/nlp/` stay in place. NLP compilation artifacts share
 `/opt/nerdush/nlp/compiled/`. Static
 `topology.collectors` enables only `check_mk` by default. `ansible_facts`,
-`netconf` and `snmp` can be enabled independently. Asset identities remain in
+`netconf`, `snmp`, `ssh` and `pfsense_config` can be enabled independently. All
+collectors are declared in `YAML/enrichment.yml` and run through shared adapters.
+Each host retains source-owned `sources` contributions and `resolution`
+provenance alongside its canonical branches. Live remains a virtual graph view:
+every access reads Livestatus again, without storing values in inventory dumps.
+Asset identities remain in
 memory and are recomputed from current sources after a restart. Graph classes
 are generated from `sources/YAML/schema.yml`; asset collisions receive random
 salt so distinct hosts are retained under unique keys.
@@ -49,6 +54,7 @@ sessions, semantic cache, checkpoints and persistence remain.
 ## Documentation
 
 - [Runtime architecture](sources/docs/architecture.md)
-- [Release 1.0.81](sources/docs/releases/1.0.81.md)
+- [Release 1.0.82](sources/docs/releases/1.0.82.md)
+- [Collector declarations and source graph](sources/docs/topology-sources.md)
 - [Topology declaration](sources/YAML/README.md)
 - [Prompt layers](sources/prompts/README.md)
