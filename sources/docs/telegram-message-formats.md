@@ -14,6 +14,13 @@ The model writes explanations through the shared structured answer schema. Infra
 
 ## Default adaptive layout
 
+`table_rendering.coverage_detail: summary` emits concise localized coverage
+notices, including missing and undetermined field counts from full retained
+results. Set `full` to print detailed coverage metadata for diagnostics.
+Classification captions and values are translated in `answers.yml`; source
+values and host names remain unchanged. Standard coverage/freshness notices
+are owned by the runtime rather than model-authored caveats.
+
 `table_rendering.layout: auto` is the default and applies to bot-generated and model-authored Markdown tables.
 
 - Problems use compact blockquote records: state circle, host, meaningful age and full-width Details. A separate Service field is omitted; `monitoring.include_service: true` can add its name inside Details if desired.

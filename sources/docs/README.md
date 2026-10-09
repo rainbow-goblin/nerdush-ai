@@ -15,9 +15,11 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
-Version [1.0.91](releases/1.0.91.md) enforces a shared structured final-answer
-contract, validates selected infrastructure results and delivers complete
-requested tables from retained rows, independently of model previews. It reduces
+Version [1.0.92](releases/1.0.92.md) separates completed query execution from
+inventory coverage, supplies compact runtime coverage notices and translates
+classification values. It retains the 1.0.91 shared structured final-answer
+contract, reference validation and complete delivery from retained rows,
+independently of model previews. It reduces
 duplicate prompt instructions and makes the full persona catalogue optional.
 It retains configurable [full prompt diagnostics](prompt-logging.md), including
 tool/schema inputs and assembly provenance, and the 30-second infrastructure

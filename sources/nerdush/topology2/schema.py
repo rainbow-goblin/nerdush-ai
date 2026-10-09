@@ -421,6 +421,11 @@ class Declaration:
         if not isinstance(spec, dict) or "type" not in spec:
             raise SchemaError(f"{kind}.{field}: no type")
         declared = str(spec["type"])
+        if "unknown_values" in spec:
+            values = spec["unknown_values"]
+            if (declared != "enum" or not isinstance(values, list)
+                    or any(value not in spec.get("values", []) for value in values)):
+                raise SchemaError(f"{kind}.{field}: unknown_values must be declared enum values")
         bounds = spec.get("range")
         if bounds is not None and (
             declared not in {"int", "float"} or not isinstance(bounds, list) or len(bounds) != 2

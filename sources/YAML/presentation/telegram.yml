@@ -549,6 +549,60 @@ labels:
     he: '—: הערך לא דווח; היעדר האובייקט לא אושר.'
     es: '—: valor no indicado; no se ha confirmado la ausencia del objeto.'
     pt: '—: valor não informado; a ausência do objeto não foi confirmada.'
+  answers.coverage_missing:
+    en: '{label}: not reported in {count} of {total} records.'
+    ru: '{label}: не указано в {count} из {total} записей.'
+    he: '{label}: לא דווח ב־{count} מתוך {total} רשומות.'
+    es: '{label}: no indicado en {count} de {total} registros.'
+    pt: '{label}: não informado em {count} de {total} registros.'
+  answers.coverage_uncertain:
+    en: '{label}: undetermined in {count} of {total} records.'
+    ru: '{label}: не определено в {count} из {total} записей.'
+    he: '{label}: לא נקבע ב־{count} מתוך {total} רשומות.'
+    es: '{label}: no determinado en {count} de {total} registros.'
+    pt: '{label}: não determinado em {count} de {total} registros.'
+  answers.coverage_objects:
+    en: Completeness of the object selection could not be confirmed.
+    ru: Полноту набора объектов подтвердить не удалось.
+    he: לא ניתן לאשר את שלמות קבוצת האובייקטים.
+    es: No se pudo confirmar que la selección de objetos esté completa.
+    pt: Não foi possível confirmar a completude da seleção de objetos.
+  answers.coverage_fields:
+    en: Some source fields are incomplete or uncertain.
+    ru: Часть исходных полей неполна или неопределённа.
+    he: חלק משדות המקור חסרים או לא ודאיים.
+    es: Algunos campos de origen están incompletos o son inciertos.
+    pt: Alguns campos de origem estão incompletos ou incertos.
+  answers.coverage_predicates:
+    en: 'Undetermined predicate evaluations: {count}.'
+    ru: 'Неопределённые проверки условий: {count}.'
+    he: 'בדיקות תנאים שלא נקבעו: {count}.'
+    es: 'Evaluaciones de condiciones indeterminadas: {count}.'
+    pt: 'Avaliações de condições indeterminadas: {count}.'
+  answers.coverage_aggregate:
+    en: '{label}: {count} undetermined source operands.'
+    ru: '{label}: неопределённые исходные значения — {count}.'
+    he: '{label}: {count} ערכי מקור לא מוגדרים.'
+    es: '{label}: {count} valores de origen indeterminados.'
+    pt: '{label}: {count} valores de origem indeterminados.'
+  answers.coverage_predicates_unknown:
+    en: Completeness of predicate evaluation could not be confirmed.
+    ru: Полноту проверки условий подтвердить не удалось.
+    he: לא ניתן לאשר את שלמות בדיקת התנאים.
+    es: No se pudo confirmar que la evaluación de condiciones esté completa.
+    pt: Não foi possível confirmar a completude da avaliação de condições.
+  answers.execution_incomplete:
+    en: Complete query execution could not be confirmed.
+    ru: Полное выполнение запроса не подтверждено.
+    he: לא ניתן לאשר ביצוע מלא של השאילתה.
+    es: No se pudo confirmar la ejecución completa de la consulta.
+    pt: Não foi possível confirmar a execução completa da consulta.
+  answers.source_issue:
+    en: '{source}: {message}'
+    ru: '{source}: {message}'
+    he: '{source}: {message}'
+    es: '{source}: {message}'
+    pt: '{source}: {message}'
   paging.panels:
     en: Columns
     ru: Колонки
@@ -701,6 +755,7 @@ table:
 table_rendering:
   default_table_delivery: all
   auto_continue_all: true
+  coverage_detail: summary
   require_rows_patterns:
     - '\b(?:show|list|display)\b[^\n]*\binventory\b'
     - '\b(?:покажи|выведи|сделай)\b[^\n]*\bинвентар\w*'

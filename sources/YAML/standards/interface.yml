@@ -79,6 +79,8 @@ tool_schemas:
 model_answer:
   schema: AnswerDraft
   fields: [content, presentation]
+  runtime_owned_fields:
+    AnswerContent: [caveats]
   description: Final explanation and selection of retained infrastructure results.
 model_delivery:
   encoding: json
@@ -95,6 +97,7 @@ model_delivery:
   - issues
   - diagnostics
   - columns
+  - column_semantics
   - facts
   - source
   - source_dependencies

@@ -1,4 +1,4 @@
-version: 14
+version: 15
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -748,8 +748,8 @@ kinds:
       identity_anchor:  {type: enum, values: [product_uuid, serial, base_mac], required: true, description: "Validated identity evidence chosen for asset registration: UUID, serial or fallback MAC.", constructor_required: true}
       identity_interface: {type: str, description: "Interface used as the fallback MAC identity anchor, when applicable."}
       identity_mac:       {type: mac, description: "Canonical fallback MAC identity anchor; numerical MAC order does not establish identity priority."}
-      platform:         {type: enum, values: [linux, freebsd, windows, junos, comware, supermicro, pfsense, unknown], required: true, description: "Classified operating system/device platform; unknown means classification was unavailable.", constructor_required: true}
-      machine_type:     {type: enum, values: [physical, virtual, unknown], required: true, description: "Physical or virtual machine classification; unknown is explicit uncertainty. Physical does not imply the server role; switches and firewalls can also be physical.", constructor_required: true}
+      platform:         {type: enum, values: [linux, freebsd, windows, junos, comware, supermicro, pfsense, unknown], unknown_values: [unknown], required: true, description: "Classified operating system/device platform; unknown means classification was unavailable.", constructor_required: true}
+      machine_type:     {type: enum, values: [physical, virtual, unknown], unknown_values: [unknown], required: true, description: "Physical or virtual machine classification; unknown is explicit uncertainty. Physical does not imply the server role; switches and firewalls can also be physical.", constructor_required: true}
       device_type:      {type: enum, values: [server, vm, switch, firewall, storage, workstation], description: "Classified infrastructure role, independent of platform and monitoring state."}
       criticality:      {type: str, required: true, description: "Static criticality classification reported or assigned during registration.", constructor_required: true}
       checkmk_address:  {type: ipv4, description: "Validated IPv4 monitoring address; not every reported monitoring address is an IPv4."}

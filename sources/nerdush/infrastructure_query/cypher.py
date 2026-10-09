@@ -196,6 +196,10 @@ class CypherRequest:
             root_columns = columns
         label = f"ProcedureRow{index}"
         inferred = row_schema(rows, root_columns, self.budget, prefix=label)
+        for column, metadata in result.get("column_semantics", {}).items():
+            spec = inferred.kinds[label]["fields"].get(column)
+            if spec is not None:
+                spec.update(column_semantics=metadata, unknown_values=metadata.get("unknown_values", []))
         self.schema.kinds.update({kind: spec for kind, spec in inferred.kinds.items() if kind != "Snapshot"})
         self.descriptors[clause.data[0]] = {"row": label}
         self.prepared[id(clause)] = [{"row": self.view.node(label, row, ("procedure", index, offset),
@@ -252,7 +256,9 @@ class CypherRequest:
                 if item.get("coverage", {}).get(dimension) != "complete":
                     result["coverage"][dimension] = "partial"
         if result["issues"] or any(result["coverage"][key] != "complete" for key in ("objects", "fields", "predicates")):
-            result["query_complete"], result["execution_status"] = False, "partial"
+            result["query_complete"] = False
+        if any(item.get("execution_status") in {"failed", "partial"} for item in self.inputs):
+            result["execution_status"] = "partial"
         result = normalize_result(result, self.service.graph.observation_policy)
         self.evidence(result, frames)
         if self.catalog_result is not None:

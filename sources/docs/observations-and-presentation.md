@@ -66,6 +66,16 @@ tool or legacy prompt file. Instructions live in `YAML/prompts/answer.yml`.
 Ordinary prose, code and steps use the same schema with empty infrastructure
 references and are rendered naturally.
 
+The shared YAML declaration marks `AnswerContent.caveats` as runtime-owned.
+It is excluded from the model transport schema, while internal compatibility
+and runtime failure paths retain it. Coverage, freshness and delivery notices
+come from retained results and actual execution records. A model attempt to
+send the old caveats field fails structural validation and uses the existing
+bounded repair path. Model analysis/recommendations use ordinary paragraphs;
+their arbitrary prose claims are not semantically validated by this change.
+For a failed infrastructure query with no selected result, runtime notices
+retain the actual source error rather than inferring a failure from a preview.
+
 Only explicitly selected results are attached. Intermediate discovery results
 are never automatically appended. References, columns and scalar fact paths
 are validated before rendering. Requested tables and inventories must select
@@ -177,6 +187,19 @@ adaptation, exact comparisons, escaping, bounds, freshness and cancellation.
 Unknown source age, failed reads, stale observations, explicit selection limits
 and uncheckable filter inputs are displayed without relying on the model to
 remember them. Repeated identical metadata notices are emitted once.
+
+`table_rendering.coverage_detail: summary` is the default. It shows concrete
+missing/uncertain counts with localized field names instead of recursively
+printing internal coverage maps. `full` restores the detailed coverage map
+for diagnostics; both modes retain the original metadata. Empty diagnostic
+sections are omitted from summary notices. Schema-declared enum uncertainty
+is counted separately from missing cells; `unknown` is not a known machine
+classification merely because the cell is non-null. Unambiguous originating
+field metadata follows column aliases and saved-result projections and selects
+localized classification labels without changing raw values or host names.
+Completed execution remains independent of object/field/predicate coverage.
+Older archived results retain their original, potentially conservative status
+and field counts; this release does not rewrite session archives.
 
 Telegram retains only the observation metadata and target identities needed for
 notices. Before the initial send and each continuation it reassesses the original

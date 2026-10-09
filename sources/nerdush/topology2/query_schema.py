@@ -135,7 +135,7 @@ class QuerySchema:
 
         This is a stable model-facing index, not a second maintained schema. It
         includes generated projection kinds such as SourcePatch and query aliases,
-        while omitting private runtime fields that LQL cannot traverse.
+        while omitting private runtime fields that queries cannot traverse.
         """
         lines = ["DECLARED TOPOLOGY TYPES (field:type; enum choices in brackets):"]
         if self.scalars:
@@ -149,6 +149,8 @@ class QuerySchema:
                 choices = field.get("values")
                 if choices:
                     declared += "[" + "|".join(map(str, choices)) + "]"
+                if field.get("unknown_values"):
+                    declared += "{uncertain:" + "|".join(map(str, field["unknown_values"])) + "}"
                 fields.append(f"{name}:{declared}")
             lines.append(f"{kind}" + (f" — {summary}" if summary else "") + ": " + ", ".join(fields))
         return "\n".join(lines)

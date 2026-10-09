@@ -129,7 +129,7 @@ class InterfaceStandard:
         def model(name):
             if name in cache:
                 return cache[name]
-            specs = self._fields(name)
+            specs = self._answer_transport_fields(name)
             if name == projection["schema"]:
                 specs = {key: specs[key] for key in projection["fields"]}
             fields = {}
@@ -146,11 +146,19 @@ class InterfaceStandard:
 
         return model(projection["schema"])
 
+    def _answer_transport_fields(self, name: str) -> dict:
+        """Exclude YAML-declared runtime notices from model-authored content."""
+        excluded = self.document["model_answer"].get("runtime_owned_fields", {}).get(name, [])
+        fields = self._fields(name)
+        if not isinstance(excluded, list) or any(key not in fields for key in excluded):
+            raise ValueError(f"Invalid runtime-owned answer fields: {name}")
+        return {key: spec for key, spec in fields.items() if key not in excluded}
+
     def _answer_wire_value(self, spec: dict, value, *, decode: bool):
         if value is None:
             return None
         if "ref" in spec:
-            specs = self._fields(spec["ref"])
+            specs = self._answer_transport_fields(spec["ref"])
             return {key: self._answer_wire_value(specs[key], item, decode=decode)
                     for key, item in value.items() if key in specs}
         if spec.get("type") == "array":

@@ -1,4 +1,4 @@
-# Cypher infrastructure queries (1.0.91)
+# Cypher infrastructure queries (1.0.92)
 
 The public `query_infrastructure` interface accepts `query`, `parameters` and
 `freshness`. It executes a documented **read-only Cypher subset** on resident
@@ -20,6 +20,23 @@ syntax; the model-facing extended LQL interface is retired.
 separate label. Explicit `infrastructure.collection('hosts', ...)` is a source
 selection that may include monitoring-only objects. Changing freshness cannot
 change the population of `MATCH (h:Host)`.
+
+`execution_status: complete` describes successful query execution, including
+queries that return missing cells or an undetermined classification. Read
+`coverage.objects`, `coverage.fields` and `coverage.predicates` independently.
+The compatibility `query_complete` flag still includes quality/completeness
+checks and can be false for a successfully executed query. Source acquisition
+failures remain explicit; hard execution bounds fail rather than discard rows.
+
+Schema version 15 declares enum `unknown_values`, currently `unknown` for
+`Host.machine_type` and `Host.platform`. Field counts report `present`,
+`missing` and `uncertain`, with `known = present - uncertain` and
+`unknown = missing + uncertain`. An arbitrary string `unknown` is not treated
+as uncertain unless its originating field declares that meaning. The same
+semantics inform `facts.known`; distinct values retain the original enum values.
+`column_semantics` identifies unambiguous originating fields through aliases
+and saved-result projections for coverage and localized display. Source rows
+remain unchanged. Historical retained results keep their original metadata.
 
 Full model inputs, including this tool description and its generated schema,
 can be inspected with [prompt diagnostics](prompt-logging.md).

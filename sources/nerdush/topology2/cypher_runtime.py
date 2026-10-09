@@ -991,12 +991,30 @@ class Executor:
             raise QueryError("result_row_limit")
         rows = [{label: serialize(value, self.budget) for label, value in frame.values.items()} for frame in frames]
         labels = list(rows[0]) if rows else []
-        field_counts = {label: {"known": sum(row[label] is not None for row in rows),
-                                "unknown": sum(row[label] is None for row in rows)} for label in labels}
-        missing = [label for label in labels if any(row[label] is None for row in rows) or label in self.aggregate_coverage]
+        field_counts, semantics = {}, {}
+        for label in labels:
+            missing = sum(row[label] is None for row in rows)
+            uncertain, origins = 0, {}
+            for frame in frames:
+                for node, key in frame.reads.get(label, []):
+                    spec = self.graph.schema.kinds.get(node.kind, {}).get("fields", {}).get(key, {})
+                    if spec.get("type") in self.graph.schema.kinds:
+                        continue
+                    origin = spec.get("column_semantics", {"kind": node.kind, "field": key,
+                                                          "unknown_values": spec.get("unknown_values", [])})
+                    origins[(origin["kind"], origin["field"])] = origin
+                if frame.values.get(label) is not None and any(
+                        frame.values[label] in self.graph.schema.kinds.get(node.kind, {}).get("fields", {}).get(key, {}).get("unknown_values", [])
+                        for node, key in frame.reads.get(label, [])):
+                    uncertain += 1
+            field_counts[label] = {"known": len(rows) - missing - uncertain, "unknown": missing + uncertain,
+                                   "present": len(rows) - missing, "missing": missing, "uncertain": uncertain}
+            if len(origins) == 1:
+                semantics[label] = next(iter(origins.values()))
+        missing = [label for label in labels if field_counts[label]["unknown"] or label in self.aggregate_coverage]
         complete = not self.graph.issues and not self.unknown_filters and not missing
         return {"rows": rows, "columns": labels, "query_language": "cypher",
-                "query_complete": complete, "execution_status": "complete" if complete else "partial",
+                "query_complete": complete, "execution_status": "complete", "column_semantics": semantics,
                 "source": "topology", "issues": list(self.graph.issues), "selection_limited": self.limited,
                 "matched_row_count": self.matched, "execution_metrics": self.graph.metrics,
                 "coverage": {"objects": "partial" if self.graph.issues else "complete",

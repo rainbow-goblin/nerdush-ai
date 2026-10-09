@@ -124,6 +124,7 @@ class _Values:
         self.table_policies = []
         self.exact_columns = set()
         self.precision = {}
+        self.column_semantics = {}
 
     def compact(self, value: object, *, summarize: bool = False) -> str:
         """Inline a projection; group repeated structures outside explicit details."""
@@ -206,7 +207,11 @@ class _Values:
                 )
                 return self.compact(value, summarize=summarize)
         if not _complex(value) and value is not None:
-            labels = self.settings.value_labels.get(column.key, {}).get(str(value), {})
+            semantic = self.column_semantics.get(column.key, {})
+            domain = (self.settings.value_labels.get(column.key)
+                      or self.settings.value_labels.get(semantic.get("kind", "") + "." + semantic.get("field", ""))
+                      or self.settings.value_labels.get(semantic.get("field", ""), {}))
+            labels = domain.get(str(value), {})
             if labels:
                 return _scalar(labels.get(self.language, labels.get("en", str(value))), self.formats)
         return self.compact(value, summarize=summarize)
@@ -481,11 +486,52 @@ def _result_has_gaps(result: dict) -> bool:
     """Read the query standard's assessments without inferring absence from rows."""
     if "execution_status" in result:
         coverage = result.get("coverage", {})
-        return result["execution_status"] != "complete" or any(
+        return bool(result.get("issues")) or result["execution_status"] != "complete" or any(
             coverage.get(domain) != "complete" for domain in ("objects", "fields", "predicates")
         )
     # Previously saved selections predate the standard's independent metadata.
     return not result.get("query_complete", False)
+
+
+def _coverage_summary(result: dict, values: _Values, columns: list) -> list[str]:
+    """Render assessed gaps once; previews and internal metadata are not user gaps."""
+    coverage = result.get("coverage", {})
+    lines = []
+    def notice(key, **parameters):
+        lines.append(values.formats.label("answers." + key, values.language).format(**parameters))
+    def caption(key):
+        selected = next((column.label for column in columns if column.key == key), None)
+        field = result.get("column_semantics", {}).get(key, {}).get("field", key)
+        labels = values.settings.field_labels.get(key) or values.settings.field_labels.get(field, {})
+        return selected or labels.get(values.language, labels.get("en", key))
+    if result.get("execution_status") in {"partial", "failed"}:
+        notice("execution_incomplete")
+    if coverage.get("objects") in {"partial", "unknown"}:
+        notice("coverage_objects")
+    counts = coverage.get("field_counts") or coverage.get("matched_field_counts") or {}
+    for key, count in counts.items():
+        missing = count.get("missing", count.get("unknown", 0))
+        uncertain = count.get("uncertain", 0)
+        total = count.get("known", 0) + count.get("unknown", 0)
+        if missing:
+            notice("coverage_missing", label=caption(key), count=missing, total=total)
+        if uncertain:
+            notice("coverage_uncertain", label=caption(key), count=uncertain, total=total)
+    for key, count in coverage.get("aggregate_operands", {}).items():
+        if count.get("unknown"):
+            notice("coverage_aggregate", label=caption(key), count=count["unknown"])
+    if coverage.get("fields") in {"partial", "unknown"} and not any(
+            count.get("unknown") for count in counts.values()) and not coverage.get("aggregate_operands"):
+        notice("coverage_fields")
+    if coverage.get("unknown_filters"):
+        notice("coverage_predicates", count=coverage.get("unknown_filters", 0))
+    elif coverage.get("predicates") in {"partial", "unknown"}:
+        notice("coverage_predicates_unknown")
+    for problem in result.get("issues", []):
+        message = problem.get("message") or problem.get("reason") or problem.get("error") or problem.get("code")
+        if message:
+            notice("source_issue", source=problem.get("source", result.get("source", "query")), message=message)
+    return list(dict.fromkeys(lines))
 
 
 def render_answer(
@@ -586,6 +632,7 @@ def render_answer(
             )
             continue
         selected_refs.append(result.get("result_ref", reference))
+        values.column_semantics = result.get("column_semantics", {})
         if (
             result.get("source") == "livestatus"
             and result.get("query_language") != "lql"
@@ -685,7 +732,11 @@ def render_answer(
                 )
             )
         # The source's coverage is always emitted, even if the model omits caveats.
-        if _result_has_gaps(result):
+        if _result_has_gaps(result) and values.formats.table_rendering.coverage_detail == "summary":
+            notes = _coverage_summary(result, values, presentation.columns)
+            if notes:
+                blocks.append(values.formats.separators["line"].join(notes))
+        elif _result_has_gaps(result):
             blocks.append(
                 values.formats.separators["line"].join(
                     [

@@ -13,7 +13,8 @@ def selection_facts(result: dict) -> dict:
     distinct, known = {}, {}
     for key in keys:
         values = [row[key] for row in rows if row.get(key) is not None]
-        known[key] = len(values)
+        unknown_values = result.get("column_semantics", {}).get(key, {}).get("unknown_values", [])
+        known[key] = sum(value not in unknown_values for value in values)
         if all(isinstance(value, (str, int, float, bool)) for value in values):
             distinct[key] = len({json.dumps(value, sort_keys=True) for value in values})
     states = Counter()

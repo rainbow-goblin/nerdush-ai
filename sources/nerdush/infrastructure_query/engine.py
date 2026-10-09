@@ -196,7 +196,7 @@ class InfrastructureQueryService:
             predicates = detail["unknown_filters"] == 0
             complete = objects and predicates and not missing
             selected.update(source="infrastructure", source_attempts=["checkmk"], issues=result.get("issues", []),
-                query_complete=complete, execution_status="complete" if complete else "partial",
+                query_complete=complete, execution_status=result.get("execution_status", "complete"),
                 availability="present" if selected["rows"] else "absent" if objects and predicates else "unknown",
                 coverage={"objects": "complete" if objects else "partial", "fields": "partial" if missing else "complete",
                           "predicates": "complete" if predicates else "partial", "missing_fields": missing,
@@ -403,7 +403,9 @@ class InfrastructureQueryService:
         selected.update(source="infrastructure", issues=issues, source_attempts=attempts,
             source_dependencies=merged.get("source_dependencies", []),
             query_complete=execution_complete,
-            execution_status="complete" if execution_complete else "partial",
+            execution_status="partial" if any(entry.get("code") in {
+                "source_failed", "schema_discovery_failed", "source_read_limit", "source_disabled"
+            } for entry in issues) else "complete",
             availability="present" if selected["rows"] else "absent" if object_complete and predicate_complete else "unknown",
             coverage={"objects": "complete" if object_complete else "partial",
                       "fields": "complete" if field_complete else "partial",

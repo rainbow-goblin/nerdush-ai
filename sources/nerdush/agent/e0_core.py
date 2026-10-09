@@ -26,7 +26,7 @@ from nerdush.presentation.answer import render_answer
 from nerdush.prompts import prompt_component
 from nerdush.observability.llm_logging import prompt_component_context
 
-from .answer_contract import selection_catalog, validate_answer
+from .answer_contract import failed_execution_notices, selection_catalog, validate_answer
 from .context import ConversationContext
 from .model_pipeline import AnswerStructureError, selected_model_candidate
 from .progress import progress_operation
@@ -378,6 +378,9 @@ class E0Nodes:
                     if result.get("structured_response") is None:
                         raise ValueError("structured_answer_required")
                     draft = standard.decode_answer_transport(result["structured_response"])
+                    if not draft.presentation.result_refs:
+                        draft.content.caveats.extend(failed_execution_notices(
+                            self.settings.e0.presentation.message_formats, state.get("detected_language", "en")))
                     if (
                         not any(p.strip() for p in draft.content.paragraphs)
                         and not draft.content.caveats

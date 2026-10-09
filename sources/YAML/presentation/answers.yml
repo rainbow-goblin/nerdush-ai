@@ -1,4 +1,23 @@
 field_labels:
+  machine_type:
+    en: Physical / virtual
+    ru: Физический / виртуальный
+    he: פיזי / וירטואלי
+    es: Físico / virtual
+    pt: Físico / virtual
+  device_type:
+    en: Device type
+    ru: Тип устройства
+    he: סוג התקן
+    es: Tipo de dispositivo
+    pt: Tipo de dispositivo
+  ip: &ip_labels
+    en: IP address
+    ru: IP-адрес
+    he: כתובת IP
+    es: Dirección IP
+    pt: Endereço IP
+  checkmk_address: *ip_labels
   host:
     en: Host
     ru: Хост
@@ -150,6 +169,62 @@ field_labels:
     es: CPU usada, %
     pt: CPU usada, %
 value_labels:
+  machine_type:
+    physical:
+      en: Physical
+      ru: Физический
+      he: פיזי
+      es: Físico
+      pt: Físico
+    virtual:
+      en: Virtual
+      ru: Виртуальный
+      he: וירטואלי
+      es: Virtual
+      pt: Virtual
+    unknown:
+      en: Unknown
+      ru: Неизвестно
+      he: לא ידוע
+      es: Desconocido
+      pt: Desconhecido
+  device_type:
+    server:
+      en: Server
+      ru: Сервер
+      he: שרת
+      es: Servidor
+      pt: Servidor
+    vm:
+      en: VM
+      ru: ВМ
+      he: מכונה וירטואלית
+      es: VM
+      pt: VM
+    switch:
+      en: Switch
+      ru: Коммутатор
+      he: מתג
+      es: Conmutador
+      pt: Comutador
+    firewall:
+      en: Firewall
+      ru: Межсетевой экран
+      he: חומת אש
+      es: Cortafuegos
+      pt: Firewall
+    storage:
+      en: Storage
+      ru: Хранилище
+      he: אחסון
+      es: Almacenamiento
+      pt: Armazenamento
+    workstation:
+      en: Workstation
+      ru: Рабочая станция
+      he: תחנת עבודה
+      es: Estación de trabajo
+      pt: Estação de trabalho
   data_state: &id001
     present:
       en: Available

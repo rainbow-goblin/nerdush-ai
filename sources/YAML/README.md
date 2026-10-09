@@ -13,9 +13,9 @@ and measurements remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.91
+## Current runtime: 1.0.92
 
-Collector declarations use enrichment version 2; schema version 14 and dump
+Collector declarations use enrichment version 2; schema version 15 and dump
 format 8 expose `hosts.<asset>.sources.<collector>` and `resolution`. See
 [source graph and adapter procedure](../docs/topology-sources.md) and
 [release 1.0.82](../docs/releases/1.0.82.md). Canonical inventory paths and virtual
@@ -51,6 +51,11 @@ from `standards/interface.yml`, checks selected references and requested rows,
 and completes Telegram delivery in cancellable batches. Active query examples
 belong to the infrastructure tool description; final-answer instructions belong
 to `prompts/answer.yml`. The full role/style catalogue is optional in model calls.
+Release [1.0.92](../docs/releases/1.0.92.md) declares enum uncertainty in the
+schema, keeps completed query execution independent of coverage gaps, and
+reserves `AnswerContent.caveats` for runtime notices. Compact coverage notices
+and classification translations live in the presentation catalogues;
+`table_rendering.coverage_detail: full` restores detailed coverage diagnostics.
 
 The resident topology object supplies inventory to `query_infrastructure` using
 `MATCH`, `WHERE`, `WITH`, `RETURN` and explicit source `CALL` procedures.
