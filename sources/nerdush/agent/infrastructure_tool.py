@@ -34,5 +34,9 @@ def register_infrastructure_tool(
         name="query_infrastructure", coroutine=query_infrastructure,
         args_schema=arguments,
         description=(declaration.tools["query_infrastructure"].description
+                     + "\n\nDECLARED EXTENDED LQL HEADERS (from query.yml): "
+                     + ", ".join(sorted(service.protocol["headers"]))
+                     + "\nSPECIAL GET PATHS: "
+                     + ", ".join(sorted(service.protocol["special_paths"]))
                      + "\n\n" + service.graph.schema.model_catalogue()),
     )
