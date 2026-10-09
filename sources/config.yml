@@ -138,7 +138,7 @@ topology:
   ansible_inventory_baseline: bot/recipes/hosts
   collectors:
     check_mk: true
-    ansible_facts: false
+    ansible_facts: true
     netconf: false
     snmp: false
     ssh: false
