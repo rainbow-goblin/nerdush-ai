@@ -12,15 +12,15 @@ and measurements remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
 and assemble branches; the common `normalize()` function interprets schema rules.
 
-## Current runtime: 1.0.83
+## Current runtime: 1.0.84
 
-Collector declarations use enrichment version 2; schema version 13 and dump
+Collector declarations use enrichment version 2; schema version 14 and dump
 format 8 expose `hosts.<asset>.sources.<collector>` and `resolution`. See
 [source graph and adapter procedure](../docs/topology-sources.md) and
 [release 1.0.82](../docs/releases/1.0.82.md). Canonical inventory paths and virtual
 Live reads retain their existing behavior.
 
-Release [1.0.83](../docs/releases/1.0.83.md) checks schema applicability before
+Release [1.0.84](../docs/releases/1.0.84.md) checks schema applicability before
 registration extraction and remote normalization, rechecks retained observations
 when the platform becomes known, and seals exclusions as `not_applicable`
 coverage without missing-field issues. Canonical quality messages and source

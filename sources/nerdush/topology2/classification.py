@@ -94,7 +94,7 @@ def reconcile_host(snapshot, asset, declaration, previous=None, origins=None):
 
 
 
-def _hardware_evidence(branch, value, declaration):
+def _hardware_rule(branch, value, declaration):
     """Match schema-declared hardware descriptions without hostname heuristics.
 
     The declaration owns manufacturer/model/chassis vocabularies and rule order;
@@ -104,7 +104,7 @@ def _hardware_evidence(branch, value, declaration):
     import re
 
     if not isinstance(value, dict):
-        return None, None
+        return None
     policy = declaration.host_classification["hardware_evidence"]
     fields = {name: str(value.get(name) or "").strip().casefold()
               for name in ("vendor", "model", "family")}
@@ -127,7 +127,15 @@ def _hardware_evidence(branch, value, declaration):
             if not matched:
                 break
         if matched:
-            return rule["placement"], rule.get("role")
+            return rule
+    return None
+
+
+def _hardware_evidence(branch, value, declaration):
+    """Expose placement and role from the matched declarative hardware rule."""
+    rule = _hardware_rule(branch, value, declaration)
+    if rule:
+        return rule["placement"], rule.get("role")
     return None, None
 
 
@@ -195,6 +203,7 @@ def finalize_host_classification(snapshot, declaration):
         if host.device_type == "vm" and not retained_role:
             evidence.append({"path": "device_type", "source": "registration", "value": "vm", "placement": "virtual"})
         for branch, value, source in candidates:
+            rule = None
             if not isinstance(value, dict):
                 continue
             if branch == "virtualization":
@@ -203,10 +212,12 @@ def finalize_host_classification(snapshot, declaration):
                 placement = "virtual" if role in guest_roles or guests else None
                 device = None
             else:
-                placement, device = _hardware_evidence(branch, value, declaration)
+                rule = _hardware_rule(branch, value, declaration)
+                placement, device = (rule["placement"], rule.get("role")) if rule else (None, None)
             if placement or device:
                 evidence.append({"path": branch, "source": source, "value": value,
-                                 "placement": placement, "role": device})
+                                 "placement": placement, "role": device,
+                                 "role_basis": "product" if device and ("model" in rule["match"] or "family" in rule["match"]) else "packaging"})
         placements = {item["placement"] for item in evidence if item.get("placement")}
         before = host.machine_type
         before_role = host.device_type
@@ -224,8 +235,11 @@ def finalize_host_classification(snapshot, declaration):
                 conflicts.append(conflict)
         if host.machine_type == "physical" and retained_role and host.device_type == "vm":
             host.device_type = None
-        roles = {item["role"] for item in evidence if item.get("role")}
-        if host.device_type in (None, "unknown") and len(roles) == 1:
+        product_roles = {item["role"] for item in evidence if item.get("role") and item.get("role_basis") == "product"}
+        roles = product_roles or {item["role"] for item in evidence if item.get("role")}
+        # A previous packaging-only role must not block newly acquired product
+        # evidence. Current monitoring labels remain explicit operator input.
+        if len(roles) == 1 and (host.device_type in (None, "unknown") or (product_roles and retained_role)):
             host.device_type = next(iter(roles))
         elif len(roles) > 1:
             conflict = {"host": host.name, "branch": "", "path": "device_type",

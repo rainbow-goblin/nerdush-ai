@@ -145,6 +145,8 @@ topology:
     pfsense_config: false
   enrichment:
     standard_file: YAML/enrichment.yml
+    # Calendar dates in inventory timestamps use the Check_MK site timezone.
+    checkmk_inventory_timezone: Asia/Jerusalem
     source_priority: [check_mk, ansible_facts, netconf, snmp, ssh, pfsense_config]
     include_inventory_hosts: true
     concurrency: 4

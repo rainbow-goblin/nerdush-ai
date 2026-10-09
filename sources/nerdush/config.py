@@ -352,6 +352,8 @@ class GraphEnrichmentSettings(BaseModel):
     """Operator policy for static graph enrichment; values come from config.yml."""
 
     standard_file: str
+    # None keeps historical UTC decoding; deployments declare the inventory site zone.
+    checkmk_inventory_timezone: str | None = None
     source_priority: list[str]
     include_inventory_hosts: bool
     concurrency: int = Field(ge=1, le=64)
@@ -361,6 +363,12 @@ class GraphEnrichmentSettings(BaseModel):
     @model_validator(mode="after")
     def valid_priority(self) -> GraphEnrichmentSettings:
         """Validate syntax here; the loaded registry checks names and aliases."""
+        if self.checkmk_inventory_timezone is not None:
+            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+            try:
+                ZoneInfo(self.checkmk_inventory_timezone)
+            except (ZoneInfoNotFoundError, ValueError) as exc:
+                raise ValueError("invalid Checkmk inventory timezone") from exc
         if (not self.source_priority or len(self.source_priority) != len(set(self.source_priority))
                 or any(not re.fullmatch(r"[a-z][a-z0-9_]*", name) for name in self.source_priority)):
             raise ValueError("graph enrichment source_priority must contain unique source names")

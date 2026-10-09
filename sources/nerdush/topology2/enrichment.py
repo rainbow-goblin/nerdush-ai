@@ -27,6 +27,7 @@ from .enrichment_projection import BranchObservation, get_path, lldp_rows, proje
 from .merge import merge
 from .model import Fragment
 from .records import to_mapping
+from .reconciliation import equivalent
 
 logger = logging.getLogger(__name__)
 
@@ -48,14 +49,14 @@ def stamp(observation: BranchObservation) -> None:
             "state": observation.state} for path, _ in leaves(observation.value)}
 
 
-def supplement(primary, secondary, conflicts, path="", *, current_origins=None, other_origins=None, policy=None):
+def supplement(primary, secondary, conflicts, path="", *, current_origins=None, other_origins=None, policy=None, scope=""):
     """Fill missing leaves; never combine two differently identified devices."""
     if policy is None:
         from .merge import default_declaration
         policy = default_declaration().normalization["reconciliation"]
     if isinstance(primary, dict) and isinstance(secondary, dict):
         identities = policy["identity_fields"]
-        if any(key in primary and key in secondary and primary[key] != secondary[key]
+        if any(key in primary and key in secondary and not equivalent(primary[key], secondary[key], key, policy)
                for key in identities):
             conflicts.append({"path": path, "reason": "component identity differs",
                               "preferred": deepcopy(primary), "other": deepcopy(secondary)})
@@ -71,7 +72,7 @@ def supplement(primary, secondary, conflicts, path="", *, current_origins=None, 
                             current_origins[name] = deepcopy(origin)
             else:
                 result[key] = supplement(result[key], value, conflicts, child,
-                    current_origins=current_origins, other_origins=other_origins, policy=policy)
+                    current_origins=current_origins, other_origins=other_origins, policy=policy, scope=scope)
         return result
     field = path.rsplit(".", 1)[-1]
     fallback = policy.get("fallback_values", {}).get(field, [])
@@ -81,20 +82,9 @@ def supplement(primary, secondary, conflicts, path="", *, current_origins=None, 
         if current_origins is not None and path in (other_origins or {}):
             current_origins[path] = deepcopy(other_origins[path])
         return deepcopy(secondary)
-    for comparison in policy.get("equivalence", []):
-        if field != comparison["field"]:
-            continue
-        if (comparison["op"] == "casefold" and isinstance(primary, str) and isinstance(secondary, str)
-                and primary.casefold() == secondary.casefold()):
-            return deepcopy(primary)
-        if comparison["op"] == "quantized" and type(primary) is int and type(secondary) is int:
-            resolution = comparison["resolution"]
-            coarse = comparison["coarser_source"]
-            left = (current_origins or {}).get(path, {}).get("source") == coarse
-            right = (other_origins or {}).get(path, {}).get("source") == coarse
-            if ((left and primary % resolution == 0) or (right and secondary % resolution == 0)) and primary // resolution == secondary // resolution:
-                return deepcopy(primary)
-    if primary == secondary:
+    if equivalent(primary, secondary, f"{scope}.{path}".strip("."), policy,
+                  (current_origins or {}).get(path, {}).get("source"),
+                  (other_origins or {}).get(path, {}).get("source")):
         return deepcopy(primary)
     if isinstance(primary, list) and isinstance(secondary, list) and path.endswith("lldp_neighbors"):
         result = deepcopy(primary) + [deepcopy(item) for item in secondary if item not in primary]
@@ -246,7 +236,7 @@ class EnrichmentPass:
                 disagreements = []
                 value = supplement(value, observation.value, disagreements,
                                    current_origins=origins, other_origins=observation.origins,
-                                   policy=self.declaration.normalization["reconciliation"])
+                                   policy=self.declaration.normalization["reconciliation"], scope=fragment.path)
                 self.conflicts.extend({"host": name, "branch": fragment.path, "source": source, **item}
                                       for item in disagreements)
                 if disagreements:
@@ -290,9 +280,16 @@ class EnrichmentPass:
                 observation = self.observations.get((name, source, branch))
                 if observation and field in observation.value:
                     identity[path] = observation.value[field]
-            conflict = any(path in primary and primary[path] != item for path, item in identity.items())
+            conflict = any(path in primary and not equivalent(primary[path], item, path,
+                declaration.normalization["reconciliation"]) for path, item in identity.items())
             if conflict:
                 self.failures[f"{source}:{name}:identity"] = "hardware identity contradicts preferred source"
+                for path, item in identity.items():
+                    if path in primary and not equivalent(primary[path], item, path, declaration.normalization["reconciliation"]):
+                        branch, field = path.rsplit(".", 1)
+                        self.conflicts.append({"host": name, "branch": branch, "path": field,
+                            "source": source, "reason": "hardware identity conflict",
+                            "preferred": primary[path], "other": item})
                 self.observations = {key: item for key, item in self.observations.items()
                                      if key[:2] != (name, source)}
                 self.previous_observations = {key: item for key, item in self.previous_observations.items()
@@ -303,7 +300,8 @@ class EnrichmentPass:
                 self.source_classifications.pop((name, source), None)
                 self.classify(name)
                 self.aliases[name] = set().union(*(value for key, value in self.source_aliases.items() if key[0] == name))
-                self.source_states[(name, source)] = {"state": "failed", "reason": "hardware identity conflict"}
+                self.source_states[(name, source)] = {**self.source_states.get((name, source), {}),
+                    "state": "failed", "reason": "hardware identity conflict"}
             else:
                 primary.update({path: item for path, item in identity.items() if path not in primary})
         acquired = {key: deepcopy(value) for key, value in self.observations.items() if key[0] == name}
@@ -321,7 +319,8 @@ class EnrichmentPass:
             if len(matches) == 1:
                 previous_host = matches[0]
                 previous_value = to_mapping(previous_host, declaration)
-                if any(get_path(previous_value, path) and get_path(previous_value, path) != item
+                if any(get_path(previous_value, path) and not equivalent(get_path(previous_value, path), item,
+                        path, declaration.normalization["reconciliation"])
                        for path, item in primary.items()):
                     self.replaced_hosts.add(name)
                     self.failures[f"identity:{name}:replacement"] = "current hardware identity differs from previous generation"
@@ -495,6 +494,11 @@ class EnrichmentPass:
                 if source == self.backbone_source:
                     continue
                 if self.source_states.get((host.name, source), {}).get("reason") == "hardware identity conflict":
+                    # Retain this rejected source's safe current capture for
+                    # auditing, while its normalized patch stays quarantined.
+                    current = self.extension_captures.get((host.name, source))
+                    if current:
+                        host.extensions[source] = from_mapping(type(host)._FACTORY.classes["ExtensionSource"], current)
                     continue
                 current = self.extension_captures.get((host.name, source))
                 old = to_mapping(previous.extensions.get(source), self.declaration) if previous and source in previous.extensions else None

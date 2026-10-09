@@ -40,6 +40,7 @@ sources:
     projections: {}
   ansible_facts:
     adapter: nerdush.topology2.collector_adapters:SetupAdapter
+    raw_selection: declared
     phase: remote
     methods: [linux, freebsd, truenas]
     requires: [ansible]

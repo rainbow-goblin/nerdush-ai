@@ -51,12 +51,11 @@ def put_path(value: dict, path: str, item: Any) -> None:
 def _addresses(row: dict) -> tuple[dict, list[str]]:
     """Normalize actual IP/prefix evidence; never invent a missing netmask."""
     candidates = []
-    ipv4 = row.get("ipv4")
-    if isinstance(ipv4, dict):
-        candidates.append(ipv4)
-    for name in ("ipv4_secondaries", "ipv6", "addresses"):
+    for name in ("ipv4", "ipv4_secondaries", "ipv6", "addresses"):
         items = row.get(name, [])
-        if isinstance(items, list):
+        if isinstance(items, dict):
+            candidates.append(items)
+        elif isinstance(items, list):
             candidates.extend(items)
     result, issues = {}, []
     for item in candidates:
@@ -65,6 +64,8 @@ def _addresses(row: dict) -> tuple[dict, list[str]]:
         try:
             ip = ipaddress.ip_address(item["address"])
             prefix = item.get("prefix_length", item.get("prefix"))
+            if isinstance(prefix, str) and prefix.isdecimal():
+                prefix = int(prefix)
             if prefix is None and "netmask" in item:
                 prefix = ipaddress.IPv4Network(f"0.0.0.0/{item['netmask']}").prefixlen
             if type(prefix) is not int:
@@ -134,6 +135,13 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
         issues = branch_issues.setdefault(root, [])
         selected = {}
         rows = _rows(payload, spec, source_spec)
+        if mode == "interfaces":
+            missing_rows = [name for name in payload.get("ansible_interfaces", [])
+                            if not isinstance(payload.get("ansible_" + str(name).replace("-", "_")), dict)]
+            if missing_rows:
+                issue = f"{path}: listed interfaces have no record: {', '.join(map(str, missing_rows))}"
+                issues.append(issue)
+                branch_issues.setdefault("hardware.ports", []).append(issue)
         normalized_rows = [normalize(row, spec["kind"], declaration,
                                      source=spec["profile"], platform=platform) for _, row in rows]
         # Allocate keys after normalization: canonical names may collide, and
@@ -160,7 +168,9 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
                     port["name"] = value["name"]
                     selected_port = branches.setdefault("hardware.ports", {})
                     selected_port[key] = port
-                    branch_issues.setdefault("hardware.ports", []).extend(normalized.issues)
+                    # L3 address gaps do not make the independent port read partial.
+                    branch_issues.setdefault("hardware.ports", []).extend(
+                        issue for issue in normalized.issues if issue not in normalized.excluded)
             if not value or declaration.check_record(spec["kind"], value, platform=validation_platform):
                 if value:
                     issues.append(f"{path}: source row does not satisfy {spec['kind']}")
@@ -174,9 +184,9 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
         supplied_empty = supplied_empty or (mode in {"rows", "modules"} and isinstance(get_path(payload, spec.get("from", "")), list))
         if spec["kind"] == "Interface" and (selected or supplied_empty):
             branches.setdefault("hardware.ports", {})
-            # Physical ports share this interface read's coverage. A malformed
-            # row cannot turn their empty projection into an authoritative clear.
-            branch_issues.setdefault("hardware.ports", []).extend(issues)
+            # Port coverage uses physical-row and container issues independently
+            # of L3 addresses and unrelated logical-interface values.
+            branch_issues.setdefault("hardware.ports", [])
         if selected or supplied_empty:
             # Compose nested records into their existing writable owner branch.
             if root != path:

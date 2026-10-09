@@ -84,6 +84,7 @@ def capture(source, payload, declaration, observed_at, *, complete=True, standar
     policy = declaration.inventory_extensions
     sensitive = re.compile(policy["sensitive_field_pattern"], re.IGNORECASE)
     safe_fact = re.compile(policy["safe_fact_pattern"])
+    declared_selection = source_spec.get("raw_selection") == "declared"
     objects, issues = {}, []
     def add(path, value):
         """Attach the complete supported source object without numeric quotas."""
@@ -133,11 +134,13 @@ def capture(source, payload, declaration, observed_at, *, complete=True, standar
             if name.startswith("_") or _excluded(source, name, policy):
                 continue
             if sensitive.search(name):
-                issues.append(f"sensitive inventory root excluded: {name}")
+                if not declared_selection:
+                    issues.append(f"sensitive inventory root excluded: {name}")
             elif name in roots or name in interface_facts or safe_fact.fullmatch(name) or name in policy["additional_source_roots"].get(source, []) or name in source_spec.get("raw_roots", []):
                 add(name, value)
             else:
-                issues.append(f"unsupported inventory root: {name}")
+                if not declared_selection:
+                    issues.append(f"unsupported inventory root: {name}")
     capture_complete = complete
     complete = complete and not issues and all(obj["complete"] for obj in objects.values())
     return {"source": source, "observed_at": None if source_format == "checkmk" else observed_at, "attempted_at": observed_at,

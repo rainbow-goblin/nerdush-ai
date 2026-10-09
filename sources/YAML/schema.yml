@@ -1,4 +1,4 @@
-version: 13
+version: 14
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -123,6 +123,21 @@ normalization:
     equivalence:
     - field: reported_mac
       op: casefold
+    - field: product_uuid
+      op: uuid_byte_order
+    - field: codename
+      op: casefold
+    - field: version
+      path: os.version
+      op: version_prefix
+    - field: product
+      op: product_family
+      patterns:
+      - 'debian(?: gnu/linux(?: .*)?)?'
+      - 'ubuntu(?: .*)?'
+      - 'centos(?: linux)?(?: [0-9].*)?'
+      - '(?:redhat|red hat enterprise linux(?: .*)?)'
+      - 'freebsd(?: .*)?'
     - field: usable_bytes
       op: quantized
       resolution: 1048576
@@ -163,6 +178,7 @@ normalization:
         version: {from: [version], reject_placeholder: true}
         serial: {from: [serial, serial_number], reject_placeholder: true}
         product_uuid: {from: [uuid], reject_placeholder: true, steps: [{op: uuid}]}
+        form_factor: {from: [_chassis.type, _chassis.form_factor], reject_placeholder: true}
     checkmk.bios:
       kinds: [Bios]
       fields:
@@ -257,16 +273,20 @@ normalization:
       fields:
         vendor: {from: [ansible_bios_vendor], reject_placeholder: true}
         version: {from: [ansible_bios_version], reject_placeholder: true}
-        date: {from: [ansible_bios_date], steps: [{op: iso_date}]}
+        date: {from: [ansible_bios_date], reject_placeholder: true, steps: [{op: iso_date, formats: ['%m/%d/%Y', '%m/%d/%y', '%Y-%m-%d']}]}
     ansible.cpu:
       kinds: [Cpu]
       fields:
         architecture: {from: [ansible_architecture], reject_placeholder: true}
         model: {from: [ansible_processor], steps: [{op: last_text}]}
-        sockets: {from: [ansible_processor_count], steps: [{op: positive_int}]}
+        sockets: {from: [ansible_processor_count], platforms: [linux], steps: [{op: positive_int}]}
         cores_per_socket: {from: [ansible_processor_cores], steps: [{op: positive_int}]}
         threads_per_core: {from: [ansible_processor_threads_per_core], steps: [{op: positive_int}]}
-        vcpus: {from: [ansible_processor_vcpus], steps: [{op: positive_int}]}
+        vcpus:
+          from: [ansible_processor_vcpus]
+          steps: [{op: positive_int}]
+          variants:
+          - {platforms: [freebsd], from: [ansible_processor_count], steps: [{op: parse_int}, {op: positive_int}]}
     ansible.memory:
       kinds: [Memory]
       fields:
@@ -292,10 +312,10 @@ normalization:
       kinds: [Port, Interface]
       key: {from: [name], steps: [{op: interface_name}]}
       fields:
-        mac: {from: [macaddress], steps: [{op: mac}]}
-        reported_mac: {from: [macaddress]}
+        mac: {from: [macaddress], reject_placeholder: true, steps: [{op: mac}]}
+        reported_mac: {from: [macaddress], reject_placeholder: true}
         mtu: {from: [mtu], steps: [{op: positive_int}]}
-        speed_mbps: {from: [speed], steps: [{op: nonnegative_int}]}
+        speed_mbps: {from: [speed], steps: [{op: unavailable, values: [-1]}, {op: nonnegative_int}]}
         driver: {from: [module], reject_placeholder: true}
         pci_address: {from: [pciid], reject_placeholder: true}
         addresses: {default: {}}
@@ -322,8 +342,8 @@ normalization:
       kinds: [Port, Interface]
       key: {from: [name], steps: [{op: interface_name}]}
       fields:
-        mac: {from: [macaddress], steps: [{op: mac}]}
-        reported_mac: {from: [macaddress]}
+        mac: {from: [macaddress], reject_placeholder: true, steps: [{op: mac}]}
+        reported_mac: {from: [macaddress], reject_placeholder: true}
         mtu: {from: [mtu], steps: [{op: positive_int}]}
         description: {from: [description], reject_placeholder: true}
         admin_status: {from: [admin_status]}
@@ -473,6 +493,11 @@ host_classification:
       known_vendor: true
       match:
         model: {pattern: '\b(poweredge|proliant|primergy|thinksystem|system x|super server|superserver|(?:sys|as)-\d+[a-z0-9-]*|ucs [cb]\d+)\b'}
+    - placement: physical
+      role: server
+      match:
+        vendor: {pattern: 'supermicro'}
+        model: {pattern: '\bH8(?:DA8|DAR)(?:/|$|\b)'}
     - placement: physical
       role: workstation
       known_vendor: true

@@ -1,4 +1,4 @@
-# Nerdush AI runtime — 1.0.83
+# Nerdush AI runtime — 1.0.84
 
 The infrastructure inventory is the published Python `topology2.model.Snapshot`.
 `Topology2Repository` pins its generation and collection time. Startup collects and

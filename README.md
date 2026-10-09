@@ -1,6 +1,6 @@
 # Nerdush AI
 
-Version **1.0.83** reads infrastructure inventory directly from the resident
+Version **1.0.84** reads infrastructure inventory directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
@@ -31,7 +31,7 @@ The single configuration is `sources/config.yml`. Application YAML catalogues
 are under `sources/YAML/`; Git, GitHub, `container-files` and
 `sources/routing/nlp/` stay in place. NLP compilation artifacts share
 `/opt/nerdush/nlp/compiled/`. Static
-`topology.collectors` enables only `check_mk` by default. `ansible_facts`,
+`topology.collectors` currently enables `check_mk` and `ansible_facts`.
 `netconf`, `snmp`, `ssh` and `pfsense_config` can be enabled independently. All
 collectors are declared in `YAML/enrichment.yml` and run through shared adapters.
 Each host retains source-owned `sources` contributions and `resolution`

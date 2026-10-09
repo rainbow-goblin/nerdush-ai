@@ -281,6 +281,19 @@ def build_repository(settings: CheckmkSettings, query_limits: Topology2QuerySett
     """Load declarations once and reuse the existing socket, timeout and concurrency settings."""
     catalogue = load_catalogue(Path(__file__).resolve().parents[2] / "YAML/queries.yml")
     enricher = None
+    if topology_settings is not None and topology_settings.enrichment is not None:
+        zone = topology_settings.enrichment.checkmk_inventory_timezone
+        if zone is not None:
+            # Keep the cached shared catalogue untouched. Calendar timestamps
+            # were encoded in the inventory site timezone, not necessarily UTC.
+            from copy import deepcopy
+            from .catalogue import compile_catalogue
+            declaration = copy(catalogue.declaration)
+            declaration.normalization = deepcopy(catalogue.declaration.normalization)
+            for step in declaration.normalization["profiles"]["checkmk.bios"]["fields"]["date"]["steps"]:
+                if step["op"] == "iso_date":
+                    step["timezone"] = zone
+            catalogue = compile_catalogue(catalogue.document, declaration)
     check_mk_enabled = topology_settings.collectors.check_mk if topology_settings is not None else True
     if topology_settings is not None and topology_settings.enrichment is not None:
         from .enrichment import GraphEnricher

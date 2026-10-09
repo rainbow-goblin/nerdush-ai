@@ -1,4 +1,4 @@
-# Source-owned topology, 1.0.83
+# Source-owned topology, 1.0.84
 
 `YAML/enrichment.yml` declares the sources, adapter symbols, applicability,
 probe dependencies, acquisition operations and projection references.
@@ -40,7 +40,7 @@ Build-time working tables are released when the graph is sealed. The existing
 `host.extensions` and its read query path derive raw source views, including
 the historical `checkmk` key. New dumps serialize `sources` and `resolution`
 without an independent `extensions` copy. Export consumers must account for
-dump format 8 and schema version 13.
+dump format 8 and schema version 14.
 
 Acquisition yields a `BranchObservation`, then normalization and source
 reconciliation yield a `Fragment` for the existing `merge()` contract. Origins
@@ -65,7 +65,7 @@ dump importer or persisted identity restoration.
 
 ## Applicability and diagnostics
 
-From 1.0.83, schema applicability is checked before registration extractors and
+From 1.0.84, schema applicability is checked before registration extractors and
 remote projection normalization. Unknown platforms retain typed observations
 until classification becomes available; registration rechecks current and
 retained branches, and publication checks the final platform. Excluded branches
@@ -127,3 +127,46 @@ adapters return `(payload, complete, issues)`. The common executor owns source
 selection, concurrency, timeouts, failure isolation and projection dispatch.
 Transport-specific parsing remains Python. YAML is repository-controlled code
 configuration; it is not accepted from end-user query text.
+
+## Setup fact semantics and source comparisons
+
+Linux IPv4 objects, FreeBSD IPv4 lists, IPv6 lists and numeric text prefixes
+project to the same Address form. Reported netmasks are used only when no prefix
+is supplied; an invalid or missing prefix is a real network coverage gap. Port
+coverage is independent of address coverage, but a listed interface without a
+record cannot authorize clearing previous hardware ports. Scoped IPv6 source
+addresses retain their interface scope.
+
+CPU mappings declare platform applicability and variants. FreeBSD setup reports
+`processor_count` from the logical CPU count: it populates `vcpus`, with sockets
+and physical core topology left absent. Linux's separate socket/core/thread
+facts remain distinct. Speed -1 and placeholder MACs mean unavailable evidence;
+other malformed values remain visible issues.
+
+Reconciliation rules are declared in schema.yml: exact SMBIOS UUID byte-order
+equivalence, case-insensitive codenames, named OS product families and numeric
+version-prefix equivalence only within `os.version`. Full product names with
+different numeric releases and actual kernel/component changes still conflict.
+Preferred canonical values and both source patches keep their provenance. A
+truly different hardware UUID still quarantines the source patch; its sanitized
+current raw capture, capture timestamps and explicit identity conflict remain
+available for auditing.
+
+Ansible declares `raw_selection: declared`: unselected user/runtime/environment
+facts are intentional exclusions, not failed preservation. Safe selected facts
+still retain their actual types, and malformed selected data is diagnosed.
+
+Calendar BIOS dates normalize declared four/two-digit-year formats to ISO text.
+`topology.enrichment.checkmk_inventory_timezone` specifies the timezone in which
+the Checkmk site encoded numeric calendar dates. This deployment declares
+`Asia/Jerusalem`; another site must declare its own zone. Omitting the setting
+preserves historical UTC decoding. It affects BIOS calendar dates only, never
+source capture timestamps. Genuine release-date changes still conflict.
+
+System form factor is projected into Server from Checkmk's hardware/chassis
+subtree even where the appliance Chassis kind is inapplicable. Product/model
+role evidence takes precedence over packaging-only roles, while conflicting
+product roles and physical/guest observations remain visible. The Supermicro
+H8DA8/H8DAR model family is declared as server equipment; no host-name rules
+are used. A refresh can revise a retained packaging-only role from new model
+evidence.

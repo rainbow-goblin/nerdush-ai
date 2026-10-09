@@ -42,10 +42,10 @@ def _integer(value: Any) -> bool:
 
 
 def _project(tree: Any, subtree: str, kind: str, profile: str, declaration: Declaration | None,
-             *, supplement: dict | None = None, supplement_issues: tuple[str, ...] = ()) -> Collection:
+             *, supplement: dict | None = None, supplement_issues: tuple[str, ...] = (), source_row=None) -> Collection:
     """Delegate source field names and transformations to the shared normalizer."""
 
-    result = normalize(ipairs(tree, subtree), kind, declaration, source=profile)
+    result = normalize(ipairs(tree, subtree) if source_row is None else source_row, kind, declaration, source=profile)
     if declaration is None:
         from .merge import default_declaration
         declaration = default_declaration()
@@ -74,7 +74,10 @@ def _project(tree: Any, subtree: str, kind: str, profile: str, declaration: Decl
 def server(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
     """Assemble independently normalized system and BIOS observations."""
 
-    result = _project(tree, subtree, "Server", "checkmk.server", declaration)
+    # SMBIOS packaging belongs to the system product even on platforms where
+    # the network-appliance Chassis form is intentionally inapplicable.
+    result = _project(tree, subtree, "Server", "checkmk.server", declaration,
+                      source_row={**ipairs(tree, subtree), "_chassis": ipairs(tree, "hardware/chassis")})
     value = dict(result.value or {})
     bios = _project(tree, "software/bios", "Bios", "checkmk.bios", declaration)
     if bios.value:

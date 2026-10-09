@@ -20,6 +20,7 @@ from fractions import Fraction
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 if TYPE_CHECKING:
     from .schema import Declaration
@@ -28,6 +29,7 @@ OPERATIONS = frozenset({
     "interface_name", "basename", "iso_date", "uuid", "map", "scale", "ratio",
     "positive_int", "nonnegative_int", "reject_prefix", "lower", "mac",
     "parse_int", "multiply_by", "last_text", "remote_mount_path",
+    "unavailable",
 })
 _MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
 _MISSING = object()
@@ -99,6 +101,10 @@ def normalize(
         mapped = {}
         record_path = f"{path or kind}.{key}" if key else path or kind
         for name, rule in profile.get("fields", {}).items():
+            if rule.get("platforms") and platform not in rule["platforms"]:
+                continue
+            rule = next((variant for variant in rule.get("variants", [])
+                         if platform in variant["platforms"]), rule)
             if name not in declaration.kinds[kind]["fields"]:
                 continue
             selected = _select(value, rule, rules, issues, excluded, f"{record_path}.{name}")
@@ -169,6 +175,10 @@ def _operation(value: Any, spec: dict, row: dict, rules: dict) -> Any:
     """Run one allow-listed operation, with exact numeric conversion by default."""
 
     operation = spec["op"]
+    if operation == "unavailable":
+        if value in spec["values"]:
+            raise _Unavailable("source reports an unavailable value")
+        return value
     if operation == "parse_int":
         if type(value) is int:
             return value
@@ -214,10 +224,17 @@ def _operation(value: Any, spec: dict, row: dict, rules: dict) -> Any:
         return path
     if operation == "iso_date":
         if type(value) in (int, float) and math.isfinite(value):
-            return datetime.fromtimestamp(value, UTC).date().isoformat()
+            return datetime.fromtimestamp(value, ZoneInfo(spec["timezone"]) if spec.get("timezone") else UTC).date().isoformat()
         text = clean(value)
         if not text:
             raise ValueError("invalid date")
+        for pattern in spec.get("formats", []):
+            try:
+                return datetime.strptime(text, pattern).date().isoformat()
+            except ValueError:
+                continue
+        if spec.get("formats"):
+            raise ValueError("date does not match declared calendar formats")
         return text
     if operation == "uuid":
         parsed = UUID(clean(value))

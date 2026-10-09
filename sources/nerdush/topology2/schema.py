@@ -12,6 +12,7 @@ import ipaddress
 import math
 import re
 from copy import deepcopy
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -232,26 +233,39 @@ class Declaration:
                 raise ValueError("invalid reconciliation policy")
             for policy in reconciliation.get("equivalence", []):
                 if (not isinstance(policy.get("field"), str)
-                        or policy.get("op") not in {"casefold", "quantized"}
+                        or policy.get("op") not in {"casefold", "quantized", "uuid_byte_order", "version_prefix", "product_family"}
                         or (policy["op"] == "quantized" and
                             (type(policy.get("resolution")) is not int or policy["resolution"] <= 0
                              or not isinstance(policy.get("coarser_source"), str)))):
                     raise ValueError("invalid equivalence policy")
+                if policy["op"] == "product_family":
+                    if not isinstance(policy.get("patterns"), list) or not policy["patterns"]:
+                        raise ValueError("product_family needs declared patterns")
+                    for pattern in policy["patterns"]:
+                        re.compile(pattern)
             for name, profile in rules.get("profiles", {}).items():
                 kinds = profile.get("kinds")
                 if not isinstance(kinds, list) or not kinds or set(kinds) - set(self.kinds):
                     raise ValueError(f"{name}: unknown target kinds")
                 fields = {field for kind in kinds for field in self.kinds[kind]["fields"]}
                 selections = list(profile.get("fields", {}).values())
+                for selection in list(selections):
+                    selections.extend(selection.get("variants", []))
                 if set(profile.get("fields", {})) - fields:
                     raise ValueError(f"{name}: unknown destination fields")
                 if "key" in profile:
                     selections.append(profile["key"])
                 for selection in selections:
                     if not isinstance(selection, dict) or set(selection) - {
-                        "from", "steps", "default", "fallback", "reject_placeholder", "candidate",
+                        "from", "steps", "default", "fallback", "reject_placeholder", "candidate", "platforms", "variants",
                     }:
                         raise ValueError(f"{name}: invalid selection rule")
+                    if "platforms" in selection and (not isinstance(selection["platforms"], list)
+                            or not selection["platforms"] or any(item not in self.kinds["Host"]["fields"]["platform"]["values"] for item in selection["platforms"])):
+                        raise ValueError(f"{name}: invalid selection platforms")
+                    if "variants" in selection and (not isinstance(selection["variants"], list)
+                            or any(not isinstance(item, dict) or not item.get("platforms") for item in selection["variants"])):
+                        raise ValueError(f"{name}: variants need platform selectors")
                     aliases = selection.get("from", [])
                     if not isinstance(aliases, list) or any(not isinstance(x, str) for x in aliases):
                         raise ValueError(f"{name}: aliases must be strings")
@@ -261,6 +275,16 @@ class Declaration:
                         op = step["op"]
                         if op == "map" and not isinstance(step.get("values"), dict):
                             raise ValueError(f"{name}: map needs values")
+                        if op == "unavailable" and not isinstance(step.get("values"), list):
+                            raise ValueError(f"{name}: unavailable needs values")
+                        if op == "iso_date" and "timezone" in step:
+                            try:
+                                ZoneInfo(step["timezone"])
+                            except (ZoneInfoNotFoundError, ValueError, TypeError) as exc:
+                                raise ValueError(f"{name}: invalid calendar timezone") from exc
+                        if op == "iso_date" and "formats" in step and (not isinstance(step["formats"], list)
+                                or any(not isinstance(item, str) or not item for item in step["formats"])):
+                            raise ValueError(f"{name}: date formats must be strings")
                         if op in {"ratio", "multiply_by"} and not isinstance(step.get("by"), str):
                             raise ValueError(f"{name}: ratio needs a source divisor")
                         if op == "reject_prefix" and not isinstance(step.get("prefixes"), list):
