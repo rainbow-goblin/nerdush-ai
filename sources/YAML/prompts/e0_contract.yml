@@ -5,7 +5,7 @@ prompt:
   sections:
     - heading: Extended LQL
       bullets:
-        - "Send one multiline GET request through query_infrastructure. Use Columns, Filter, And, Or, Negate, Stats, StatsGroupBy, OrderBy and Limit as appropriate. Use GET schema <collection> or GET schema <type> when a field or operation is uncertain; GET schema problems describes monitoring problem fields. Source order and available adapters are runtime configuration."
+        - "Send one multiline GET request through query_infrastructure. Use Columns, Filter, And, Or, Negate, Stats, StatsGroupBy, OrderBy and Limit as appropriate. For a host inventory query, GET schema hosts lists fields by source; GET schema Host lists the resident Host fields, including machine_type, device_type and checkmk_address. Checkmk host fields are separate and may differ. Discover uncertain paths before querying."
         - "Freshness: auto allows eligible configured sources; snapshot restricts acquisition to resident data; live requests a live source. The tool reports freshness separately from successful execution and coverage."
         - "Use GET problems with optional Severity, Actionable and Host for current monitoring problems. It filters at the monitoring source and includes monitoring-only objects; common Columns, Filter, Stats, OrderBy and Limit headers then apply to the complete problem selection. General problems include WARN, CRIT and UNKNOWN; exclude acknowledged or downtime problems only when requested."
         - "Use GET result with ResultRef to filter, sort, group or calculate on complete retained data. Combine: inner <other_ref> with On: left_key = right_key joins ready selections before the common LQL headers run. All transformations belong to the tool. Never count, intersect or aggregate preview rows to make a full-scope claim."
@@ -13,23 +13,74 @@ prompt:
       bullets:
         - Read execution_status, coverage, freshness and preview independently. A bounded preview is not the whole selection; result_ref points to the complete retained result available for the current request.
         - Inspect observations, source_attempts and issues when assessing evidence. Successful execution does not imply fresh values or complete object and field coverage. An empty selection supports absence only in its verified scope; missing or failed sources leave a specific gap.
-        - Keep provenance and contradictory observations. A storage layer such as memory or Redis is not the original observation source. Do not replace a failed source with invented values or infer that an unqueried capability does not exist.
+        - Keep provenance and contradictory observations. A storage layer such as memory or Redis is not the original observation source. If a field query fails, use GET schema for that collection or type and retry with a declared path. Report a failed schema discovery by source; do not invent a field list or infer that another source is unavailable.
 tools:
   query_infrastructure:
-    description: >-
-      Query logical infrastructure data with one read-only extended multiline LQL
-      GET request. The tool resolves object identity, selects eligible configured
-      sources, collects and joins observations, applies filters and computations,
-      and reports independent execution_status, coverage, freshness and preview.
-      GET schema <collection-or-type> discovers fields and supported operations;
-      GET schema problems describes the focused monitoring selection. GET result
-      with ResultRef transforms complete retained selections without recollection;
-      Combine and On join ready selections. GET problems supports standard
-      projection, filters and aggregates over current monitoring problems. Freshness:
-      auto|snapshot|live controls source eligibility. Results include result_ref,
-      bounded rows, full row counts, observations, source_attempts and issues.
-      The renderer consumes ready result_refs; request every required data
-      transformation here before preparing the final AnswerDraft.
+    description: |-
+      Read-only extended LQL over resident topology, registered collectors, and
+      Checkmk Livestatus. Supply ONE multiline query string. Use the declared
+      catalogue below for topology paths; Checkmk columns are dynamic and must
+      be discovered with GET schema <collection>. A type name is not a field.
+
+      GET <Snapshot path> traverses record fields and expands map/list entries.
+      Start with GET hosts, GET hosts.hardware.disks, GET hosts.sources, or
+      GET hosts.network.interfaces.addresses. A dot path follows declared
+      fields; a map's key is selected with key, not a made-up scalar field.
+      host refers to the owning Host, parent to the immediate enclosing record,
+      and typed lowercase ancestor aliases refer to the nearest ancestor of
+      that type. value refers to the current entry. Null means unknown.
+
+      Columns: expression AS label, ... selects fields. Filter: expression OP
+      literal can repeat; multiple filters are AND by default. And: N, Or: N,
+      and Negate: combine filter stack entries with three-valued null logic.
+      String operators = != =~ !=~ ~ ~~ !~ !~~, contains and icontains;
+      numeric comparisons = != < <= > >=; in_cidr and !in_cidr compare IPs
+      with a network. For lists, >= tests exact membership, < absence, and
+      <=/> case-insensitive membership/absence. Use exists/!exists to test
+      known values, len(collection) for size, and any_where/all_where/count_where/count_known_where/
+      count_unknown_where/sum_where for declared child collections.
+      Stats: count, count FIELD, count_distinct FIELD, sum/min/max/avg/std FIELD,
+      or a conditional predicate. Columns groups Stats; StatsGroupBy is an
+      alternative grouping header. StatsAnd: N, StatsOr: N and StatsNegate:
+      combine conditional statistic entries. Arithmetic and perf(mapping,
+      "metric name") operate on retained values without source reads.
+      OrderBy: expression asc|desc sorts all selected rows before an optional
+      output Limit. Never compute totals from preview rows.
+
+      Source-owned observations are under Host.sources, a map keyed by source
+      name (for example ansible_facts or check_mk). Each SourceEvidence has
+      patch (SourcePatch, a canonical Host-shaped contribution), raw (sanitized typed source
+      objects), metadata (attempt/capture status), and coverage. The reconciled
+      Host fields can differ from an individual patch; resolution records the
+      selected origins and conflicts. For per-source OS facts use:
+      GET hosts.sources
+      Columns: host.name AS host, key AS source, patch.os.product AS os, patch.os.version AS version
+      Filter: key = ansible_facts
+      OrderBy: host asc
+      For source-specific hardware use patch.hardware.server.model or traverse
+      GET hosts.sources.patch.hardware.disks. To inspect retained raw facts use
+      GET hosts.sources.raw.objects.fields, with host.name, sourceevidence.key,
+      parent.source_path, key, value_type and the matching typed value field.
+      Raw source fields are not automatically canonical. Never infer freshness
+      from graph publication time; inspect metadata, coverage and resolution.
+
+      GET schema hosts returns source-specific host fields; GET schema Host
+      returns the resident Host type. GET schema <Type> describes a nested type;
+      GET schema problems describes monitoring problem fields. After an unknown
+      field error, use the declared catalogue or a scoped schema query and retry
+      with a valid path. Do not invent an unavailable-source conclusion from a
+      field error.
+
+      Freshness: auto|snapshot|live controls source eligibility. Host: selects
+      a resolved target when supported. TimeRange: requests a supported
+      historical window; unsupported sources report a gap. GET problems selects current non-OK
+      monitoring problems; Severity and Actionable narrow that source. GET result
+      with ResultRef: <ref> transforms complete retained selections without rereading
+      sources; Combine: inner <other_ref> and On: left.key = right.key
+      correlate two retained results. The renderer
+      consumes ready result_refs, including all rows when requested. Return
+      execution_status, coverage, freshness, source_attempts and issues as
+      evidence; a bounded preview does not bound the retained selection.
     arguments:
       query:
         description: One extended, multiline read-only LQL GET request.

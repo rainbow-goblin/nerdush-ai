@@ -21,6 +21,7 @@ class QuerySchema:
     def __init__(self, catalogue):
         """Copy static declarations without adding virtual monitoring aliases."""
         self.kinds = deepcopy(catalogue.declaration.kinds)
+        self.scalars = tuple(sorted(getattr(catalogue.declaration, "scalars", ())))
         for owner, aliases in getattr(catalogue.declaration, "query_aliases", {}).items():
             self.kinds[owner]["fields"].update(deepcopy(aliases))
         self.roots = self.kinds["Snapshot"]["fields"]
@@ -128,6 +129,29 @@ class QuerySchema:
             raise QueryError("unknown_schema_kind")
         return {"roots": self.roots, "kinds": {k: v for k, v in self.kinds.items() if not kinds or k in kinds},
                 "query_language": "topology-lql", "source": "topology", "query_complete": True}
+
+    def model_catalogue(self) -> str:
+        """Render every queryable record and field from the validated declaration.
+
+        This is a stable model-facing index, not a second maintained schema. It
+        includes generated projection kinds such as SourcePatch and query aliases,
+        while omitting private runtime fields that LQL cannot traverse.
+        """
+        lines = ["DECLARED TOPOLOGY TYPES (field:type; enum choices in brackets):"]
+        if self.scalars:
+            lines.append("Scalars: " + ", ".join(self.scalars))
+        for kind in sorted(self.kinds):
+            definition = self.kinds[kind]
+            summary = str(definition.get("description") or "").strip().replace("\n", " ")
+            fields = []
+            for name, field in sorted(definition["fields"].items()):
+                declared = str(field["type"])
+                choices = field.get("values")
+                if choices:
+                    declared += "[" + "|".join(map(str, choices)) + "]"
+                fields.append(f"{name}:{declared}")
+            lines.append(f"{kind}" + (f" — {summary}" if summary else "") + ": " + ", ".join(fields))
+        return "\n".join(lines)
 
     def description(self, *, page_size: int | None = None) -> str:
         """Publish a compact typed path catalogue and the direct query grammar."""
