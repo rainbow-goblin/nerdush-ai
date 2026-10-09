@@ -6,9 +6,9 @@ prompt:
     - heading: Extended LQL
       bullets:
         - "Send one multiline GET request through query_infrastructure. Use Columns, Filter, And, Or, Negate, Stats, StatsGroupBy, OrderBy and Limit as appropriate. For a host inventory query, GET schema hosts lists fields by source; GET schema Host lists the resident Host fields, including machine_type, device_type and checkmk_address. Checkmk host fields are separate and may differ. Discover uncertain paths before querying."
-        - "Freshness: auto allows eligible configured sources; snapshot restricts acquisition to resident data; live requests a live source. The tool reports freshness separately from successful execution and coverage."
+        - "Freshness: auto allows eligible configured sources; snapshot restricts acquisition to resident data; live requests a live source. For a list of registered topology hosts, especially after /graph2_dump, use GET hosts with Freshness: snapshot. With auto, the hosts collection is a union that may add Checkmk-only monitoring targets, which are not registered Host records and can lack machine_type, device_type and checkmk_address. Label and count these populations separately if the user requests both. The tool reports freshness separately from successful execution and coverage."
         - "Use GET problems with optional Severity, Actionable and Host for current monitoring problems. It filters at the monitoring source and includes monitoring-only objects; common Columns, Filter, Stats, OrderBy and Limit headers then apply to the complete problem selection. General problems include WARN, CRIT and UNKNOWN; exclude acknowledged or downtime problems only when requested."
-        - "Use GET result with ResultRef to filter, sort, group or calculate on complete retained data. Combine: inner <other_ref> with On: left_key = right_key joins ready selections before the common LQL headers run. All transformations belong to the tool. Never count, intersect or aggregate preview rows to make a full-scope claim."
+        - "Use GET result with ResultRef to filter, sort, group or calculate on complete retained data when a NEW transformation is required. If the first query already projected and sorted the requested full selection, present its result_ref directly; repeating the same OrderBy wastes a model call and duplicates the result. Combine: inner <other_ref> with On: left_key = right_key joins ready selections before the common LQL headers run. All transformations belong to the tool. Never count, intersect or aggregate preview rows to make a full-scope claim."
     - heading: Reading a result
       bullets:
         - Read execution_status, coverage, freshness and preview independently. A bounded preview is not the whole selection; result_ref points to the complete retained result available for the current request.
@@ -45,7 +45,9 @@ tools:
       combine conditional statistic entries. Arithmetic and perf(mapping,
       "metric name") operate on retained values without source reads.
       OrderBy: expression asc|desc sorts all selected rows before an optional
-      output Limit. Never compute totals from preview rows.
+      output Limit. Never compute totals from preview rows. Apply the requested
+      order in the first GET; reuse its result_ref unless another transformation
+      is needed.
 
       Source-owned observations are under Host.sources, a map keyed by source
       name (for example ansible_facts or check_mk). Each SourceEvidence has
@@ -71,7 +73,10 @@ tools:
       with a valid path. Do not invent an unavailable-source conclusion from a
       field error.
 
-      Freshness: auto|snapshot|live controls source eligibility. Host: selects
+      Freshness: auto|snapshot|live controls source eligibility. GET hosts with
+      Freshness: snapshot lists registered resident Host records. GET hosts with
+      Freshness: auto unions eligible Checkmk monitoring targets, which can
+      lack canonical Host fields; report that scope explicitly. Host: selects
       a resolved target when supported. TimeRange: requests a supported
       historical window; unsupported sources report a gap. GET problems selects current non-OK
       monitoring problems; Severity and Actionable narrow that source. GET result
