@@ -1,6 +1,8 @@
 """Resolve complete typed record views without guessing aliases or discarding fields."""
 from __future__ import annotations
 
+from nerdush.observations.lineage import inherited_evidence
+
 
 def record_view(rows: list[dict]) -> tuple[list[dict], str]:
     """Unwrap a sole coherent record projection, including saved-result wrappers.
@@ -42,3 +44,22 @@ def projected_semantics(result: dict) -> dict:
     for key in path.split(".") if path else []:
         metadata = metadata.get(key, {}).get("record_fields", {})
     return metadata
+
+
+def record_result(result: dict) -> dict:
+    """Expose sole record fields with their original evidence and unchanged rows.
+
+    A source result reference must not make the procedure loader reload the
+    unprojected shape. The owning procedure assigns source_result_ref instead.
+    """
+    rows, path = record_view(result.get("rows", []))
+    projected = {**result, "rows": rows, "columns": list(dict.fromkeys(key for row in rows for key in row))
+                 if rows else result.get("columns", []), "column_semantics": projected_semantics(result)}
+    if path:
+        contract = result.get("observations", {})
+        projected["observations"] = {**contract, "row_overrides": {
+            str(index): {"cells": {key: {"evidence_ids": inherited_evidence(contract, index, path + "." + key)}
+                                   for key in row}}
+            for index, row in enumerate(rows)}}
+    projected.pop("result_ref", None)
+    return projected

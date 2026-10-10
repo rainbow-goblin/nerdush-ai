@@ -123,6 +123,8 @@ def selection_context(archive: dict) -> dict:
                          "column_paths": result.get("column_paths", {}),
                          "request_contract": result.get("request_contract", {}),
                          "column_semantics": result.get("column_semantics", {}),
+                         "grouping": result.get("grouping", {}),
+                         "detail_columns": result.get("group_details", {}).get("source", {}).get("columns", []),
                          "column_metadata": result.get("observations", {}).get("columns", {}),
                          "collected_at": result.get("collected_at"),
                          "observed_at": result.get("observed_at"),

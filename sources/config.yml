@@ -44,6 +44,8 @@ telegram:
     # Factor a shared namespace/path prefix only when needed to fit the grid.
     # 0 disables this lossless display transformation; full values stay in Details.
     compact_table_common_prefix_min_chars: 6
+    # Keep short data rows in one grid; long captions may wrap within their column.
+    compact_table_wrap_headers: true
   concurrent_updates: 8
   # Durable idempotency window for repeated Telegram webhook/poll updates.
   update_dedup_ttl_seconds: 86400

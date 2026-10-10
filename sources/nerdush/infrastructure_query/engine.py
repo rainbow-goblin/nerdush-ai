@@ -466,8 +466,10 @@ class InfrastructureQueryService:
         return self.standard.normalize_result(preview)
 
     async def finalize_answer(self, draft, *, scope: str):
-        """Keep historical final-view requests inside private acquisition compatibility."""
+        """Execute declared saved-result views; presentation receives only materialized data."""
         draft = self.standard.normalize_answer(draft.model_dump() if hasattr(draft, "model_dump") else draft)
+        from .grouping import materialize_groupings
+        draft = await materialize_groupings(self, draft, scope=scope)
         for diagnostic in list(draft.diagnostics):
             if diagnostic.code != "legacy_query" or not isinstance(diagnostic.value, str):
                 continue

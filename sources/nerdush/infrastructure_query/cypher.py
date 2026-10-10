@@ -141,9 +141,25 @@ class CypherRequest:
             return {"rows": [{"catalog": detail}], "columns": ["catalog"], "query_complete": True,
                     "coverage": {"objects": "complete", "fields": "complete", "predicates": "complete"}}
         if name == "topology.result":
-            if len(args) != 1 or not isinstance(args[0], str):
+            if not 1 <= len(args) <= 2 or not isinstance(args[0], str):
                 raise QueryError("topology.result_requires_reference")
-            return service.result(args[0], scope=self.scope)
+            options = options_map(args[1] if len(args) == 2 else {}, {"record_view", "details"})
+            if any(type(value) is not bool for value in options.values()):
+                raise QueryError("invalid_result_view_options")
+            result = service.result(args[0], scope=self.scope)
+            if options.get("details"):
+                result = result.get("group_details", {}).get("source")
+                if result is None:
+                    raise QueryError("result_has_no_group_details")
+            if options.get("record_view"):
+                from nerdush.presentation.records import record_result
+                result = record_result(result)
+            elif options.get("details"):
+                result = dict(result)
+                result.pop("result_ref", None)
+            if options.get("record_view") or options.get("details"):
+                result["source_result_ref"] = args[0]
+            return result
         if name == "infrastructure.schema":
             if len(args) != 1 or not isinstance(args[0], str):
                 raise QueryError("infrastructure.schema_requires_collection")
@@ -274,7 +290,7 @@ class CypherRequest:
             for source in item.get("source_attempts", []))) or (["resident"] if self.uses_resident else [])
         result["source_backed"] = self.uses_resident or any(
             item.get("source_backed", bool(item.get("source_attempts"))) for item in self.inputs)
-        result["source_dependencies"] = [{"result_ref": item.get("result_ref"), "source": item.get("source")}
+        result["source_dependencies"] = [{"result_ref": item.get("result_ref", item.get("source_result_ref")), "source": item.get("source")}
                                          for item in self.inputs]
         result["metric_coverage"] = {host: metrics for item in self.inputs for host, metrics in item.get("metric_coverage", {}).items()}
         result["request_contract"] = getattr(self.service.graph, "request_requirements", {}).get(self.scope, {})

@@ -136,12 +136,30 @@ the query, not manual addition
 in model prose. This binds declared facts to evidence; it does not semantically
 validate every arbitrary sentence written by the model.
 
-Model transformations run in `query_infrastructure` before final presentation:
+General model transformations run in `query_infrastructure` before final presentation:
 use Cypher `WHERE`, `ORDER BY`, aggregates and explicit `LIMIT`. A complete
 retained selection can be transformed with `CALL topology.result($ref) YIELD row`.
 An already suitable selection is referenced directly. Executable
 `presentation.query` is not part of the model schema. Legacy `GET result` and
 final-view helpers remain available to compatibility consumers.
+
+Owner overviews can also declare `presentation.result_groupings` per selected
+reference. Its keys specify the requested row entity; aggregate declarations
+specify existing operands and supported operations. The runtime validates these
+against the full saved input, compiles quoted identifiers into saved-result
+Cypher, and materializes the view before final-answer validation. Invalid
+declarations use the existing bounded repair path. No new source or model call
+is needed for a valid declaration. The renderer receives computed rows and does
+not infer the grouping from captions or question patterns.
+
+The grouped selection embeds its complete input and group membership in
+`group_details`. Session archival therefore preserves the original records
+even after intermediate references are released. Details exposes the original
+records for the displayed groups; its cursor still counts overview groups.
+`facts.selected_rows` counts groups and `facts.input_rows` counts original
+records. Null operands, input selection limits, coverage and original observation
+times retain their existing Cypher semantics. Configured retained-result and
+session byte bounds also apply to the embedded originals.
 
 Infrastructure tool delivery preserves execution, availability, coverage,
 freshness, preview, references and columns under budget reduction. After
@@ -229,8 +247,12 @@ a bounded batch; unchanged notices are not sent again.
 
 The operator's `telegram.reply_table_width_chars` is a literal-grid budget,
 shipped as 32. Wider projections use native wrapping records; no horizontal
-column panels are emitted, even for preserved-column comparisons. Under
-`telegram.delivery`, compact_table_columns and compact_table_cell_chars control
+column panels are emitted, even for preserved-column comparisons.
+`telegram.delivery`, `compact_table_wrap_headers: true` permits long captions
+to wrap within their own column when the complete data rows fit the budget.
+Data rows are not split or truncated by caption wrapping. Set it to false to
+use the existing wrapping-record fallback when natural caption width is too large.
+`telegram.delivery.compact_table_columns` and `compact_table_cell_chars` control
 the initial wide-record overview. All original cells remain in PendingReply.
 A localized Details button/notice offers extra fields and complete values for the
 latest delivered page. Details keeps the row cursor unchanged and expands future

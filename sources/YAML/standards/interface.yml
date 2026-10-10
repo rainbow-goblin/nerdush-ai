@@ -37,6 +37,14 @@ enums:
   - code
   - card
   - steps
+  grouping_operation:
+  - count_rows
+  - count_distinct
+  - collect_distinct
+  - sum
+  - min
+  - max
+  - avg
   presentation_purpose:
   - overview
   - list
@@ -255,6 +263,31 @@ schemas:
         type: string
         enum: display_unit
         nullable: true
+  GroupAggregate:
+    extends: Column
+    fields:
+      field:
+        type: string
+        empty: true
+        description: Existing input column key. Empty only for count_rows. Count distinct component identifiers within each owner; collect_distinct retains known models or categories without repeating them.
+      operation:
+        type: string
+        enum: grouping_operation
+        required: true
+  ResultGrouping:
+    fields:
+      keys:
+        type: array
+        items:
+          ref: Column
+        empty: true
+        description: Nonempty grouping keys from the full retained input. These define the requested row entity, such as host for an overview by host or host and model for a breakdown by model.
+      aggregates:
+        type: array
+        items:
+          ref: GroupAggregate
+        empty: true
+        description: Explicit output aggregates. Each key is a unique output alias; its field is an input key. Empty selects distinct groups only.
   Presentation:
     fields:
       kind:
@@ -297,6 +330,12 @@ schemas:
           type: string
         empty: true
         description: Optional headings per selected result_ref; transport maps as key/value entries.
+      result_groupings:
+        type: map
+        values:
+          ref: ResultGrouping
+        empty: true
+        description: Optional grouped overview per selected result_ref, transported as key/value entries. Runtime executes validated Cypher on the full saved input before final validation, with no source read. The declared keys and aggregates are the exact overview columns; original input rows remain available through Details. Choose keys for the entity requested by the user; component identifiers belong in aggregate operands or Details unless individual components are requested.
       purpose:
         type: string
         enum: presentation_purpose

@@ -105,6 +105,20 @@ aggregate. Schema-declared record-kind metadata distinguishes actual typed recor
 from ordinary maps, including saved-result aliases. Display overview paths and units
 are operator configuration in [`YAML/presentation/answers.yml`](../YAML/presentation/answers.yml).
 
+`Presentation.result_groupings` declares an owner overview over each selected
+full result. The shared terminal schema owns grouping keys, aggregate operands
+and operations. Runtime validates and materializes it through the existing
+saved-result Cypher path before final-answer checks; it is not executable query
+text authored inside the final answer. The complete input remains in Details.
+
+`CALL topology.result($ref, {record_view: true})` unwraps a sole coherent typed
+record and exposes its fields with original cell evidence. The default procedure
+continues to return the original shape. For a grouped overview,
+`CALL topology.result($ref, {details: true, record_view: true})` reads the embedded
+original records without source acquisition. Unknown options, non-boolean
+option values and Details on a selection without embedded originals fail
+explicitly. Grouping a limited selection does not establish a global count.
+
 ## Local saved-result combinations
 
 Inner join (many matches retained):

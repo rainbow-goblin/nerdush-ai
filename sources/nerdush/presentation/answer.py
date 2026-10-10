@@ -19,7 +19,7 @@ from nerdush.infrastructure_query.declaration import InfrastructureDeclaration
 from nerdush.message_formats import MessageFormats
 from nerdush.presentation.delivery import RenderedAnswer, TablePolicy
 from nerdush.presentation.observations import observation_notes
-from nerdush.presentation.records import record_view
+from nerdush.presentation.records import projected_semantics, record_view
 from nerdush.presentation.overview import overview_projection
 from nerdush.presentation.selection import selected_row_references, selected_rows_visible
 from nerdush.presentation.units import BYTE_FACTORS as _BYTE_FACTORS
@@ -128,6 +128,8 @@ class _Values:
         self.exact_columns = set()
         self.precision = {}
         self.column_semantics = {}
+        self.detail_headers = ()
+        self.detail_rows = ()
 
     def compact(self, value: object, *, summarize: bool = False) -> str:
         """Inline a projection; group repeated structures outside explicit details."""
@@ -319,7 +321,7 @@ def _render_rows(
         return values.formats.label("observations.no_rows", values.language)
     if not columns:
         return values.formats.render("answers.hidden_rows", count=len(rows))
-    monitoring = _monitoring_rows(rows, columns)
+    monitoring = None if values.detail_rows else _monitoring_rows(rows, columns)
     if monitoring is not None:
         rows = monitoring
         formats = values.formats
@@ -448,7 +450,8 @@ def _render_rows(
         return values.formats.separators["line"].join(lines)
     if kind == "table":
         values.table_policies.append(TablePolicy(tuple(c.label for c in columns), len(rows), constants,
-                                                presentation.preserve_columns or presentation.purpose == "comparison"))
+                                                presentation.preserve_columns or presentation.purpose == "comparison",
+                                                values.detail_headers, values.detail_rows))
         lines = [
             values.formats.render(
                 "answers.table_row",
@@ -769,7 +772,22 @@ def render_answer(
             ]
             if presentation.result_titles.get(reference):
                 blocks.append(presentation.result_titles[reference])
+            details = result.get("group_details", {})
+            if details:
+                source = details["source"]
+                detail_source = record_view(source.get("rows", []))[0]
+                detail_keys = list(dict.fromkeys(key for row in detail_source for key in row))
+                detail_columns = _display_columns(_default_columns(detail_keys, values.settings, language, values.column_type),
+                                                  detail_source, presentation.show_references)
+                metadata = values.column_semantics
+                values.column_semantics = projected_semantics(source)
+                rendered_details = [tuple(values.cell(_visible(row.get(column.key), presentation.show_references, values.formats), column)
+                                          for column in detail_columns) for row in detail_source]
+                values.column_semantics = metadata
+                values.detail_headers = tuple(column.label for column in detail_columns)
+                values.detail_rows = tuple(tuple(rendered_details[index] for index in members) for members in details["members"])
             blocks.append(_render_rows(rows, columns, presentation, values))
+            values.detail_headers, values.detail_rows = (), ()
         for name, summary in result.get("summaries", {}).items():
             if not summary:
                 continue

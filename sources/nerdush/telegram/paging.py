@@ -75,8 +75,9 @@ def _display_width(value: str) -> int:
 def _compact_projection(headers, rows, formats, policy, width_chars):
     """Measure a complete retained table before hiding fields or factoring identifiers."""
     all_columns = tuple(range(len(headers)))
+    missing_values = {"", formats.unknown_value, *formats.labels["answers.not_reported"].values()}
     empty = tuple(index for index in all_columns
-                  if all(value[index] in {"", formats.unknown_value} for value in rows))
+                  if all(value[index] in missing_values for value in rows))
     meaningful = tuple(index for index in all_columns if index not in empty)
     candidates = meaningful if meaningful and policy.compact_table_hide_empty_columns else all_columns
     candidate_width = sum(max(_display_width(value) for value in
@@ -91,7 +92,7 @@ def _compact_projection(headers, rows, formats, policy, width_chars):
     if width > width_chars and policy.compact_table_common_prefix_min_chars:
         options = []
         for index in columns:
-            values = [row[index] for row in rows if row[index] not in {"", formats.unknown_value}]
+            values = [row[index] for row in rows if row[index] not in missing_values]
             if len(set(values)) < 2 or any("\n" in value or "<br>" in value for value in values):
                 continue
             common = commonprefix(values)[:policy.compact_table_cell_chars]
@@ -114,11 +115,29 @@ def _compact_projection(headers, rows, formats, policy, width_chars):
     return columns, tuple(sorted(prefixes)), hidden_empty, compact
 
 
+def _header_lines(value, width):
+    """Wrap captions inside their own columns without clipping data or Unicode."""
+    lines = []
+    while _display_width(value) > width:
+        used, boundary = 0, 0
+        for index, char in enumerate(value):
+            used += _display_width(char)
+            if used > width:
+                break
+            boundary = index + 1
+        split = value.rfind(" ", 0, boundary + 1)
+        boundary = split if split > 0 else max(1, boundary)
+        lines.append(value[:boundary].rstrip())
+        value = value[boundary:].lstrip()
+    return [*lines, value]
+
+
 def render_table(headers: list[str], rows: list[list[str]], *, start: int, total: int,
                  width_chars: int, chunk_size: int, language: str,
                  cell_max_chars: int = 600, formats: MessageFormats | None = None,
                  shared_host: str | None = None,
-                 shared_fields: list[tuple[int, str]] | None = None) -> list[str]:
+                 shared_fields: list[tuple[int, str]] | None = None,
+                 wrap_headers: bool = True) -> list[str]:
     """Keep a narrow grid or switch complete rows to native wrapping records."""
     formats = formats or default_message_formats()
     if formats.table_rendering.layout == "auto":
@@ -129,7 +148,7 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
             """Apply the existing literal-grid transport only to selected compact columns."""
             return render_table(selected_headers, selected_rows, start=start + offset, total=total,
                 width_chars=width_chars, chunk_size=limit, language=language,
-                cell_max_chars=cell_max_chars, formats=grid_formats)
+                cell_max_chars=cell_max_chars, formats=grid_formats, wrap_headers=wrap_headers)
         return render_adaptive_table(headers, rows, formats=formats, chunk_size=chunk_size,
                                      language=language, total=total, grid=grid, shared_host=shared_host,
                                      shared_fields=shared_fields or [])
@@ -150,28 +169,46 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
         return pieces
     headers = [value.strip() for value in headers]
     original_rows = [[value.strip() for value in row] for row in rows]
-    natural_width = sum(max(_display_width(value) for value in [header, *(row[index] for row in original_rows)])
-                        for index, header in enumerate(headers)) + 2 * max(0, len(headers) - 1)
-    if natural_width > width_chars or any("<br>" in value or "\n" in value for row in original_rows for value in row):
+    natural_widths = [max(_display_width(value or formats.unknown_value) for value in
+                         [header, *(row[index] for row in original_rows)]) for index, header in enumerate(headers)]
+    data_widths = [max([1, *(_display_width(row[index] or formats.unknown_value) for row in original_rows),
+                       *(_display_width(char) for char in header)]) for index, header in enumerate(headers)]
+    separators = 2 * max(0, len(headers) - 1)
+    widths = list(natural_widths)
+    if sum(widths) + separators > width_chars and wrap_headers and sum(data_widths) + separators <= width_chars:
+        widths = data_widths
+        while sum(widths) + separators < width_chars:
+            candidates = [index for index in range(len(headers)) if widths[index] < natural_widths[index]]
+            if not candidates:
+                break
+            selected = max(candidates, key=lambda index: natural_widths[index] - widths[index])
+            widths[selected] += 1
+    if sum(widths) + separators > width_chars or any("<br>" in value or "\n" in value for row in original_rows for value in row):
         return render_mobile_table(headers, original_rows, formats=formats, chunk_size=chunk_size)
     rows = original_rows
     panels = [list(range(len(headers)))]
     name, of, *_ = labels(language, formats)
     pieces: list[str] = []
     for columns in panels:
-        widths = [max(_display_width(value) for value in
-                      [headers[column], *(row[column] or formats.unknown_value for row in rows)]) for column in columns]
+        column_widths = [widths[column] for column in columns]
 
         def wrapped(values: list[str]) -> list[str]:
             # Natural widths already fit. Keep each value intact, including
             # combining characters, and pad using its actual display width.
             return [formats.separators["grid_cells"].join(
                 formats.render("grid.cell", value=values[column] or formats.unknown_value,
-                    padding=formats.separators["grid_padding"] * max(0, widths[index] -
+                    padding=formats.separators["grid_padding"] * max(0, column_widths[index] -
                         _display_width(values[column] or formats.unknown_value)))
                 for index, column in enumerate(columns)).rstrip()]
 
-        heading = wrapped(headers) + [formats.render("grid.separator", line=formats.separators["grid_cells"].join( (formats.separators["grid_border"] * width for width in widths)))]
+        header_parts = [_header_lines(headers[column], column_widths[index]) for index, column in enumerate(columns)]
+        heading = [formats.separators["grid_cells"].join(formats.render("grid.cell",
+            value=(part[line] if line < len(part) else ""),
+            padding=formats.separators["grid_padding"] * max(0, column_widths[index] -
+                _display_width(part[line] if line < len(part) else ""))) for index, part in enumerate(header_parts)).rstrip()
+            for line in range(max(map(len, header_parts)))]
+        heading.append(formats.render("grid.separator", line=formats.separators["grid_cells"].join(
+            formats.separators["grid_border"] * width for width in column_widths)))
         row_blocks = [formats.separators["line"].join(wrapped(row)) for row in rows]
         pending: list[tuple[int, str]] = []
 
@@ -260,6 +297,8 @@ class Unit:
     compact_prefixes: tuple[tuple[int, str], ...] = ()
     compact_empty_columns: tuple[int, ...] = ()
     compact: bool = False
+    detail_headers: tuple[str, ...] = ()
+    detail_rows: tuple[tuple[str, ...], ...] = ()
 
 
 @dataclass(slots=True)
@@ -371,7 +410,9 @@ class PendingReply:
                               shared_fields=shared_fields,
                               force_grid=bool(policy and policy.force_grid),
                               compact_columns=compact_columns, compact_prefixes=compact_prefixes,
-                              compact_empty_columns=empty_columns, compact=compact)
+                              compact_empty_columns=empty_columns, compact=compact,
+                              detail_headers=policy.detail_headers if policy else (),
+                              detail_rows=policy.detail_rows[i] if policy and policy.detail_rows else ())
                          for i, row in enumerate(rows))
             index = cursor
         flush()
@@ -420,7 +461,7 @@ class PendingReply:
     @property
     def has_details(self) -> bool:
         """Keep retained values available while compact fields can be expanded."""
-        return bool(self.detail_fragments) or (not self.expanded_fields and any(unit.compact for unit in self.units))
+        return bool(self.detail_fragments) or (not self.expanded_fields and any(unit.compact or unit.detail_rows for unit in self.units))
 
     def expand_details(self) -> None:
         """Expand the latest delivered page without changing the row cursor."""
@@ -434,9 +475,10 @@ class PendingReply:
             end = cursor + 1
             while end < len(selected) and selected[end].table_id == unit.table_id:
                 end += 1
-            if unit.compact and unit.row is not None:
-                self.detail_fragments.extend(render_mobile_table(unit.headers,
-                    [item.row for item in selected[cursor:end] if item.row is not None],
+            if (unit.compact or unit.detail_rows) and unit.row is not None:
+                self.detail_fragments.extend(render_mobile_table(unit.detail_headers or unit.headers,
+                    [list(row) for item in selected[cursor:end] for row in item.detail_rows]
+                        if unit.detail_rows else [item.row for item in selected[cursor:end] if item.row is not None],
                     formats=self.formats, chunk_size=self.chunk_size))
             cursor = end
 
@@ -488,6 +530,15 @@ class PendingReply:
                 batch_weight += candidate_weight
                 end += 1
             rows = [u.row for u in self.units[position:end]]
+            if self.expanded_fields and unit.detail_rows:
+                pieces = render_mobile_table(list(unit.detail_headers),
+                    [list(row) for item in self.units[position:end] for row in item.detail_rows],
+                    formats=self.formats, chunk_size=self.chunk_size)
+                for index, piece in enumerate(pieces):
+                    pages.append(Page(piece, end if index == len(pieces) - 1 else position))
+                consumed += batch_weight
+                position = end
+                continue
             headers, shared_fields, context = unit.headers, unit.shared_fields, []
             if unit.compact and not self.expanded_fields:
                 columns = unit.compact_columns
@@ -517,7 +568,8 @@ class PendingReply:
             pieces = render_table(headers, rows, start=unit.row_index, total=unit.table_total,
                                   width_chars=self.width_chars, chunk_size=max(1, self.chunk_size - len(context_text) - 2),
                                   language=self.language, cell_max_chars=self.cell_max_chars, formats=formats,
-                                  shared_host=unit.shared_host, shared_fields=shared_fields)
+                                  shared_host=unit.shared_host, shared_fields=shared_fields,
+                                  wrap_headers=self.delivery_policy.compact_table_wrap_headers)
             for i, piece in enumerate(pieces):
                 if context_text:
                     piece = self.formats.join("block", [context_text, piece])

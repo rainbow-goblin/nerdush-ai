@@ -21,6 +21,7 @@ class DeliveryPolicy(BaseModel):
     compact_table_cell_chars: int = Field(default=160, ge=32)
     compact_table_hide_empty_columns: bool = True
     compact_table_common_prefix_min_chars: int = Field(default=6, ge=0)
+    compact_table_wrap_headers: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +32,8 @@ class TablePolicy:
     rows: int
     constants: tuple[int, ...] = ()
     force_grid: bool = False
+    detail_headers: tuple[str, ...] = ()
+    detail_rows: tuple[tuple[tuple[str, ...], ...], ...] = ()
 
 
 class RenderedAnswer(str):

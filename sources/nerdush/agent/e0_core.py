@@ -395,6 +395,7 @@ class E0Nodes:
                         and not draft.presentation.result_refs
                     ):
                         raise ValueError("empty_answer_draft")
+                    draft = await self.infrastructure_service.finalize_answer(draft, scope=graph_scope())
                     errors = validate_answer(draft, self.query_service, scope=graph_scope(),
                                              user_text=state["user_text"],
                                              formats=self.settings.e0.presentation.message_formats)

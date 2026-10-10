@@ -1,6 +1,6 @@
 # Nerdush AI
 
-Version **1.0.98** reads infrastructure inventory directly from the resident
+Version **1.0.99** reads infrastructure inventory directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
@@ -32,7 +32,7 @@ checkmk_address fields. Label/equality/IN indexes are reused; all computations
 preserve null uncertainty and original per-cell source evidence.
 See [the Cypher reference](sources/docs/cypher.md) and
 [release 1.0.97](sources/docs/releases/1.0.97.md) and
-[release 1.0.98](sources/docs/releases/1.0.98.md).
+[release 1.0.99](sources/docs/releases/1.0.99.md).
 
 Completed execution and inventory coverage are assessed independently. Schema
 annotations distinguish missing cells from undetermined enum classifications.
@@ -43,6 +43,12 @@ projections have independent column layouts. Typed nested records use configurab
 overview fields; an explicit all-fields request preserves the full selected data.
 Grouping requests retain all selected combinations, with original inventory
 coverage and observation age kept separate from delivery.
+Owner overviews can declare grouping keys and aggregates over complete retained
+component records. The runtime executes this view through Cypher, counts groups
+separately from original records, and keeps the original records in Details.
+For example, a GPU overview by host shows host, device count and known models;
+PCI identifiers are available in Details. Explicit individual-device requests
+keep individual rows.
 
 Complete selections are retained by request-scoped `result_ref`; model preview
 limits do not reduce the displayed selection. Telegram monitoring output uses

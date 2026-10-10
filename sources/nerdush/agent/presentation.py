@@ -47,6 +47,7 @@ class Column(BaseModel):
 
 class Presentation(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    result_groupings: dict[str, dict] = Field(default_factory=dict)
     kind: Literal["auto", "text", "table", "list", "code", "card", "steps"] = "auto"
     language: str = Field(default="", pattern=r"^[A-Za-z0-9_+-]*$")
     result_refs: list[str] = Field(default_factory=list)
