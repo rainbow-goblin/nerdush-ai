@@ -1,6 +1,6 @@
 # Nerdush AI
 
-Version **1.0.95** reads infrastructure inventory directly from the resident
+Version **1.0.96** reads infrastructure inventory directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
@@ -31,7 +31,7 @@ Alphabetical classification uses declared machine_type, device_type and
 checkmk_address fields. Label/equality indexes are reused; all computations
 preserve null uncertainty and original per-cell source evidence.
 See [the Cypher reference](sources/docs/cypher.md) and
-[release 1.0.95](sources/docs/releases/1.0.95.md).
+[release 1.0.96](sources/docs/releases/1.0.96.md).
 
 Completed execution and inventory coverage are assessed independently. Schema
 annotations distinguish missing cells from undetermined enum classifications.
@@ -45,9 +45,10 @@ coverage and observation age kept separate from delivery.
 
 Complete selections are retained by request-scoped `result_ref`; model preview
 limits do not reduce the displayed selection. Telegram monitoring output uses
-compact blockquotes: state circle, host, age and service/details. Paging waits for
-an explicit continuation in page mode and uses retained rows without another
-model/source call. Tables and inventories default to the first 10 rows with
+compact blockquotes: state circle, host, age and service/details. Both scalar-column
+and single typed-record projections (`RETURN row`, including aliases) use this layout.
+Paging waits for an explicit continuation in page mode and uses retained rows
+without another model/source call. Tables and inventories default to the first 10 rows with
 Next / All buttons when rows remain. All displayed tables share the requested
 row budget. Asking for all entities keeps this initial page; explicitly asking
 for all rows or the entire table authorizes complete delivery in cancellable

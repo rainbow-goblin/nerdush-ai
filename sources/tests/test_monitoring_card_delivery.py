@@ -39,7 +39,9 @@ class MonitoringModel(ScriptedModel):
 
 @pytest.mark.parametrize("mode", ["selection_fact", "hidden_rows", "unreferenced"])
 @pytest.mark.parametrize("user_text", ["Check for the problems in our company", "Проверь состояние мониторинга"])
-async def test_monitoring_cards_remain_paged_after_count_only_or_hidden_row_draft(runtime, mode, user_text, monkeypatch):
+@pytest.mark.parametrize("projection", ["row", "row AS records", "row.host AS host, row.service AS service, "
+    "row.state AS state, row.output AS output, row.last_state_change AS last_state_change, row.kind AS kind"])
+async def test_monitoring_cards_remain_paged_after_count_only_or_hidden_row_draft(runtime, mode, user_text, projection, monkeypatch):
     agent, _, sessions, service = runtime
     changed = datetime.now(UTC).timestamp() - 20 * 86400
     rows = [{"host_name": f"host-{index:02d}", "description": "hidden-service-name",
@@ -55,8 +57,7 @@ async def test_monitoring_cards_remain_paged_after_count_only_or_hidden_row_draf
     agent.infrastructure_service.live = SimpleNamespace()
     agent.infrastructure_service.enabled = lambda name: True
     model = MonitoringModel(query=True, mode=mode, query_plan={"query":
-        "CALL infrastructure.problems() YIELD row RETURN row.host AS host, row.service AS service, "
-        "row.state AS state, row.output AS output, row.last_state_change AS last_state_change, row.kind AS kind"})
+        "CALL infrastructure.problems({severity:'all', actionable:false}) YIELD row RETURN " + projection})
     agent.models.instance = model
     agent._agents.clear()
     answer = await agent.respond("monitoring:cards", user_text, request_id="monitoring-cards")
@@ -102,6 +103,31 @@ async def test_monitoring_cards_remain_paged_after_count_only_or_hidden_row_draf
     assert runtime_state.pending_reply("telegram:123:0:456") is None
     assert reader.await_count == 2
     container.agent.respond.assert_not_awaited()
+
+
+@pytest.mark.parametrize("other_column", [False, True])
+def test_record_card_detection_preserves_heterogeneous_or_extra_projections(runtime, other_column):
+    agent, _, _, service = runtime
+    service.begin_scope("record-columns")
+    records = [{"row": {"label": "AnyProcedureRecord", "key": 0,
+        "properties": {"host": "one", "state": "CRIT", "output": "Full detail"}}},
+        {"row": {"label": "AnyProcedureRecord", "key": 1,
+        "properties": {"host": "two", "state": "WARN", "output": "Other detail"}}}]
+    if other_column:
+        for record in records:
+            record["evidence"] = "Additional projected evidence"
+    else:
+        records[1]["row"]["properties"] = {"inventory": "Different record"}
+    payload = service.retain_report({"rows": records, "query_complete": True}, scope="record-columns")
+    draft = agent.standard.normalize_answer({"presentation": {"kind": "table", "preserve_columns": True,
+        "result_refs": [payload["result_ref"]]}})
+    answer = render_answer(draft, service, scope="record-columns", settings=agent.settings.e0.presentation,
+                           declaration=agent.settings.e0_declaration)
+    assert "Full detail" in answer and "🔴" not in answer
+    assert ("Additional projected evidence" if other_column else "Different record") in answer
+    assert sum(table.rows for table in answer.tables) == 2
+    assert service.result(payload["result_ref"], scope="record-columns")["rows"] == records
+    service.release("record-columns")
 
 
 @pytest.mark.parametrize("selected_summary", [False, True])

@@ -91,6 +91,11 @@ selects a nonempty returned summary. An unselected or empty summary cannot hide
 record evidence. Monitoring records use the existing coloured-circle, Host/Age,
 full-width Details blockquotes with no separate Service column. Ordinary delivery
 shows the configured first page and Next / All controls.
+The same layout accepts a single projected typed Cypher record as well as scalar
+columns. Recognition uses the serialized record shape and monitoring fields, not
+the procedure label, column alias, source or wording of the question. Mixed record
+types and extra projected columns retain their ordinary complete-column layout.
+Unwrapping is for display only; saved results and their row counts remain unchanged.
 `agent.e0.max_draft_repairs` bounds correction attempts. The repair prompt
 contains the failed checks and a compact retained-selection catalogue; it does
 not require another source read. Exhaustion produces an explicit answer-assembly

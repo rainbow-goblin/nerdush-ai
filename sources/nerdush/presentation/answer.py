@@ -277,6 +277,35 @@ def _display_columns(
     ]
 
 
+def _monitoring_rows(rows: list[dict], columns: list[object]) -> list[dict] | None:
+    """Recognize one coherent record projection without discarding other columns."""
+    def matches(row):
+        return (
+            "state" in row
+            and any(key in row for key in ("host", "host_name", "name"))
+            and any(key in row for key in ("output", "plugin_output"))
+        )
+
+    if all(matches(row) for row in rows):
+        return rows
+    if len(columns) != 1:
+        return None
+    key = columns[0].key
+    records = []
+    for row in rows:
+        if set(row) != {key}:
+            return None
+        value = _structured(row[key])
+        if not (isinstance(value, dict) and isinstance(value.get("label"), str)
+                and isinstance(value.get("properties"), dict)):
+            return None
+        record = value["properties"]
+        if not matches(record):
+            return None
+        records.append(record)
+    return records
+
+
 def _render_rows(
     rows: list[dict], columns: list[object], presentation: object, values: _Values
 ) -> str:
@@ -285,13 +314,9 @@ def _render_rows(
         return values.formats.label("observations.no_rows", values.language)
     if not columns:
         return values.formats.render("answers.hidden_rows", count=len(rows))
-    monitoring = all(
-        "state" in row
-        and any(key in row for key in ("host", "host_name", "name"))
-        and any(key in row for key in ("output", "plugin_output"))
-        for row in rows
-    )
-    if monitoring:
+    monitoring = _monitoring_rows(rows, columns)
+    if monitoring is not None:
+        rows = monitoring
         formats = values.formats
         policy = formats.monitoring
         headings = {
