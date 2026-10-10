@@ -300,6 +300,7 @@ schemas:
       include_rows:
         type: boolean
         default: answer.presentation.include_rows
+        description: Display selected record evidence. False hides rows only when summary_columns explicitly selects a nonempty returned summary; selection-level facts also select their retained rows.
       show_references:
         type: boolean
         default: answer.presentation.show_references

@@ -383,25 +383,26 @@ async def test_plain_markdown_link_does_not_trigger_json_repair(runtime):
     assert answer == model.plain_reply and len(model._seen) == 1
 
 
-async def test_complete_model_table_does_not_attach_intermediate_tool_rows(runtime):
+async def test_model_table_without_references_is_rejected_without_attaching_intermediate_rows(runtime):
     agent, model, _, _ = runtime
     model.query = True
     model.plain_reply = "| Host | RAM |\n|---|---|\n| alpha | 512 |"
     answer = await agent.respond("t", "Show only alpha")
-    assert answer == model.plain_reply
+    assert model.plain_reply not in answer and not answer.tables
     assert "beta" not in answer and "gamma" not in answer
     assert any(isinstance(item, ToolMessage) for call in model._seen for item in call)
-    assert len(model._seen) == 2
+    assert len(model._seen) == 3
 
 
-async def test_structured_explanation_without_selected_refs_is_not_expanded(runtime):
+async def test_queried_data_cannot_be_replaced_by_unreferenced_prose(runtime):
     agent, model, _, _ = runtime
     model.query = True
     model.plain_reply = AnswerDraft(content=AnswerContent(paragraphs=["Three hosts were examined."]),
         presentation=Presentation(result_refs=[])).model_dump_json()
     answer = await agent.respond("t", "Summarize hosts")
-    assert answer == "Three hosts were examined."
+    assert "Three hosts were examined." not in answer and not answer.tables
     assert any(isinstance(item, ToolMessage) for call in model._seen for item in call)
+    assert len(model._seen) == 3
 
 
 

@@ -1,0 +1,134 @@
+"""Exercise selected monitoring evidence through the real model, formatter and buttons."""
+
+import json
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from langchain_core.messages import HumanMessage, ToolMessage
+
+from nerdush.presentation.answer import render_answer
+from nerdush.telegram.handlers import _deliver_reply, reply_page_callback
+from test_agent_service import ScriptedModel
+from test_agent_service import runtime as runtime  # noqa: PLC0414
+from test_telegram_paging import environment
+
+
+class MonitoringModel(ScriptedModel):
+    """Reproduce valid structured drafts which previously lost the problem records."""
+
+    mode: str = "selection_fact"
+
+    def _final_message(self, draft):
+        ref = draft["presentation"]["result_refs"][0]
+        repaired = any(isinstance(message, HumanMessage) and
+                       "final answer contract failed" in str(message.content)
+                       for message in self._seen[-1])
+        if self.mode == "unreferenced" and not repaired:
+            draft = {"content": {"paragraphs": ["Only the most urgent issues are mentioned."]}}
+        else:
+            draft = {
+                "content": {"paragraphs": ["Monitoring problems."], "facts": [
+                    {"result_ref": ref, "key": "facts.selected_rows", "label": "Active problem records"}]},
+                "presentation": {"kind": "text", "purpose": "diagnosis", "include_rows": False,
+                                 "result_refs": [ref] if self.mode == "hidden_rows" else []},
+            }
+        return super()._final_message(draft)
+
+
+@pytest.mark.parametrize("mode", ["selection_fact", "hidden_rows", "unreferenced"])
+@pytest.mark.parametrize("user_text", ["Check for the problems in our company", "Проверь состояние мониторинга"])
+async def test_monitoring_cards_remain_paged_after_count_only_or_hidden_row_draft(runtime, mode, user_text, monkeypatch):
+    agent, _, sessions, service = runtime
+    changed = datetime.now(UTC).timestamp() - 20 * 86400
+    rows = [{"host_name": f"host-{index:02d}", "description": "hidden-service-name",
+             "state": 2 if index < 4 else 1, "plugin_output": f"Complete detail {index:02d}",
+             "last_state_change": changed, "last_check": datetime.now(UTC).timestamp()}
+            for index in range(23)]
+
+    async def read(name, **kwargs):
+        return rows if name.endswith("services") else []
+
+    reader = AsyncMock(side_effect=read)
+    monkeypatch.setattr(type(agent.topology2.reader), "run", reader)
+    agent.infrastructure_service.live = SimpleNamespace()
+    agent.infrastructure_service.enabled = lambda name: True
+    model = MonitoringModel(query=True, mode=mode, query_plan={"query":
+        "CALL infrastructure.problems() YIELD row RETURN row.host AS host, row.service AS service, "
+        "row.state AS state, row.output AS output, row.last_state_change AS last_state_change, row.kind AS kind"})
+    agent.models.instance = model
+    agent._agents.clear()
+    answer = await agent.respond("monitoring:cards", user_text, request_id="monitoring-cards")
+    assert sum(table.rows for table in answer.tables) == 23 and answer.delivery == "page"
+    assert all(row["plugin_output"] in answer for row in rows)
+    assert len(model._seen) == (3 if mode == "unreferenced" else 2)
+    assert reader.await_count == 2  # one filtered services/hosts acquisition, including repair
+    payload = json.loads(next(message.content for message in model._seen[1]
+                             if isinstance(message, ToolMessage) and message.name == "query_infrastructure"))
+    assert payload["preview"]["returned_rows"] == 1 and payload["preview"]["total_rows"] == 23
+    assert sessions.append_turn.await_args.args[2] == answer
+    assert not service.results and not service.active_scopes
+
+    message, update, context, container, runtime_state = environment()
+    message.text = user_text
+    assert not await _deliver_reply(update, context=context, container=container, text=answer)
+    pending = runtime_state.pending_reply("telegram:123:0:456")
+    assert (pending.total, pending.shown, pending.remaining) == (23, 10, 13)
+    sent = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    assert "<blockquote>" in sent and "🔴" in sent and "🟡" in sent
+    assert "<b>host-00</b>" in sent and "20d" in sent
+    assert "Complete detail 09" in sent and "Complete detail 10" not in sent
+    assert "hidden-service-name" not in sent and "```" not in sent
+    buttons = message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0]
+    assert len(buttons) == 2
+
+    # Use the actual next/all callback data emitted by the first page. Source
+    # evidence has already been released; delivery must use retained rows only.
+    query = SimpleNamespace(data=buttons[0].callback_data, answer=AsyncMock(),
+                            edit_message_reply_markup=AsyncMock(), message=message)
+    update.callback_query = query
+    message.reply_text.reset_mock()
+    await reply_page_callback(update, context)
+    assert (pending.shown, pending.remaining) == (20, 3)
+    sent = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    assert "Complete detail 10" in sent and "Complete detail 19" in sent
+    assert "Complete detail 20" not in sent
+    query.data = buttons[1].callback_data
+    message.reply_text.reset_mock()
+    await reply_page_callback(update, context)
+    sent = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    assert "Complete detail 22" in sent and pending.complete
+    assert runtime_state.pending_reply("telegram:123:0:456") is None
+    assert reader.await_count == 2
+    container.agent.respond.assert_not_awaited()
+
+
+@pytest.mark.parametrize("selected_summary", [False, True])
+def test_selected_records_require_an_explicit_nonempty_summary_to_hide_rows(runtime, selected_summary):
+    """The same selection rule applies outside monitoring and never changes data."""
+    agent, _, _, service = runtime
+    service.begin_scope("selection-view")
+    payload = service.retain_report({"rows": [{"evidence": "Complete record evidence"}],
+        "summaries": {"totals": [{"inputs": 1}]}, "query_complete": True}, scope="selection-view")
+    draft = agent.standard.normalize_answer({"content": {"facts": [
+        {"result_ref": payload["result_ref"], "key": "facts.selected_rows", "label": "Records"}]},
+        "presentation": {"include_rows": False, "summary_columns": {"totals": []} if selected_summary else {}}})
+    answer = render_answer(draft, service, scope="selection-view", settings=agent.settings.e0.presentation,
+                           declaration=agent.settings.e0_declaration)
+    assert ("Complete record evidence" in answer) is not selected_summary
+    assert sum(table.rows for table in answer.tables) == 1
+    assert "**Records**: 1" in answer
+    service.release("selection-view")
+
+
+async def test_queried_scalar_count_does_not_add_a_redundant_table(runtime):
+    agent, _, _, service = runtime
+    service.begin_scope("scalar-count")
+    payload = await agent.infrastructure_service.query("MATCH (h:Host) RETURN count(h) AS hosts", scope="scalar-count")
+    draft = agent.standard.normalize_answer({"content": {"facts": [
+        {"result_ref": payload["result_ref"], "key": "rows.0.hosts", "label": "Hosts"}]}})
+    answer = render_answer(draft, service, scope="scalar-count", settings=agent.settings.e0.presentation,
+                           declaration=agent.settings.e0_declaration)
+    assert "**Hosts**: 3" in answer and not answer.tables
+    service.release("scalar-count")

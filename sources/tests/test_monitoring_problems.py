@@ -40,10 +40,10 @@ def report_environment():
     async def request(self, lines):
         requests.append(lines)
         if lines[0] == "GET services":
-            return [["monitoring-only", "Disk", 1, "used 87%", 1],
-                    ["other", "NTP", 2, "not synchronized", 1],
-                    ["other", "Agent", 3, "no data", 1]]
-        return [["down-host", 1, "ping failed", 1]]
+            return [["monitoring-only", "Disk", 1, "used 87%", 1, 1],
+                    ["other", "NTP", 2, "not synchronized", 1, 1],
+                    ["other", "Agent", 3, "no data", 1, 1]]
+        return [["down-host", 1, "ping failed", 1, 1]]
 
     return repository, requests, request
 

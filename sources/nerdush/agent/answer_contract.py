@@ -4,6 +4,7 @@ import json
 
 from nerdush.presentation.answer import fact_value
 from nerdush.presentation.intent import request_matches
+from nerdush.presentation.selection import selected_row_references, selected_rows_visible
 from nerdush.tool_runtime import current_tool_state
 from nerdush.topology2.query_language import QueryError
 
@@ -39,6 +40,7 @@ def selection_catalog(service, scope: str) -> list[dict]:
                              isinstance(value, dict) and set(value) == {"decimal"}]
                             if len(result.get("rows", [])) == 1 else [],
              "rows": len(result.get("rows", [])),
+             "summary_names": [name for name, rows in result.get("summaries", {}).items() if rows],
              "execution_status": result.get("execution_status"), "availability": result.get("availability"),
              "coverage": {key: result.get("coverage", {}).get(key) for key in ("objects", "fields", "predicates")},
              "freshness": {"status": result.get("freshness", {}).get("status")},
@@ -47,8 +49,9 @@ def selection_catalog(service, scope: str) -> list[dict]:
 
 
 def validate_answer(draft, service, *, scope: str, user_text: str, formats) -> list[str]:
-    """Validate referential integrity and explicitly requested row delivery."""
+    """Require referenced query evidence and validate the shared display selection."""
     errors, selections = [], {}
+    row_refs = selected_row_references(draft)
     references = list(dict.fromkeys([*draft.presentation.result_refs,
                                      *(fact.result_ref for fact in draft.content.facts)]))
     for ref in references:
@@ -57,13 +60,13 @@ def validate_answer(draft, service, *, scope: str, user_text: str, formats) -> l
         except QueryError:
             errors.append("unknown_result_ref:" + ref)
     for ref in {*draft.presentation.result_columns, *draft.presentation.result_titles}:
-        if ref not in draft.presentation.result_refs:
+        if ref not in row_refs:
             errors.append("unselected_result_view:" + ref)
-    selected_keys = {key for ref in draft.presentation.result_refs if ref in selections
+    selected_keys = {key for ref in row_refs if ref in selections
                      for key in [*selections[ref].get("columns", []),
                                  *(key for row in selections[ref].get("rows", []) for key in row)]}
     errors.extend("unknown_column:" + column.key for column in draft.presentation.columns if column.key not in selected_keys)
-    for ref in draft.presentation.result_refs:
+    for ref in row_refs:
         result = selections.get(ref)
         if result is None:
             continue
@@ -85,13 +88,23 @@ def validate_answer(draft, service, *, scope: str, user_text: str, formats) -> l
         except (QueryError, KeyError, IndexError, TypeError, ValueError):
             errors.append("invalid_fact_path:" + fact.key)
     table_policy = formats.table_rendering
+    if not references and any(
+        owner == scope and not result.get("catalog")
+        and result.get("execution_status") != "failed"
+        and result.get("availability") not in {"unavailable", "source_failed"}
+        for _, owner, result in service.results.values()
+    ):
+        # Correct the model's declaration instead of attaching arbitrary source
+        # queries, discovery results or other intermediate selections.
+        errors.append("queried_data_requires_result_ref")
     rows_requested = request_matches(user_text, [*table_policy.preserve_columns_patterns,
                                                   *table_policy.require_rows_patterns])
     if rows_requested:
         ready = [item for item in selection_catalog(service, scope)
                  if item.get("execution_status") != "failed" and item.get("availability") != "unavailable"]
-        if not draft.presentation.result_refs and (ready or not draft.content.caveats):
+        if not row_refs and (ready or not draft.content.caveats):
             errors.append("requested_rows_require_result_ref")
-        elif draft.presentation.result_refs and not draft.presentation.include_rows:
+        elif any(not selected_rows_visible(draft.presentation, selections[ref])
+                 for ref in row_refs if ref in selections):
             errors.append("requested_rows_are_hidden")
     return list(dict.fromkeys(errors))

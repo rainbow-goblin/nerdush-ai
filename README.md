@@ -1,6 +1,6 @@
 # Nerdush AI
 
-Version **1.0.94** reads infrastructure inventory directly from the resident
+Version **1.0.95** reads infrastructure inventory directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
@@ -31,7 +31,7 @@ Alphabetical classification uses declared machine_type, device_type and
 checkmk_address fields. Label/equality indexes are reused; all computations
 preserve null uncertainty and original per-cell source evidence.
 See [the Cypher reference](sources/docs/cypher.md) and
-[release 1.0.94](sources/docs/releases/1.0.94.md).
+[release 1.0.95](sources/docs/releases/1.0.95.md).
 
 Completed execution and inventory coverage are assessed independently. Schema
 annotations distinguish missing cells from undetermined enum classifications.

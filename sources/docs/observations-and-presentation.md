@@ -77,9 +77,20 @@ For a failed infrastructure query with no selected result, runtime notices
 retain the actual source error rather than inferring a failure from a preview.
 
 Only explicitly selected results are attached. Intermediate discovery results
-are never automatically appended. References, columns and scalar fact paths
+are never automatically appended. A selection-level fact (`facts.*`) also selects
+its referenced record set for display; a queried scalar fact (`rows.0.count`, for
+example) can still answer a count-only question without a redundant table.
+References, columns and scalar fact paths
 are validated before rendering. Requested tables and inventories must select
 ready references and include rows, even when the preview has zero rows.
+After an infrastructure query, an unreferenced prose-only draft uses the same
+bounded repair path. The runtime does not guess which intermediate result to
+attach. Selected records are displayed by default for every presentation purpose;
+`include_rows=false` suppresses them only when `summary_columns` explicitly
+selects a nonempty returned summary. An unselected or empty summary cannot hide
+record evidence. Monitoring records use the existing coloured-circle, Host/Age,
+full-width Details blockquotes with no separate Service column. Ordinary delivery
+shows the configured first page and Next / All controls.
 `agent.e0.max_draft_repairs` bounds correction attempts. The repair prompt
 contains the failed checks and a compact retained-selection catalogue; it does
 not require another source read. Exhaustion produces an explicit answer-assembly
@@ -113,8 +124,10 @@ before preview truncation. `content.facts` entries declare a `result_ref`, scala
 `key`, label and optional byte units. Examples: `facts.distinct.host`,
 `facts.states.2` for numeric service CRIT, and `rows.0.total_bytes` from a Stats
 query. The renderer resolves the original scalar, formats it using YAML and
-archives its source even when no rows are displayed. A fact-only answer need
-not attach a table. Sums and averages must come from Stats, not manual addition
+archives its source even when no rows are displayed. A scalar aggregate fact
+need not attach a table; a selection-level count preserves its referenced rows
+through the common formatter and pagination. Sums and averages must come from
+the query, not manual addition
 in model prose. This binds declared facts to evidence; it does not semantically
 validate every arbitrary sentence written by the model.
 

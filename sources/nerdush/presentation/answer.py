@@ -20,6 +20,7 @@ from nerdush.message_formats import MessageFormats
 from nerdush.presentation.delivery import RenderedAnswer, TablePolicy
 from nerdush.presentation.observations import observation_notes
 from nerdush.presentation.overview import overview_projection
+from nerdush.presentation.selection import selected_row_references, selected_rows_visible
 from nerdush.presentation.units import BYTE_FACTORS as _BYTE_FACTORS
 from nerdush.topology2.query import QueryError
 
@@ -555,7 +556,8 @@ def render_answer(
     """Deliver the retained projection and summaries without sampling their contents."""
     values = _Values(settings, language, declaration.standard.models["Column"])
     presentation = draft.presentation.model_copy(update={
-        "kind": declaration.forms.presentation.renderer_capabilities[draft.presentation.kind]
+        "kind": declaration.forms.presentation.renderer_capabilities[draft.presentation.kind],
+        "result_refs": selected_row_references(draft),
     })
     blocks = list(draft.content.paragraphs)
     emitted_observation_notes = set()
@@ -667,10 +669,10 @@ def render_answer(
             if note not in emitted_observation_notes:
                 blocks.append(note)
                 emitted_observation_notes.add(note)
-        # Overview/analysis may deliberately display query summaries only. Missing
-        # summaries fall back to selected rows, preserving evidence without repair.
-        if reference in presentation.result_refs and (presentation.include_rows or (
-            not draft.content.facts and not any(result.get("summaries", {}).values()))):
+        # The shared evidence-selection rule also covers count-only references.
+        # Displayed records come from the complete retained projection, regardless
+        # of how many rows the model preview contained.
+        if reference in presentation.result_refs and selected_rows_visible(presentation, result):
             rows = result.get("rows", [])
             keys = list(dict.fromkeys(key for row in rows for key in row))
             selected_keys = result.get("display_columns") or keys
