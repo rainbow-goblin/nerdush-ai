@@ -19,6 +19,7 @@ class MonitoringModel(ScriptedModel):
     """Reproduce valid structured drafts which previously lost the problem records."""
 
     mode: str = "selection_fact"
+    preserve_columns: bool = False
 
     def _final_message(self, draft):
         ref = draft["presentation"]["result_refs"][0]
@@ -32,16 +33,18 @@ class MonitoringModel(ScriptedModel):
                 "content": {"paragraphs": ["Monitoring problems."], "facts": [
                     {"result_ref": ref, "key": "facts.selected_rows", "label": "Active problem records"}]},
                 "presentation": {"kind": "text", "purpose": "diagnosis", "include_rows": False,
+                                 "preserve_columns": self.preserve_columns,
                                  "result_refs": [ref] if self.mode == "hidden_rows" else []},
             }
         return super()._final_message(draft)
 
 
 @pytest.mark.parametrize("mode", ["selection_fact", "hidden_rows", "unreferenced"])
+@pytest.mark.parametrize("preserve_columns", [False, True])
 @pytest.mark.parametrize("user_text", ["Check for the problems in our company", "Проверь состояние мониторинга"])
 @pytest.mark.parametrize("projection", ["row", "row AS records", "row.host AS host, row.service AS service, "
     "row.state AS state, row.output AS output, row.last_state_change AS last_state_change, row.kind AS kind"])
-async def test_monitoring_cards_remain_paged_after_count_only_or_hidden_row_draft(runtime, mode, user_text, projection, monkeypatch):
+async def test_monitoring_cards_remain_paged_after_count_only_or_hidden_row_draft(runtime, mode, user_text, projection, preserve_columns, monkeypatch):
     agent, _, sessions, service = runtime
     changed = datetime.now(UTC).timestamp() - 20 * 86400
     rows = [{"host_name": f"host-{index:02d}", "description": "hidden-service-name",
@@ -56,7 +59,7 @@ async def test_monitoring_cards_remain_paged_after_count_only_or_hidden_row_draf
     monkeypatch.setattr(type(agent.topology2.reader), "run", reader)
     agent.infrastructure_service.live = SimpleNamespace()
     agent.infrastructure_service.enabled = lambda name: True
-    model = MonitoringModel(query=True, mode=mode, query_plan={"query":
+    model = MonitoringModel(query=True, mode=mode, preserve_columns=preserve_columns, query_plan={"query":
         "CALL infrastructure.problems({severity:'all', actionable:false}) YIELD row RETURN " + projection})
     agent.models.instance = model
     agent._agents.clear()
@@ -158,3 +161,17 @@ async def test_queried_scalar_count_does_not_add_a_redundant_table(runtime):
                            declaration=agent.settings.e0_declaration)
     assert "**Hosts**: 3" in answer and not answer.tables
     service.release("scalar-count")
+
+
+def test_monitoring_layout_preserves_additional_selected_measurements(runtime):
+    agent, _, _, service = runtime
+    service.begin_scope("extra-measurement")
+    result = service.retain_report({"rows": [{"host": "one", "state": "CRIT", "output": "Full details", "measurement": 12345}],
+        "query_complete": True}, scope="extra-measurement")
+    draft = agent.standard.normalize_answer({"presentation": {"kind": "table", "preserve_columns": True,
+        "result_refs": [result["result_ref"]]}})
+    answer = render_answer(draft, service, scope="extra-measurement", settings=agent.settings.e0.presentation,
+        declaration=agent.settings.e0_declaration)
+    assert "12345" in answer and "Full details" in answer
+    assert "measurement" in answer
+    service.release("extra-measurement")

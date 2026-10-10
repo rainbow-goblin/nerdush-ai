@@ -3,31 +3,15 @@
 from __future__ import annotations
 
 from nerdush.observations.adapters import resolve_origin
+from nerdush.observations.lineage import inherited_evidence, selected_evidence
+from nerdush.presentation.records import record_view
 
 
 def observation_notes(result, formats, language):
     """Group repeated metadata and show exceptions compactly outside data columns."""
     contract = result.get("observations", {})
     groups = contract.get("groups", {})
-    used = set(contract.get("default_evidence_ids", []))
-    row_ids = {
-        ref
-        for override in contract.get("row_overrides", {}).values()
-        for ref in override.get("evidence_ids", [])
-    }
-    # Row-specific check times replace the unknown group when every row has one.
-    if result.get("rows") and all(
-        contract.get("row_overrides", {}).get(str(index), {}).get("evidence_ids")
-        for index in range(len(result["rows"]))
-    ):
-        used = row_ids
-    else:
-        used.update(row_ids)
-    used.update(
-        key
-        for key, value in groups.items()
-        if value.get("availability") == "source_failed"
-    )
+    used = selected_evidence(contract, len(result.get("rows", [])))
     notes, stale = [], {}
     if result.get("selection_reuse"):
         notes.append(formats.label("observations.previous_selection", language))
@@ -52,14 +36,12 @@ def observation_notes(result, formats, language):
             )
         )
     targets = {}
-    for index, row in enumerate(result.get("rows", [])):
+    for index, row in enumerate(record_view(result.get("rows", []))[0]):
         override = contract.get("row_overrides", {}).get(str(index), {})
         target = row.get(
             "host", row.get("host_name", row.get("target", row.get("name", "")))
         )
-        for key in override.get(
-            "evidence_ids", contract.get("default_evidence_ids", [])
-        ):
+        for key in inherited_evidence(contract, index, ""):
             if target:
                 targets.setdefault(key, set()).add(str(target))
         for cell in override.get("cells", {}).values():

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from nerdush.observations.adapters import resolve_origin
+from nerdush.observations.lineage import inherited_evidence
+from nerdush.presentation.records import projected_semantics, record_view
 
 
 def selection_facts(result: dict) -> dict:
@@ -24,9 +27,21 @@ def selection_facts(result: dict) -> dict:
             value = row.get(state_key)
             name = str(value).casefold() if value is not None else "not_reported"
             states[name] += 1
-    return {"selected_rows": len(rows),
+    facts = {"selected_rows": len(rows),
             "matched_rows": result.get("matched_row_count", len(rows)),
             "distinct": distinct, "known": known, "states": dict(states)}
+    contract = result.get("observations", {})
+    groups = contract.get("groups", {})
+    freshness = Counter()
+    for index in range(len(rows)):
+        statuses = {resolve_origin(groups, reference).freshness()[0]
+                    for reference in inherited_evidence(contract, index, "") if reference in groups}
+        freshness[next(iter(statuses)) if len(statuses) == 1 else "mixed" if statuses else "unknown"] += 1
+    facts["observation_rows"] = {status: freshness[status] for status in ("fresh", "stale", "mixed", "unknown")}
+    view, path = record_view(rows)
+    if path:
+        facts["records"] = selection_facts({**result, "rows": view, "column_semantics": projected_semantics(result)})
+    return facts
 
 
 def with_selection_facts(result: dict) -> dict:

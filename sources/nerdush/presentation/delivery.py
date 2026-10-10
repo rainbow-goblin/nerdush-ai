@@ -17,6 +17,8 @@ class DeliveryPolicy(BaseModel):
     large_result_rows: int = Field(default=1000, ge=0)
     large_result_blocks: int = Field(default=50, ge=0)
     max_messages_per_batch: int = Field(default=8, ge=1)
+    compact_table_columns: int = Field(default=4, ge=1)
+    compact_table_cell_chars: int = Field(default=160, ge=32)
 
 
 @dataclass(frozen=True, slots=True)

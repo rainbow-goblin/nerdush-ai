@@ -19,6 +19,7 @@ from nerdush.infrastructure_query.declaration import InfrastructureDeclaration
 from nerdush.message_formats import MessageFormats
 from nerdush.presentation.delivery import RenderedAnswer, TablePolicy
 from nerdush.presentation.observations import observation_notes
+from nerdush.presentation.records import record_view
 from nerdush.presentation.overview import overview_projection
 from nerdush.presentation.selection import selected_row_references, selected_rows_visible
 from nerdush.presentation.units import BYTE_FACTORS as _BYTE_FACTORS
@@ -287,7 +288,9 @@ def _monitoring_rows(rows: list[dict], columns: list[object]) -> list[dict] | No
         )
 
     if all(matches(row) for row in rows):
-        return rows
+        represented = {"state", "host", "host_name", "name", "output", "plugin_output",
+                       "service", "description", "age", "age_seconds", "last_state_change", "last_check", "kind"}
+        return rows if all(column.key in represented for column in columns) else None
     if len(columns) != 1:
         return None
     key = columns[0].key
@@ -300,6 +303,8 @@ def _monitoring_rows(rows: list[dict], columns: list[object]) -> list[dict] | No
                 and isinstance(value.get("properties"), dict)):
             return None
         record = value["properties"]
+        nested, _ = record_view([record])
+        record = nested[0]
         if not matches(record):
             return None
         records.append(record)
@@ -689,7 +694,7 @@ def render_answer(
             observation_contexts.append({"source": result.get("source"), "observations": result["observations"],
                 "selection_reuse": result.get("selection_reuse"),
                 "rows": [{key: value for key, value in row.items() if key in {"host", "host_name", "target", "name"}}
-                         for row in result.get("rows", [])]})
+                         for row in record_view(result.get("rows", []))[0]]})
         for note in observation_notes(result, values.formats, language):
             if note not in emitted_observation_notes:
                 blocks.append(note)
@@ -699,6 +704,13 @@ def render_answer(
         # of how many rows the model preview contained.
         if reference in presentation.result_refs and selected_rows_visible(presentation, result):
             rows = result.get("rows", [])
+            # A sole record projection exposes its real fields to display
+            # selections; source rows and their original lineage stay retained.
+            view, _ = record_view(rows)
+            requested = presentation.result_columns.get(reference, presentation.columns)
+            if requested and view is not rows and all(
+                    any(column.key in row for row in view) for column in requested):
+                rows = view
             keys = list(dict.fromkeys(key for row in rows for key in row))
             selected_keys = result.get("display_columns") or keys
             defaults = _default_columns(selected_keys, values.settings, language, values.column_type)

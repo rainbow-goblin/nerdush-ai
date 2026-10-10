@@ -5,6 +5,8 @@ import json
 from nerdush.presentation.answer import fact_value
 from nerdush.presentation.intent import request_matches
 from nerdush.presentation.selection import selected_row_references, selected_rows_visible
+from nerdush.presentation.records import projected_keys, projected_semantics
+from nerdush.infrastructure_query.requirements import requirement_errors
 from nerdush.tool_runtime import current_tool_state
 from nerdush.topology2.query_language import QueryError
 
@@ -35,6 +37,10 @@ def selection_catalog(service, scope: str) -> list[dict]:
     results = {ref: item[2] for ref, item in service.results.items() if item[1] == scope}
     results.update(service.inherited_results.get(scope, {}))
     return [{"result_ref": ref, "columns": result.get("columns", []),
+             "record_fields": sorted(projected_keys(result) - set(result.get("columns", []))),
+             "measurement_columns": {key: value["measurement"] for key, value in projected_semantics(result).items()
+                                     if value.get("measurement")},
+             "request_contract": result.get("request_contract", {}),
              "scalar_keys": [key for key, value in result.get("rows", [{}])[0].items()
                              if value is None or not isinstance(value, (dict, list)) or
                              isinstance(value, dict) and set(value) == {"decimal"}]
@@ -62,15 +68,13 @@ def validate_answer(draft, service, *, scope: str, user_text: str, formats) -> l
     for ref in {*draft.presentation.result_columns, *draft.presentation.result_titles}:
         if ref not in row_refs:
             errors.append("unselected_result_view:" + ref)
-    selected_keys = {key for ref in row_refs if ref in selections
-                     for key in [*selections[ref].get("columns", []),
-                                 *(key for row in selections[ref].get("rows", []) for key in row)]}
+    selected_keys = {key for ref in row_refs if ref in selections for key in projected_keys(selections[ref])}
     errors.extend("unknown_column:" + column.key for column in draft.presentation.columns if column.key not in selected_keys)
     for ref in row_refs:
         result = selections.get(ref)
         if result is None:
             continue
-        keys = set(result.get("columns", [])) | {key for row in result.get("rows", []) for key in row}
+        keys = projected_keys(result)
         columns = draft.presentation.result_columns.get(ref, [])
         errors.extend("unknown_column:" + column.key for column in columns if column.key not in keys)
         for name, columns in draft.presentation.summary_columns.items():
@@ -107,4 +111,6 @@ def validate_answer(draft, service, *, scope: str, user_text: str, formats) -> l
         elif any(not selected_rows_visible(draft.presentation, selections[ref])
                  for ref in row_refs if ref in selections):
             errors.append("requested_rows_are_hidden")
+    errors.extend(requirement_errors(getattr(service, "request_requirements", {}).get(scope, {}),
+                                     {ref: result for ref, result in selections.items() if ref in row_refs}, draft.presentation))
     return list(dict.fromkeys(errors))

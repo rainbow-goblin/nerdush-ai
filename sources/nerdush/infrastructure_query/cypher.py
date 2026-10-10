@@ -12,7 +12,7 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 from nerdush.observations.adapters import assess_groups, normalize_result
-from nerdush.observations.lineage import inherited_evidence
+from nerdush.observations.lineage import inherited_evidence, selected_evidence
 from nerdush.topology2.cypher_graph import GraphSchema, GraphView, Node
 from nerdush.topology2.cypher_parser import Query, parse, walk
 from nerdush.topology2.cypher_runtime import Executor, Frame, Validator, expressions_in
@@ -30,6 +30,8 @@ PROCEDURES = {
     "infrastructure.schema": "Source-specific declared fields for a collection; collection name required.",
     "infrastructure.collection": "Complete source selection: collection, optional options map.",
     "infrastructure.problems": "Current monitoring problems; optional options map.",
+    "infrastructure.metricSchema": "Declared numeric metrics, source bindings and time windows; no source I/O.",
+    "infrastructure.metrics": "Numeric metric projection for every requested host; metric list and optional hosts/freshness map.",
     "topology.result": "Complete retained selection in this scope; result reference required.",
 }
 
@@ -64,7 +66,7 @@ def catalog(service, schema, kind=None):
         if not isinstance(kind, str):
             raise QueryError("schema_type_requires_string")
         schema.label(kind)
-    result = service.graph.schema.document([kind] if kind else None)
+    result = schema.document([kind] if kind else None)
     result["query_language"] = "cypher"
     result["relationships"] = {name: [{"start": start, "path": list(path), "end": end}
         for start, path, end in entries if not kind or start == kind or end == kind]
@@ -100,6 +102,7 @@ class CypherRequest:
         self.view = GraphView(snapshot, self.schema, self.budget)
         self.inputs, self.prepared, self.descriptors = [], {}, {}
         self.catalog_result = None
+        self.stage = "plan"
 
     def arguments(self, expressions):
         """Acquisition arguments are constant or parameter-based, never per-row I/O."""
@@ -113,6 +116,23 @@ class CypherRequest:
     async def acquire(self, name, args):
         """Call configured acquisition methods with validated, narrow projections."""
         service = self.service
+        if name == "infrastructure.metricSchema":
+            if args:
+                raise QueryError("invalid_procedure_arity")
+            from .requirements import metric_definitions
+            self.catalog_result = {key: {"description": definition.description, "unit": definition.unit,
+                                        **definition.performance.model_dump()} for key, definition in metric_definitions().items()}
+            return {"rows": [{"catalog": self.catalog_result}], "columns": ["catalog"], "query_complete": True}
+        if name == "infrastructure.metrics":
+            from .metrics import read_metrics
+            if not 1 <= len(args) <= 2:
+                raise QueryError("invalid_procedure_arity")
+            options = options_map(args[1] if len(args) == 2 else {}, {"hosts", "freshness", "result_refs"})
+            freshness = options.get("freshness", self.freshness)
+            if freshness not in {"auto", "snapshot", "live"}:
+                raise QueryError("invalid_freshness")
+            return await read_metrics(service, args[0], hosts=options.get("hosts"), freshness=freshness, scope=self.scope,
+                                      result_refs=options.get("result_refs"))
         if name in {"topology.schema", "topology.catalog"}:
             if len(args) > (1 if name == "topology.schema" else 0):
                 raise QueryError("invalid_procedure_arity")
@@ -201,6 +221,11 @@ class CypherRequest:
             if spec is not None:
                 spec.update(column_semantics=metadata, unknown_values=metadata.get("unknown_values", []))
         self.schema.kinds.update({kind: spec for kind, spec in inferred.kinds.items() if kind != "Snapshot"})
+        trusted = bool(result.get("source_backed", result.get("source_attempts")))
+        for column, spec in self.schema.kinds[label]["fields"].items():
+            metadata = spec.setdefault("column_semantics", {})
+            metadata.setdefault("source_backed", trusted)
+            metadata.setdefault("field", column)
         self.descriptors[clause.data[0]] = {"row": label}
         self.prepared[id(clause)] = [{"row": self.view.node(label, row, ("procedure", index, offset),
                                       offset, "", None, (index, offset))}
@@ -221,12 +246,16 @@ class CypherRequest:
             if name not in PROCEDURES:
                 raise QueryError(f"unknown_procedure: {name}")
             args = self.arguments(expressions)
-            self.materialize(clause, await self.acquire(name, args))
+            self.stage = "acquire"
+            acquired = await self.acquire(name, args)
+            self.stage = "plan"
+            self.materialize(clause, acquired)
             self.budget.check()
         if not self.resident and self.uses_resident:
             raise QueryError("topology2_not_published")
         if self.uses_resident and not getattr(self.service, "enabled", lambda _: True)("cache"):
             raise QueryError("resident_source_disabled")
+        self.stage = "execute"
         result = await asyncio.to_thread(self.calculate)
         return self.service._retain(result, self.scope)
 
@@ -243,8 +272,12 @@ class CypherRequest:
                 result["column_semantics"].setdefault(column, {})["record_kind"] = kind
         result["source_attempts"] = list(dict.fromkeys(source for item in self.inputs
             for source in item.get("source_attempts", []))) or (["resident"] if self.uses_resident else [])
+        result["source_backed"] = self.uses_resident or any(
+            item.get("source_backed", bool(item.get("source_attempts"))) for item in self.inputs)
         result["source_dependencies"] = [{"result_ref": item.get("result_ref"), "source": item.get("source")}
                                          for item in self.inputs]
+        result["metric_coverage"] = {host: metrics for item in self.inputs for host, metrics in item.get("metric_coverage", {}).items()}
+        result["request_contract"] = getattr(self.service.graph, "request_requirements", {}).get(self.scope, {})
         if any(item.get("selection_reuse") for item in self.inputs):
             result["selection_reuse"] = {"kind": "session"}
         if self.resident and self.uses_resident:
@@ -332,23 +365,32 @@ class CypherRequest:
                     observations["row_overrides"].setdefault(str(index), {}).setdefault("cells", {})[column] = {"evidence_ids": ids}
                 if retained:
                     static_cells.setdefault(str(index), {})[column] = retained
-            ids, _ = references(frame.selection)
+            ids, retained = references(frame.selection)
             selection_ids.extend(ids)
+            if retained:
+                for column in frame.values:
+                    static_cells.setdefault(str(index), {}).setdefault(column, []).extend(retained)
         attach(result, self.service.graph.observation_policy, static_cells)
         observations.setdefault("selection", {})["evidence_ids"] = list(dict.fromkeys(selection_ids))
         observations["assessments"] = assess_groups(observations["groups"])
+        used = selected_evidence(observations, len(frames))
+        assessed = {key: value for key, value in observations["assessments"]["by_evidence"].items() if key in used}
+        statuses = {value["freshness"] for value in assessed.values()}
+        result["freshness"] = {"status": next(iter(statuses)) if len(statuses) == 1 else "mixed" if statuses else "unknown",
+                               "by_evidence": assessed, "evaluated_at": observations["assessments"]["evaluated_at"]}
 
 
 async def execute(service, query, *, parameters=None, freshness=None, scope):
     """One deadline covers parsing, acquisition, computation and retention."""
     from .engine import issue
+    request = None
     try:
         async with asyncio.timeout(service.graph.limits.timeout_seconds):
             request = CypherRequest(service, query, {} if parameters is None else parameters,
                                     freshness or service.standard.defaults["request"]["freshness"], scope)
             return await request.run()
     except (QueryError, ValueError, TypeError, KeyError, ArithmeticError, RecursionError, Topology2Unavailable) as exc:
-        return service._failure(issue("query", "invalid_query", str(exc), stage="plan"))
+        return service._failure(issue("query", "invalid_query", str(exc), stage=request.stage if request else "plan"))
     except TimeoutError:
         return service._failure(issue("query", "query_timeout", "Cypher query deadline exceeded"))
 

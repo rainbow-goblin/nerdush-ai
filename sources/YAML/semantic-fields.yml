@@ -1,5 +1,11 @@
 schema: nerdush-semantic-fields/v1
-catalog_version: 4
+catalog_version: 5
+request_context:
+  followup_patterns:
+  - '\b(?:same|again|instead|those|these|printing?|printin|one\s+per\s+line|all\s+(?:three|of\s+them))\b'
+  - '^\s*i\s+want\s+[\w.-]+\s*,\s*[\w.-]+'
+  - '(?:то\s+же|так\s+же|эти\s+же|повтори|по\s+одному\s+в\s+строке)'
+  fleet_patterns: ['\ball\s+(?:hosts|servers|machines)\b', '(?:все\s+хосты|всех\s+хостов|все\s+серверы|по\s+всей\s+инфраструктуре)']
 fields:
   host.cpu.logical_count:
     description: Number of logical processors visible to the host.
@@ -146,7 +152,14 @@ fields:
     description: One-minute system load average.
     aliases: [load, load_1m, load_average, cpu_load]
     value_type: number
-    unit: ratio
+    unit: load_average
+    performance:
+      metric: load1
+      family: host.cpu.load_average
+      family_aliases: [load average, load averages, cpu load, system load, средняя нагрузка, нагрузка CPU]
+      request_patterns: ['\b(?:1|one)[ -]?(?:min(?:ute)?s?|minute)[ -]?(?:average|load)?\b', '\b1[ -]?(?:минут\w*|мин)\b']
+      window_seconds: 60
+      services: [CPU load]
     information_kinds: [current_state]
     bindings:
       checkmk:
@@ -157,6 +170,42 @@ fields:
         data_paths: [diagnostics.cpu]
     coverage:
       accepted_keys: [load_1m, load1, load_average, cpu_load]
+  host.cpu.load_5m:
+    description: Five-minute system load average.
+    aliases: [load_5m, load5]
+    value_type: number
+    unit: load_average
+    information_kinds: [current_state]
+    performance:
+      metric: load5
+      family: host.cpu.load_average
+      family_aliases: [load average, load averages, cpu load, system load, средняя нагрузка, нагрузка CPU]
+      request_patterns: ['\b(?:5|five)[ -]?(?:min(?:ute)?s?|minute)\b', '\b5[ -]?(?:минут\w*|мин)\b']
+      window_seconds: 300
+      services: [CPU load]
+    bindings:
+      checkmk:
+        data_paths: [host.volatile.cpu_load]
+    coverage:
+      accepted_keys: [load_5m, load5]
+  host.cpu.load_15m:
+    description: Fifteen-minute system load average.
+    aliases: [load_15m, load15]
+    value_type: number
+    unit: load_average
+    information_kinds: [current_state]
+    performance:
+      metric: load15
+      family: host.cpu.load_average
+      family_aliases: [load average, load averages, cpu load, system load, средняя нагрузка, нагрузка CPU]
+      request_patterns: ['\b(?:15|fifteen)[ -]?(?:min(?:ute)?s?|minute)\b', '\b15[ -]?(?:минут\w*|мин)\b']
+      window_seconds: 900
+      services: [CPU load]
+    bindings:
+      checkmk:
+        data_paths: [host.volatile.cpu_load]
+    coverage:
+      accepted_keys: [load_15m, load15]
   host.filesystem.used_percent:
     description: Used capacity percentage for a filesystem or mount.
     aliases: [disk_usage, filesystem_usage, used_percent, disk_used_percent]

@@ -24,6 +24,69 @@ def evaluate(environment, text, parameters=None):
     return executor.result(executor.run(query))
 
 
+@pytest.mark.parametrize("query", [
+    "MATCH (i:Interface) RETURN keys(i.addresses) AS addresses",
+    "RETURN keys([1,2]) AS addresses",
+    "MATCH (i:Interface) UNWIND i.addresses AS a RETURN infra.inCidr(a,'192.0.2.0/24') AS in_net",
+])
+def test_collection_type_errors_are_rejected_before_execution(environment, query):
+    with pytest.raises(QueryError):
+        evaluate(environment, query)
+
+
+def test_schema_catalogue_and_executable_typed_entry_collections_agree(environment):
+    schema = GraphSchema(environment[0].schema)
+    field = schema.document(["Interface"])["kinds"]["Interface"]["fields"]["addresses"]
+    assert field["type"] == "list[Address]" and field["storage_type"] == "map[str -> Address]"
+    assert "addresses:list[Address]" in schema.catalogue()
+    assert evaluate(environment, "MATCH (i:Interface) UNWIND i.addresses AS a RETURN a.key AS ip")["rows"] == [{"ip": "192.0.2.1"}]
+
+
+@pytest.mark.parametrize("query,count", [
+    ("RETURN 1 AS n UNION ALL RETURN 2 AS n UNION ALL RETURN 3 AS n", 3),
+    ("RETURN 1 AS n UNION RETURN 1 AS n UNION RETURN 2 AS n", 2),
+    ("UNWIND [1,2] AS n RETURN n LIMIT 1 UNION UNWIND [2,3] AS n RETURN n LIMIT 1", 3),
+])
+def test_union_cardinality_covers_all_branches_and_preserves_explicit_limits(environment, query, count):
+    result = evaluate(environment, query)
+    assert result["matched_row_count"] == count
+    assert result["selection_limited"] == (len(result["rows"]) < count)
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+def test_every_observed_subnet_is_reachable_both_directions_without_duplicate_legacy_edges(environment, indexed):
+    from nerdush.topology2.records import Address
+    from nerdush.topology2.merge import reindex
+    snapshot = environment[2]
+    host = next(iter(snapshot.hosts.values()))
+    host.network.interfaces["eth1"].addresses.update({
+        "198.51.100.7": Address(prefix=27), "2001:db8::1": Address(prefix=64), "203.0.113.8": Address(prefix=None)})
+    if indexed:
+        reindex(snapshot)
+    forward = evaluate(environment, "MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface)-[:IN_SUBNET]->(s:Subnet) RETURN i.name AS interface,s.cidr AS cidr ORDER BY interface,cidr")
+    assert forward["rows"] == [{"interface": "eth0", "cidr": "192.0.2.0/24"},
+                               {"interface": "eth1", "cidr": "198.51.100.0/27"}, {"interface": "eth1", "cidr": "2001:db8::/64"}]
+    reverse = evaluate(environment, "MATCH (s:Subnet {cidr:'198.51.100.0/27'})<-[:IN_SUBNET]-(i:Interface) RETURN i.name AS interface")
+    assert reverse["rows"] == [{"interface": "eth1"}]
+
+
+def test_in_predicates_use_existing_postings_without_changing_unknown_coverage(environment):
+    from nerdush.topology2.merge import reindex
+    snapshot = environment[2]
+    query = "MATCH (h:Host) WHERE h.hardware.memory.usable_bytes IN [512] RETURN h.name AS host"
+    reindex(snapshot)
+    indexed = evaluate(environment, query)
+    snapshot.indexes = None
+    scanned = evaluate(environment, query)
+    assert indexed["rows"] == scanned["rows"] and indexed["coverage"] == scanned["coverage"]
+    assert "hosts:hardware.memory.usable_bytes" in indexed["execution_metrics"]["indexed_fields"]
+
+
+def test_lldp_on_empty_interface_neighbors_uses_only_declared_fields(environment):
+    result = evaluate(environment, "MATCH (i:Interface)-[:LLDP]->(peer:Interface) RETURN i.name AS interface,peer.name AS peer")
+    assert result["rows"] == []
+
+
 @pytest.mark.parametrize("text, expected", [
     ("MATCH (h:Host) RETURN h.name AS name ORDER BY toLower(name)", [{"name": "alpha"}, {"name": "beta"}, {"name": "gamma"}]),
     ("MATCH (h:Host {name: $name}) RETURN h.name AS name", [{"name": "alpha"}]),
@@ -283,3 +346,18 @@ async def test_source_problem_procedure_preserves_complete_command_report(settin
     filtered=await service.query("CALL topology.result($ref) YIELD row WHERE row.state='CRIT' RETURN row.host AS host",parameters={'ref':result['result_ref']},scope='turn')
     assert filtered['rows']==[{'host':'node1'}]
     assert 'counts' not in filtered
+
+
+@pytest.mark.asyncio
+async def test_subnet_membership_retains_original_address_observation(service, environment):
+    from datetime import UTC, datetime, timedelta
+    from nerdush.topology2.records import Address
+    snapshot = environment[2]
+    host = next(iter(snapshot.hosts.values()))
+    host.network.interfaces["eth1"].addresses["198.51.100.7"] = Address(prefix=27)
+    observed = (datetime.now(UTC)-timedelta(days=2)).isoformat()
+    snapshot.inventory_origins = {(host.name, "network"): {"interfaces.eth1.addresses.198.51.100.7.prefix": {
+        "source": "ansible_facts", "attempted_at": observed, "observed_at": observed, "state": "ok"}}}
+    result = await service.query("MATCH (i:Interface)-[:IN_SUBNET]->(s:Subnet {cidr:'198.51.100.0/27'}) RETURN s.cidr AS cidr", scope="turn")
+    assert result["rows"] == [{"cidr": "198.51.100.0/27"}]
+    assert any(group.get("source_observed_at") == observed for group in result["observations"]["groups"].values())

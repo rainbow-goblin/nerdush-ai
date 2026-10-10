@@ -197,6 +197,7 @@ async def test_bootstrap_exports_without_modifying_configured_catalog(
     tmp_path, monkeypatch, capsys
 ) -> None:
     configured = tmp_path / "YAML/semantic-fields.yml"
+    configured.parent.mkdir(parents=True)
     shutil.copy2(SemanticFieldCatalog.default_path(), configured)
     original = configured.read_bytes()
     config = tmp_path / "config.yml"

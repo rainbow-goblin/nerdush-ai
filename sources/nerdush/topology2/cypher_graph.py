@@ -9,6 +9,7 @@ label scans. Resolved LLDP edges require unique host AND port evidence.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, is_dataclass
+import ipaddress
 from copy import deepcopy
 from difflib import get_close_matches
 
@@ -121,11 +122,29 @@ class GraphSchema:
 
     def catalogue(self):
         """Publish complete generated label, field and relationship information."""
-        lines = [self.schema.model_catalogue(), "CYPHER RELATIONSHIPS (start -[:TYPE]-> end; field path):"]
+        from .query_schema import QuerySchema
+        exposed = object.__new__(QuerySchema)
+        exposed.kinds, exposed.scalars = self.document()["kinds"], self.schema.scalars
+        lines = [exposed.model_catalogue(), "CYPHER RELATIONSHIPS (start -[:TYPE]-> end; field path):"]
         for name in sorted(self.relationships):
             for owner, path, child in self.relationships[name]:
                 lines.append(f"{owner} -[:{name}]-> {child}" + (" via " + ".".join(path) if path else " (resolved reference)"))
         return "\n".join(lines)
+
+    def document(self, kinds=None):
+        """Publish Cypher types, keeping native storage declarations separately."""
+        result = self.schema.document(kinds)
+        result = deepcopy(result)
+        for kind, definition in result["kinds"].items():
+            for name, spec in definition["fields"].items():
+                native = spec["type"]
+                exposed = self.field(kind, name)
+                if exposed != native.removesuffix("?"):
+                    spec["storage_type"] = native
+                    spec["type"] = exposed + ("?" if native.endswith("?") else "")
+                    spec["entry_key"] = "key"
+        result["roots"] = result["kinds"].get("Snapshot", {}).get("fields", result["roots"])
+        return result
 
 
 class GraphView:
@@ -288,6 +307,21 @@ class GraphView:
                             visit(item, depth + 1)
             visit(self.root)
             self.metrics["label_access"][key] = "declared_traversal"
+        if label == "Subnet":
+            known = {member(node.value, "cidr"): node for node in nodes}
+            for interface in self.scan("Interface"):
+                for address, observation in (member(interface.value, "addresses") or {}).items():
+                    prefix = member(observation, "prefix")
+                    if prefix is None:
+                        continue
+                    try:
+                        cidr = str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
+                    except (ValueError, TypeError):
+                        continue
+                    if cidr not in known:
+                        known[cidr] = self.node("Subnet", {"cidr": cidr, "declaration": "discovered", "dns_servers": []},
+                                                ("observed_subnet", cidr), cidr)
+                        nodes.append(known[cidr])
         self.labels[key] = list(dict.fromkeys(nodes))
         return self.labels[key]
 
@@ -319,10 +353,33 @@ class GraphView:
         self.outgoing[marker] = []
         if kind == "IN_SUBNET":
             subnets = {str(node.key): node for node in self.scan("Subnet")}
+            by_cidr = {member(node.value, "cidr"): node for node in subnets.values()}
             for node in self.scan("Interface"):
+                attachments = {}
                 reference = member(node.value, "network_id")
                 if reference in subnets:
-                    self.edge(node, subnets[reference], kind)
+                    attachments[subnets[reference]] = {"observation_paths": ["network_id"], "addresses": []}
+                # Every explicitly observed address/prefix is an independent
+                # network attachment. A legacy single network_id cannot hide it.
+                addresses = member(node.value, "addresses") or {}
+                for address, observation in addresses.items():
+                    prefix = member(observation, "prefix")
+                    if prefix is None:
+                        continue
+                    try:
+                        cidr = str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
+                    except (ValueError, TypeError):
+                        continue
+                    subnet = by_cidr.get(cidr)
+                    if subnet is None:
+                        value = {"cidr": cidr, "declaration": "discovered", "dns_servers": []}
+                        subnet = self.node("Subnet", value, ("observed_subnet", cidr), cidr)
+                        subnets[cidr] = subnet
+                    evidence = attachments.setdefault(subnet, {"observation_paths": [], "addresses": []})
+                    evidence["observation_paths"].append(f"addresses.{address}.prefix")
+                    evidence["addresses"].append({"address": address, "prefix": prefix})
+                for subnet, evidence in attachments.items():
+                    self.edge(node, subnet, kind, value=evidence)
             return
         if kind != "LLDP":
             return
@@ -351,7 +408,7 @@ class GraphView:
         for host, local_ports in ports.items():
             for port in local_ports:
                 observations = member(port.value, "lldp_neighbors") or ()
-                if not observations:
+                if not observations and "lldp_neighbor" in self.schema.kinds[label]["fields"]:
                     single = member(port.value, "lldp_neighbor")
                     observations = [single] if single else []
                 for index, observed in enumerate(observations):

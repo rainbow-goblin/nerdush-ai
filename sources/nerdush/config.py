@@ -140,7 +140,7 @@ class TelegramSettings(BaseModel):
     reply_pending_ttl_seconds: int = Field(default=900, ge=60, le=86400)
     reply_pending_max_results: int = Field(default=8, ge=1, le=100)
     reply_table_page_rows: int = Field(default=10, ge=1, le=50)
-    reply_table_width_chars: int = Field(default=100, ge=30, le=240)
+    reply_table_width_chars: int = Field(default=32, ge=30, le=240)
     reply_table_cell_max_chars: int = Field(default=600, ge=80, le=4000)
     reply_prose_page_blocks: int = Field(default=3, ge=1, le=50)
     delivery: DeliveryPolicy = Field(default_factory=DeliveryPolicy)

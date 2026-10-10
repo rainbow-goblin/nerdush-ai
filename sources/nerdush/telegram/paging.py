@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import re
 import textwrap
+import unicodedata
 from dataclasses import dataclass, field
 from time import monotonic
 from uuid import uuid4
@@ -87,30 +88,10 @@ def _column_metrics(headers: list[str], rows: list[list[str]], unknown_value: st
     return minimums, naturals, loads
 
 
-def _column_panels(minimums: list[int], width_chars: int) -> list[list[int]]:
-    """Split an unreadably wide grid, repeating its identity column."""
-    if not minimums:
-        return []
-    if sum(minimums) + 2 * (len(minimums) - 1) <= width_chars:
-        return [list(range(len(minimums)))]
-    panels: list[list[int]] = []
-    cursor = 0
-    while cursor < len(minimums):
-        columns = [] if cursor == 0 else [0]
-        used = minimums[0] if columns else 0
-        while cursor < len(minimums):
-            extra = minimums[cursor] + (2 if columns else 0)
-            if columns and used + extra > width_chars:
-                break
-            columns.append(cursor)
-            used += extra
-            cursor += 1
-        # An exceptionally wide single column still has to make progress.
-        if columns == [0] and cursor < len(minimums):
-            columns.append(cursor)
-            cursor += 1
-        panels.append(list(dict.fromkeys(columns)))
-    return panels
+def _display_width(value: str) -> int:
+    """Conservatively count terminal cells, including wide Unicode characters."""
+    return sum(0 if unicodedata.combining(char) or unicodedata.category(char) == "Cf"
+               else 2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1 for char in value)
 
 
 def _allocated_widths(
@@ -144,7 +125,7 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
                  cell_max_chars: int = 600, formats: MessageFormats | None = None,
                  shared_host: str | None = None,
                  shared_fields: list[tuple[int, str]] | None = None) -> list[str]:
-    """Render complete rows in adaptive column panels without splitting a row."""
+    """Keep a narrow grid or switch complete rows to native wrapping records."""
     formats = formats or default_message_formats()
     if formats.table_rendering.layout == "auto":
         grid_formats = formats.model_copy(deep=True)
@@ -175,24 +156,17 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
         return pieces
     headers = [value.strip() for value in headers]
     original_rows = [[value.strip() for value in row] for row in rows]
-    transport_cell_limit = min(
-        cell_max_chars,
-        max(80, (chunk_size - 240) // max(1, min(len(headers), 4))),
-    )
-    rows = [
-        [
-            _clip_cell(value.strip(), transport_cell_limit, formats)
-            for value in row
-        ]
-        for row in rows
-    ]
+    natural_width = sum(max(_display_width(value) for value in [header, *(row[index] for row in original_rows)])
+                        for index, header in enumerate(headers)) + 2 * max(0, len(headers) - 1)
+    if natural_width > width_chars or any("<br>" in value or "\n" in value for row in original_rows for value in row):
+        return render_mobile_table(headers, original_rows, formats=formats, chunk_size=chunk_size)
+    rows = original_rows
     minimums, naturals, loads = _column_metrics(headers, rows, formats.unknown_value)
     loads = [load * formats.table_rendering.details_priority_weight if formats.column_role(headers[i]) == "details" else load for i, load in enumerate(loads)]
-    panels = _column_panels(minimums, width_chars)
+    panels = [list(range(len(headers)))]
     name, of, *_ = labels(language, formats)
-    panel_word = formats.label("paging.panels", language)
     pieces: list[str] = []
-    for panel_number, columns in enumerate(panels, 1):
+    for columns in panels:
         widths = _allocated_widths(columns, minimums, naturals, loads, width_chars)
 
         def wrapped(values: list[str]) -> list[str]:
@@ -223,8 +197,6 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
                 return
             first, last = pending[0][0], pending[-1][0]
             caption = formats.render("paging.table_caption", rows_label=name, first=first, last=last, of_label=of, total=total)
-            if len(panels) > 1:
-                caption += formats.render("paging.panel_suffix", panels_label=panel_word, panel=panel_number, panels=len(panels))
             pieces.append(formats.render("paging.grid", caption=caption,
                 header=formats.separators["line"].join(heading), rows=formats.separators["line"].join(block for _, block in pending)))
             pending.clear()
@@ -245,15 +217,6 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
                 flush()
                 pending.append(current)
         flush()
-    # Expand every clipped value alongside its row. Next/all therefore preserve
-    # the complete text, not just a preview whose hidden tail cannot be requested.
-    full_label = formats.label("paging.full_text", language)
-    for offset, row in enumerate(original_rows):
-        for column, value in enumerate(row):
-            if len(value) > transport_cell_limit:
-                pieces.append(formats.render("paging.full_text", label=full_label, row=start + offset, column=headers[column]))
-                fence = "`" * max(3, 1 + max((len(m.group()) for m in re.finditer(r"`+", value)), default=0))
-                pieces.extend(prose_blocks(formats.render("answers.code", fence=fence, language="text", text=value), chunk_size))
     return pieces
 
 
@@ -310,6 +273,8 @@ class Unit:
     shared_host: str | None = None
     shared_fields: list[tuple[int, str]] = field(default_factory=list)
     force_grid: bool = False
+    compact_columns: tuple[int, ...] = ()
+    compact: bool = False
 
 
 @dataclass(slots=True)
@@ -343,6 +308,9 @@ class PendingReply:
     delivered_observation_notes: set[str] = field(default_factory=set)
     observation_fragments: list[str] = field(default_factory=list)
     observation_batch_notes: list[str] = field(default_factory=list)
+    expanded_fields: bool = False
+    detail_fragments: list[str] = field(default_factory=list)
+    last_page_start: int = 0
 
     @classmethod
     def parse(cls, text: str, *, chunk_size: int, page_rows: int, width_chars: int,
@@ -358,6 +326,7 @@ class PendingReply:
         source = source_text.splitlines()
         units, prose, index, table_id = [], [], 0, 0
         formats = formats or default_message_formats()
+        delivery_policy = delivery_policy or DeliveryPolicy()
         def flush() -> None:
             value = "\n".join(prose).strip()
             # Blank-delimited records remain together unless transport size requires splitting.
@@ -407,10 +376,18 @@ class PendingReply:
                     values = {row[i] for row in rows}
                     if len(values) == 1:
                         shared_fields.append((i, rows[0][i] or formats.unknown_value))
+            roles = [formats.column_role(header) for header in headers]
+            monitoring = "host" in roles and "details" in roles and any(role in {"state", "host_state"} for role in roles)
+            wide = sum(max(_display_width(value) for value in [header, *(row[i] for row in rows)])
+                       for i, header in enumerate(headers)) + 2 * max(0, len(headers)-1) > width_chars
+            compact_columns = tuple(range(min(len(headers), delivery_policy.compact_table_columns)))
+            compact = wide and not monitoring and (len(headers) > len(compact_columns) or
+                any(len(value) > delivery_policy.compact_table_cell_chars for row in rows for value in row))
             units.extend(Unit(headers=headers, row=row, row_index=i + 1,
                               table_total=len(rows), table_id=table_id, shared_host=shared_host,
                               shared_fields=shared_fields,
-                              force_grid=bool((policy and policy.force_grid) or getattr(text, "presentation", {}).get("preserve_columns")))
+                              force_grid=bool(policy and policy.force_grid),
+                              compact_columns=compact_columns, compact=compact)
                          for i, row in enumerate(rows))
             index = cursor
         flush()
@@ -454,7 +431,30 @@ class PendingReply:
 
     @property
     def complete(self) -> bool:
-        return self.position >= len(self.units) and not self.observation_fragments
+        return self.position >= len(self.units) and not self.observation_fragments and not self.has_details
+
+    @property
+    def has_details(self) -> bool:
+        """Keep retained values available while compact fields can be expanded."""
+        return bool(self.detail_fragments) or (not self.expanded_fields and any(unit.compact for unit in self.units))
+
+    def expand_details(self) -> None:
+        """Expand the latest delivered page without changing the row cursor."""
+        if self.expanded_fields:
+            return
+        self.expanded_fields = True
+        selected = self.units[self.last_page_start:self.position]
+        cursor = 0
+        while cursor < len(selected):
+            unit = selected[cursor]
+            end = cursor + 1
+            while end < len(selected) and selected[end].table_id == unit.table_id:
+                end += 1
+            if unit.compact and unit.row is not None:
+                self.detail_fragments.extend(render_mobile_table(unit.headers,
+                    [item.row for item in selected[cursor:end] if item.row is not None],
+                    formats=self.formats, chunk_size=self.chunk_size))
+            cursor = end
 
     @property
     def large_selection(self) -> bool:
@@ -504,19 +504,28 @@ class PendingReply:
                 batch_weight += candidate_weight
                 end += 1
             rows = [u.row for u in self.units[position:end]]
+            headers, shared_fields = unit.headers, unit.shared_fields
+            if unit.compact and not self.expanded_fields:
+                columns = unit.compact_columns
+                headers = [headers[index] for index in columns]
+                rows = [[_clip_cell(row[index], self.delivery_policy.compact_table_cell_chars, self.formats)
+                         for index in columns] for row in rows]
+                shared_fields = []
             formats = self.formats
             if unit.force_grid:
                 formats = self.formats.model_copy(deep=True)
                 formats.table_rendering.layout = formats.table_rendering.preserved_columns_layout
-            pieces = render_table(unit.headers, rows, start=unit.row_index, total=unit.table_total,
+            pieces = render_table(headers, rows, start=unit.row_index, total=unit.table_total,
                                   width_chars=self.width_chars, chunk_size=self.chunk_size,
                                   language=self.language, cell_max_chars=self.cell_max_chars, formats=formats,
-                                  shared_host=unit.shared_host, shared_fields=unit.shared_fields)
+                                  shared_host=unit.shared_host, shared_fields=shared_fields)
             for i, piece in enumerate(pieces):
                 # A row split across messages is committed only after all its fragments arrive.
                 pages.append(Page(piece, end if i == len(pieces) - 1 else position))
             consumed += batch_weight
             position = end
+        if pages and any(unit.row is not None for unit in self.units[self.position:position]):
+            self.last_page_start = self.position
         return pages
 
     def notice(self) -> str:
@@ -527,9 +536,10 @@ class PendingReply:
             return self.formats.render("paging.large_notice",
                 found_label=self.formats.label("paging.found", self.language), total=self.total,
                 noun=noun, question=self.formats.label("paging.large_question", self.language))
-        return self.formats.render("paging.notice", total_label=total, total=self.total,
+        notice = self.formats.render("paging.notice", total_label=total, total=self.total,
             noun=noun, shown_label=shown, shown=self.shown, remaining_label=remaining,
             remaining=self.remaining, question=question)
+        return self.formats.join("block", [notice, self.formats.label("paging.details_question", self.language)]) if self.has_details else notice
 
 
 

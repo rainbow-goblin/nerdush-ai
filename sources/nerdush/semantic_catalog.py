@@ -12,6 +12,7 @@ import argparse
 import asyncio
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -103,6 +104,28 @@ class CoverageContract(BaseModel):
         return self
 
 
+class PerformanceBinding(BaseModel):
+    """Declared numeric source metric and its observation window, independent of wording."""
+
+    model_config = ConfigDict(extra="forbid")
+    metric: str = Field(min_length=1)
+    family: str = Field(min_length=1)
+    family_aliases: list[str] = Field(default_factory=list)
+    request_patterns: list[str] = Field(default_factory=list)
+    window_seconds: int | None = Field(default=None, gt=0)
+    services: list[str] = Field(default_factory=list)
+    source_units: dict[str, float] = Field(default_factory=lambda: {"": 1.0})
+
+    @model_validator(mode="after")
+    def declared_units_and_patterns(self):
+        """Reject invalid conversions/regular expressions before serving requests."""
+        if not self.source_units or any(not math.isfinite(scale) or scale <= 0 for scale in self.source_units.values()):
+            raise ValueError("performance source unit scales must be finite and positive")
+        for pattern in self.request_patterns:
+            re.compile(pattern)
+        return self
+
+
 class SemanticFieldDefinition(BaseModel):
     """One canonical semantic field independent of any collector name."""
 
@@ -119,6 +142,7 @@ class SemanticFieldDefinition(BaseModel):
     information_kinds: list[str] = Field(default_factory=list)
     bindings: dict[SourceTier, SourceBinding] = Field(min_length=1)
     coverage: CoverageContract
+    performance: PerformanceBinding | None = None
 
     # Produce field is normalized for this module's workflow.
     @model_validator(mode="after")
@@ -129,6 +153,14 @@ class SemanticFieldDefinition(BaseModel):
         return self
 
 
+class RequestContextRules(BaseModel):
+    """Catalogue-owned cues for carrying measurement scope across follow-ups."""
+
+    model_config = ConfigDict(extra="forbid")
+    followup_patterns: list[str] = Field(default_factory=list)
+    fleet_patterns: list[str] = Field(default_factory=list)
+
+
 class SemanticCatalogDocument(BaseModel):
     """Validated on-disk semantic field document."""
 
@@ -137,6 +169,7 @@ class SemanticCatalogDocument(BaseModel):
     schema_name: Literal["nerdush-semantic-fields/v1"] = Field(alias="schema")
     catalog_version: int = Field(ge=1)
     fields: dict[str, SemanticFieldDefinition] = Field(min_length=1)
+    request_context: RequestContextRules = Field(default_factory=lambda: RequestContextRules())
 
     # Produce field ids are valid for this module's workflow.
     @model_validator(mode="after")

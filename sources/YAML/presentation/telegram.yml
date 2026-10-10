@@ -362,6 +362,18 @@ templates:
   commands.profile.success: ok
   commands.profile.failed: failed
 labels:
+  paging.details:
+    en: Details
+    ru: Подробнее
+    he: פרטים נוספים
+    es: Más detalles
+    pt: Mais detalhes
+  paging.details_question:
+    en: Compact view. Do you need the additional fields or full cell values? Select Details.
+    ru: Компактный вывод. Нужны дополнительные поля или полные значения? Нажмите «Подробнее».
+    he: תצוגה מצומצמת. לשדות נוספים או ערכים מלאים, בחרו פרטים נוספים.
+    es: Vista compacta. ¿Necesitas los campos adicionales o valores completos? Selecciona Más detalles.
+    pt: Visualização compacta. Precisa dos campos adicionais ou valores completos? Selecione Mais detalhes.
   observations.previous_selection:
     en: Uses previously selected data; stored observations were not refreshed.
     ru: Использованы данные прежней выборки; сохранённые наблюдения не обновлялись.

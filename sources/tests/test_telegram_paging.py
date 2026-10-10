@@ -369,13 +369,13 @@ def test_large_table_cell_has_complete_details_and_commits_after_all_fragments()
     content = "x" * 12000 + "TAIL-END"
     reply = PendingReply.parse(f"| Entity | Evidence |\n|---|---|\n| last | {content} |",
                               chunk_size=500, page_rows=10, width_chars=60)
+    reply.expanded_fields = True
     pages = reply.pages(1)
     assert all(len(page.text) <= 500 for page in pages)
     assert all(page.end == 0 for page in pages[:-1]) and pages[-1].end == 1
-    details = [page.text for page in pages if page.text.startswith("```text\n")]
-    reconstructed = "".join(value.split("```text\n", 1)[1].rsplit("\n```", 1)[0] for value in details)
+    reconstructed = "".join(page.text.partition("**last**\n")[2].removeprefix("> Evidence: ") for page in pages)
     assert reconstructed == content
-    assert "last" in pages[0].text and "chars" in pages[0].text
+    assert "last" in pages[0].text and "Evidence" in pages[0].text
 
 
 def test_wide_table_defaults_to_complete_full_width_records():
@@ -522,3 +522,59 @@ def test_multiline_quote_has_one_safe_telegram_entity():
     result = markdown_to_telegram_html(text)
     assert result.count("<blockquote>") == 1
     assert "<b>node1</b>" in result and "&lt;broken&gt; &amp;" in result
+
+
+@pytest.mark.parametrize("layout", ["grid", "auto"])
+def test_phone_width_never_splits_columns_into_panels(layout):
+    from nerdush.message_formats import default_message_formats
+    formats = default_message_formats().model_copy(deep=True)
+    formats.table_rendering.layout = layout
+    headers = ["Entity", "Field one", "Field two", "Field three", "Field four"]
+    row = ["asset-1", "1" * 25, "2" * 25, "3" * 25, "4" * 25]
+    pages = render_table(headers, [row], start=1, total=1, width_chars=32, chunk_size=4000, language="en", formats=formats)
+    assert all(value in "\n".join(pages) for value in row)
+    assert "```" not in "\n".join(pages)
+    assert not any("Part" in page for page in pages)
+
+
+async def test_wide_compact_details_button_reuses_retained_cells_and_preserves_row_cursor():
+    message, update, context, container, runtime = environment()
+    container.settings.telegram.delivery.compact_table_columns = 2
+    text = "| Host | Requested value | Extra info |\n|---|---|---|\n" + "\n".join(
+        f"| host-{i:02d} | value-{i:02d} | hidden-information-{i:02d} |" for i in range(23))
+    assert not await _deliver_reply(update, context=context, container=container, text=text)
+    pending = runtime.pending_reply("telegram:123:0:456")
+    assert (pending.shown, pending.remaining) == (10, 13)
+    initial = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    assert "value-09" in initial and "hidden-information" not in initial
+    button = message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][-1]
+    assert button.text == "Details"
+    query = SimpleNamespace(data=button.callback_data, answer=AsyncMock(), edit_message_reply_markup=AsyncMock(), message=message)
+    update.callback_query = query
+    message.reply_text.reset_mock()
+    await reply_page_callback(update, context)
+    expanded = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    assert "hidden-information-09" in expanded and "hidden-information-10" not in expanded
+    assert (pending.shown, pending.remaining) == (10, 13)
+    message.reply_text.reset_mock()
+    await _continue_reply(update, context, "next")
+    assert pending.shown == 20
+    assert "hidden-information-19" in "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    await _continue_reply(update, context, "all")
+    assert runtime.pending_reply("telegram:123:0:456") is None
+    container.agent.respond.assert_not_awaited()
+
+
+async def test_small_wide_result_keeps_details_accessible_after_all_rows_are_shown():
+    message, update, context, container, runtime = environment()
+    container.settings.telegram.delivery.compact_table_columns = 1
+    text = "| Host | Extra |\n|---|---|\n| one | " + "z" * 100 + " |"
+    assert not await _deliver_reply(update, context=context, container=container, text=text)
+    pending = runtime.pending_reply("telegram:123:0:456")
+    assert pending.remaining == 0 and not pending.complete
+    assert len(message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0]) == 1
+    message.reply_text.reset_mock()
+    await _continue_reply(update, context, "details")
+    assert "z" * 100 in "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    assert runtime.pending_reply("telegram:123:0:456") is None
+    container.agent.respond.assert_not_awaited()

@@ -1,0 +1,141 @@
+"""Bind explicit request identities and declared measurements to selected evidence.
+
+This is a library contract, not another model/planner call. Only exact published
+identities and catalogue aliases establish requirements; uncertain prose remains
+the model's responsibility. Follow-ups reuse the previous measurement contract,
+never its potentially incomplete preview or its presentation labels.
+"""
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+
+from nerdush.presentation.records import projected_semantics, record_view
+from nerdush.semantic_catalog import SemanticFieldCatalog
+
+
+@lru_cache(maxsize=1)
+def metric_catalog():
+    """Load the shared semantic catalogue once for query and answer validation."""
+    return SemanticFieldCatalog.load_default()
+
+
+def metric_definitions():
+    """Expose declared performance bindings without creating a second catalogue."""
+    return {key: definition for key, definition in metric_catalog().document.fields.items()
+            if definition.performance is not None}
+
+
+def mentions(text, alias):
+    """Match complete identifiers/phrases, preserving Unicode and punctuation."""
+    words = re.split(r"[\s_]+", alias.strip())
+    return bool(words and re.search(r"(?<![\w.-])" + r"[\s_]+".join(map(re.escape, words))
+                                   + r"(?![\w.-])", text, re.IGNORECASE))
+
+
+def infer_requirements(text, repository, previous=None):
+    """Resolve exact named targets and metric families, with conservative follow-ups."""
+    previous = previous or {}
+    definitions = metric_definitions()
+    families = {definition.performance.family for definition in definitions.values()
+                if any(mentions(text, alias) for alias in definition.performance.family_aliases)}
+    named_metrics = {key for key, definition in definitions.items()
+                     if mentions(text, definition.performance.metric) or mentions(text, key)}
+    explicit_metrics = named_metrics | {key for key, definition in definitions.items()
+                        if any(re.search(pattern, text, re.IGNORECASE)
+                               for pattern in definition.performance.request_patterns)}
+    if not families and named_metrics:
+        families = {definitions[key].performance.family for key in named_metrics}
+    if not families and previous.get("metrics") and any(re.search(pattern, text, re.IGNORECASE)
+            for pattern in metric_catalog().document.request_context.followup_patterns):
+        families = {definitions[key].performance.family for key in previous["metrics"] if key in definitions}
+    metrics = [key for key, definition in definitions.items() if definition.performance.family in families
+               and (not explicit_metrics or key in explicit_metrics)]
+    targets, ambiguous = [], []
+    if repository is not None and repository.ready:
+        snapshot = repository.capture().snapshot
+        candidates = {name: [name] for name in snapshot.monitoring_targets}
+        references = snapshot.by_reference if snapshot.indexes is not None else {
+            alias: {asset} for asset, host in snapshot.hosts.items() for alias in [host.name, *host.aliases]}
+        named = {asset for alias, assets in references.items() if mentions(text, alias) for asset in assets}
+        for alias, assets in references.items():
+            # Plain words can name software or a domain. Require a locator-like
+            # token, an explicit host marker or quoting before treating one as ID.
+            explicit = bool(len(named) > 1 or re.search(r"[\d./:@-]", alias) or re.search(
+                r"(?:\bhosts?\b|\bхост\w*\b|[\"'`])\s*" + re.escape(alias) + r"(?![\w.-])", text, re.I))
+            if explicit and mentions(text, alias):
+                candidates[alias] = [snapshot.hosts[asset].name for asset in assets if asset in snapshot.hosts]
+        for alias, names in candidates.items():
+            if not mentions(text, alias):
+                continue
+            if len(names) == 1:
+                targets.extend(names)
+            elif names:
+                ambiguous.append(alias)
+    if metrics and not targets and not any(re.search(pattern, text, re.I)
+            for pattern in metric_catalog().document.request_context.fleet_patterns):
+        if set(metrics) & set(previous.get("metrics", [])):
+            targets = previous.get("targets", [])
+    fleet = any(re.search(pattern, text, re.I) for pattern in metric_catalog().document.request_context.fleet_patterns)
+    return {"targets": sorted(set(targets)), "metrics": metrics, "ambiguous_targets": ambiguous,
+            "requires_records": bool(targets or fleet)}
+
+
+def previous_requirements(graph, scope):
+    """Use only the preceding final selection, not arbitrary discovery intermediates."""
+    inherited = graph.inherited_results.get(scope, {})
+    contracts = [inherited[ref].get("request_contract", {})
+                 for ref in graph.inherited_primary.get(scope, []) if ref in inherited]
+    return {key: list(dict.fromkeys(value for contract in contracts for value in contract.get(key, [])))
+            for key in ("targets", "metrics")}
+
+
+def requirement_errors(requirements, selections, presentation):
+    """Require numeric, provenance-backed coverage for each requested measurement."""
+    if not requirements.get("metrics"):
+        if presentation.purpose not in {"list", "comparison"} or not any(result.get("source_backed") for result in selections.values()):
+            return []
+        observed = {host for result in selections.values() for host in result.get("target_coverage", [])}
+        return ["missing_requested_target:" + host for host in requirements.get("targets", []) if host not in observed]
+    definitions = metric_definitions()
+    covered, targets = set(), set()
+    for ref, result in selections.items():
+        rows, _ = record_view(result.get("rows", []))
+        metadata = projected_semantics(result)
+        columns = presentation.result_columns.get(ref, presentation.columns)
+        shown = {column.key for column in columns} if columns else set(result.get("columns", []))
+        # Sole record views expose their numeric fields through the same schema.
+        if len(shown) == 1 and rows and not shown & set(rows[0]):
+            shown = set(rows[0])
+        for row in rows:
+            host = row.get("host", row.get("host_name", row.get("name")))
+            if host is None:
+                continue
+            targets.add(str(host))
+            for column in shown:
+                measurement = metadata.get(column, {}).get("measurement", {})
+                metric = measurement.get("metric")
+                if not metric or not measurement.get("source_backed"):
+                    continue
+                value = row.get(column)
+                if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
+                        and not (isinstance(value, dict) and set(value) == {"decimal"})):
+                    continue
+                for key in requirements["metrics"]:
+                    if key in definitions and definitions[key].performance.metric == metric:
+                        binding = definitions[key].performance
+                        # infra.perf returns the raw number; a declaration with
+                        # scaling must use the catalogue metric procedure.
+                        if "source_unit" in measurement and binding.source_units.get(measurement["source_unit"] or "") != 1:
+                            continue
+                        # Explicit missing metrics are valid evidence only when a
+                        # complete acquisition produced a runtime gap for them.
+                        if value is not None or result.get("metric_coverage", {}).get(str(host), {}).get(metric):
+                            covered.add((str(host), key))
+    wanted = requirements.get("targets") or sorted(targets)
+    if not wanted:
+        return ["requested_measurements_require_target_records"] if requirements.get("requires_records") else []
+    errors = ["missing_requested_target:" + host for host in wanted if host not in targets]
+    errors.extend("missing_requested_measurement:" + host + ":" + key
+                  for host in wanted for key in requirements["metrics"] if (host, key) not in covered)
+    return errors

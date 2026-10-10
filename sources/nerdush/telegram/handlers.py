@@ -1711,7 +1711,16 @@ async def _send_pending_batch(update: Update, reply: PendingReply, count: int | 
         if not reply.observation_fragments:
             reply.delivered_observation_notes.update(reply.observation_batch_notes)
             reply.observation_batch_notes = []
-    while count != 0 and sent_count < limit and not reply.complete:
+    while reply.detail_fragments and sent_count < limit:
+        sent = await _cancellable_delivery(reply, _send_reply_page(update, reply.detail_fragments[0], timeout, reply.formats))
+        if reply.cancel_event.is_set():
+            return
+        reply.detail_fragments.pop(0)
+        message_id = getattr(sent, "message_id", None)
+        if isinstance(message_id, int):
+            reply.message_ids.append(message_id)
+        sent_count += 1
+    while count != 0 and sent_count < limit and not reply.complete and not reply.detail_fragments:
         remaining = None if count is None else max(0, count - (reply.shown - shown_before))
         candidates = reply.fragments or reply.pages(remaining)
         if not candidates:
@@ -1754,11 +1763,15 @@ async def _send_pending(update: Update, reply: PendingReply, count: int | None,
         if reply.large_selection and reply.shown == 0:
             next_label = reply.formats.label("paging.first", reply.language)
             all_label = reply.formats.label("paging.large_all", reply.language)
-        keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton(reply.formats.render("paging.next_button", label=next_label, count=min(reply.page_rows, reply.remaining) if reply.remaining else reply.page_rows),
+        buttons = []
+        if reply.remaining:
+            buttons.extend([InlineKeyboardButton(reply.formats.render("paging.next_button", label=next_label, count=min(reply.page_rows, reply.remaining)),
                 callback_data=f"nerdush:page:{reply.token}:{reply.page_rows}"),
-            InlineKeyboardButton(all_label, callback_data=f"nerdush:page:{reply.token}:all"),
-        ]])
+                InlineKeyboardButton(all_label, callback_data=f"nerdush:page:{reply.token}:all")])
+        if reply.has_details:
+            buttons.append(InlineKeyboardButton(reply.formats.label("paging.details", reply.language),
+                callback_data=f"nerdush:page:{reply.token}:details"))
+        keyboard = InlineKeyboardMarkup([buttons])
         sent = await _cancellable_delivery(reply, _send_reply_page(update, reply.notice(), timeout, reply.formats, reply_markup=keyboard))
         message_id = getattr(sent, "message_id", None)
         if isinstance(message_id, int):
@@ -1822,6 +1835,8 @@ async def _deliver_reply(update: Update, *, context, container, text: str,
         runtime.retain_reply(_conversation_id(update), reply,
             ttl_seconds=setting("reply_pending_ttl_seconds"),
             max_results=setting("reply_pending_max_results"))
+    else:
+        reply.expanded_fields = True
     # Deliver a useful initial prose section; tables continue counting exact rows.
     count = None if reply.delivery == "all" else reply.page_rows if reply.tabular else setting("reply_prose_page_blocks")
     if runtime is not None and reply.large_selection and reply.delivery != "all" and not reply.tabular:
@@ -1842,7 +1857,9 @@ async def _continue_reply(update: Update, context, text: str, *, token: str | No
     runtime, conversation_id = _runtime(context), _conversation_id(update)
     reply = runtime.pending_reply(conversation_id)
     default = reply.page_rows if reply else TelegramSettings.model_fields["reply_table_page_rows"].default
-    count = continuation_count(text, default)
+    details = text.strip().casefold() == "details" or (reply is not None and
+        text.strip().casefold() == reply.formats.label("paging.details", reply.language).casefold())
+    count = 0 if details else continuation_count(text, default)
     if count is False:
         return False
     if reply is None or (token is not None and token != reply.token):
@@ -1853,6 +1870,8 @@ async def _continue_reply(update: Update, context, text: str, *, token: str | No
         return False
     settings = _container(context).settings.telegram
     timeout = getattr(settings, "reply_timeout_seconds", TelegramSettings.model_fields["reply_timeout_seconds"].default)
+    if details:
+        reply.expand_details()
     try:
         await _send_pending(update, reply, count, timeout)
     finally:
@@ -1872,7 +1891,7 @@ async def reply_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     formats = _message_formats(_container(context))
     query = update.callback_query
     data = str(query.data or "")
-    match = re.fullmatch(r"nerdush:page:([a-f0-9]{16}):(all|[1-9][0-9]*)", data)
+    match = re.fullmatch(r"nerdush:page:([a-f0-9]{16}):(all|details|[1-9][0-9]*)", data)
     logger.info(
         "TELEGRAM_PAGE_CALLBACK_RECEIVED %s",
         json.dumps(
@@ -1923,6 +1942,7 @@ async def _reply_chunks(
     ids = delivered_message_ids if delivered_message_ids is not None else []
     reply = PendingReply.parse(text, chunk_size=chunk_size, page_rows=table_page_rows,
                                width_chars=table_width_chars)
+    reply.expanded_fields = True
     for page in reply.pages(None):
         sent = await _send_reply_page(update, page.text, reply_timeout_seconds, reply.formats)
         message_id = getattr(sent, "message_id", None)

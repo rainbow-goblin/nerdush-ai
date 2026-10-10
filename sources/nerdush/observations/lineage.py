@@ -45,7 +45,7 @@ def cell_evidence(contract, row_index, path):
         if references:
             return list(references)
         current = current.rpartition(".")[0]
-    references = [reference for name, cell in cells.items() if name.startswith(path + ".")
+    references = [reference for name, cell in cells.items() if not path or name.startswith(path + ".")
                   for reference in cell.get("evidence_ids", [])]
     return list(dict.fromkeys(references))
 
@@ -57,3 +57,15 @@ def inherited_evidence(contract, row_index, path):
         return references
     return list(contract.get("row_overrides", {}).get(str(row_index), {}).get(
         "evidence_ids", contract.get("default_evidence_ids", [])))
+
+
+def selected_evidence(contract, row_count):
+    """Assess selected values, not their unobserved collector parent records."""
+    references = {reference for index in range(row_count)
+                  for reference in inherited_evidence(contract, index, "")}
+    references.update(contract.get("selection", {}).get("evidence_ids", []))
+    references.update(key for key, value in contract.get("groups", {}).items()
+                      if value.get("availability") == "source_failed")
+    if not row_count:
+        references.update(contract.get("default_evidence_ids", []))
+    return references

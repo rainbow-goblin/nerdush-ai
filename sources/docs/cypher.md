@@ -202,3 +202,32 @@ procedures; collector procedures belong to query_infrastructure.
 Unsupported Cypher features (including writes, APOC, shortestPath, schema DDL,
 advanced pattern comprehensions and arbitrary procedures) produce an explicit
 error. This release does not claim full Neo4j Cypher compatibility.
+
+## Declared numeric measurements (1.0.97)
+
+`CALL infrastructure.metricSchema() YIELD row RETURN row` exposes the shared
+semantic catalogue's metric key, semantic field, family, source service bindings,
+unit scaling and observation window. Definitions live in
+`YAML/semantic-fields.yml`; another metric family requires catalogue declarations,
+not another question route.
+
+```cypher
+CALL infrastructure.metrics($metrics, {hosts:$hosts, freshness:'live'}) YIELD row
+RETURN row.host AS host, row.load1 AS load1, row.last_check AS last_check
+ORDER BY host
+```
+
+For example, parameters may bind metrics to `['host.cpu.load_1m']` and hosts to
+the complete resolved target list. For a local transformation, supply
+`result_refs:$refs` containing retained service rows with perf_data, host identity
+and check time. It does not read sources again. Missing targets in retained inputs
+are not treated as source-proved absence. `metric_coverage` retains explicit gaps;
+`column_semantics.measurement` retains metric identity and source proof through
+aliases. Unknown source units become gaps rather than mislabelled numbers.
+
+Executable typed collections are entry lists: `UNWIND i.addresses AS a` followed
+by `a.key` and `a.prefix`. The catalogue also retains storage_type for typed maps.
+`keys(i.addresses)` and `infra.inCidr(a,...)` are type errors; use
+`infra.inCidr(a.key,...)`. IN_SUBNET traverses legacy network_id and each observed
+address/prefix attachment, with original attachment evidence. IPv4 and IPv6 are
+supported; an unknown prefix establishes no subnet membership.

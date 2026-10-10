@@ -224,3 +224,28 @@ notices. Before the initial send and each continuation it reassesses the origina
 source times, emits changed notices within the same message cap, and does not
 recollect the source. Notice fragments also honor cancellation and resume after
 a bounded batch; unchanged notices are not sent again.
+
+## Compact width and selected evidence (1.0.97)
+
+The operator's `telegram.reply_table_width_chars` is a literal-grid budget,
+shipped as 32. Wider projections use native wrapping records; no horizontal
+column panels are emitted, even for preserved-column comparisons. Under
+`telegram.delivery`, compact_table_columns and compact_table_cell_chars control
+the initial wide-record overview. All original cells remain in PendingReply.
+A localized Details button/notice offers extra fields and complete values for the
+latest delivered page. Details keeps the row cursor unchanged and expands future
+Next / All pages without source or model calls. It remains available after a
+small result's last row; expanded message fragments respect the existing batch,
+retry, expiry and cancellation boundaries.
+
+Acquisition rows are intermediates. Query projections and answer columns select
+only fields needed by the current request, including necessary identifiers,
+units and observation times. Transport changes layout, never invents data or
+infers semantic relevance from rounded display values. Monitoring cards continue
+to use their YAML forms and full Details blocks.
+
+Selected record fields retain descendant cell evidence through wrappers and
+saved-result transforms. Unknown collector parent groups no longer override
+known original observation times of selected cells. facts.records describes the
+unwrapped record population; facts.observation_rows counts row freshness. These
+counts are distinct from evidence-group cardinality and preview/delivery size.

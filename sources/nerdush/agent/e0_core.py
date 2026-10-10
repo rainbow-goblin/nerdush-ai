@@ -23,6 +23,7 @@ from nerdush.observability import (
     record_route_decision,
 )
 from nerdush.presentation.answer import render_answer
+from nerdush.infrastructure_query.requirements import infer_requirements, previous_requirements
 from nerdush.prompts import prompt_component
 from nerdush.observability.llm_logging import prompt_component_context
 
@@ -203,6 +204,9 @@ class E0Nodes:
         return [{**part, "section": "system"} for part in parts]
 
     async def _prepare_prompt_node(self, state: dict) -> dict:
+        requirements = infer_requirements(state["user_text"], self.topology2,
+                                          previous_requirements(self.query_service, graph_scope()))
+        self.query_service.request_requirements[graph_scope()] = requirements
         level, candidates, system_prompt = self._execution_policy(state)
         decision = dict(state.get("route_decision", {}))
         decision["profile"] = level
@@ -230,6 +234,8 @@ class E0Nodes:
         if self.settings.max_model_output_tokens:
             options["max_tokens"] = self.settings.max_model_output_tokens
         dynamic_parts = [
+            ("request_contract", self.settings.e0_declaration.runtime_messages["request_contract"].format(
+                data=json.dumps(requirements, ensure_ascii=False))),
             ("response_language", self._response_language_block(state)),
             (
                 "execution_level",

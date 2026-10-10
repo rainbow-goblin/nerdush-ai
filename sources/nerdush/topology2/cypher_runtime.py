@@ -16,13 +16,15 @@ import regex
 
 from .cypher_graph import GraphPath, Node, Relationship, serialize
 from .cypher_parser import AGGREGATES, Expr, aggregated, walk
-from .query_common import QueryError
+from .query_common import QueryError, member
 from .query_schema import collection_type
 
 FUNCTIONS = frozenset({"coalesce", "size", "length", "head", "last", "keys", "properties", "labels", "type",
     "nodes", "relationships", "startnode", "endnode", "tolower", "toupper", "trim", "ltrim", "rtrim",
     "tostring", "tointeger", "tofloat", "toboolean", "abs", "ceil", "ceiling", "floor", "round", "sqrt",
     "substring", "split", "replace", "reverse", "range", "elementid", "infra.incidr", "infra.perf", *AGGREGATES})
+
+STRING_TYPES = frozenset({"str", "text", "mac", "ipv4", "ipv6", "cidr", "ip", "ip_network", "path", "url", "iso8601", "enum"})
 
 
 def frozen(value):
@@ -154,6 +156,18 @@ class Validator:
             minimum, maximum = arities.get(name, (1, 1))
             if not minimum <= len(types) <= maximum:
                 raise QueryError(f"invalid_function_arity: {name}; expected {minimum}..{maximum}")
+            if name in {"keys", "properties"} and types[0] not in {"map", "unknown", "node", "relationship", *self.graph.kinds} and not types[0].startswith("map["):
+                raise QueryError(f"{name}_requires_map_or_record; typed entry collections use UNWIND entries AS entry and entry.key")
+            if name in {"infra.incidr", "tolower", "toupper", "trim", "ltrim", "rtrim", "substring", "split", "replace"}:
+                checked = types if name == "infra.incidr" else types[:1]
+                if any(kind not in STRING_TYPES | {"unknown"} for kind in checked):
+                    raise QueryError(f"function_requires_strings: {name}")
+            if name == "infra.perf":
+                if types[0] not in STRING_TYPES | {"map", "unknown", *self.graph.kinds} or types[1] not in STRING_TYPES | {"unknown"}:
+                    raise QueryError("infra.perf_requires_performance_data_and_metric_name")
+                return "float"
+            if name == "keys":
+                return "list[str]"
             return "list[unknown]" if name in {"keys", "labels", "nodes", "relationships", "range", "split"} else "map" if name == "properties" else "int" if name in {"size", "length", "tointeger"} else "bool" if name in {"infra.incidr", "toboolean"} else "str" if name in {"tolower", "toupper", "trim", "ltrim", "rtrim", "tostring", "replace", "substring", "elementid", "type"} else "unknown"
         if expr.op in {"binary", "unary"}:
             types = [self.expression(arg, variables) for arg in expr.args]
@@ -165,6 +179,8 @@ class Validator:
                 return "float" if expr.value == "/" else types[0]
             if expr.value in {"AND", "OR", "XOR", "NOT"} and any(kind not in {"bool", "unknown"} for kind in types):
                 raise QueryError("predicate_requires_boolean")
+            if expr.value in {"CONTAINS", "STARTS WITH", "ENDS WITH", "=~"} and any(kind not in STRING_TYPES | {"unknown"} for kind in types):
+                raise QueryError("string_operator_requires_strings")
             return "bool"
         if expr.op == "index":
             kind = self.expression(expr.args[0], variables)
@@ -361,10 +377,19 @@ class Frame:
     values: dict = field(default_factory=dict)
     reads: dict = field(default_factory=dict)
     selection: list = field(default_factory=list)
+    semantics: dict = field(default_factory=dict)
+    targets: set = field(default_factory=set)
 
     def bind(self, name, value, reads=()):
         """Return an independent binding row, preserving earlier lineage."""
-        return Frame({**self.values, name: value}, {**self.reads, name: list(reads)}, list(self.selection))
+        targets = set(self.targets)
+        if isinstance(value, Node):
+            owner = value.host if value.host is not None else value.value
+            target = member(owner, "name") if value.host is not None or value.kind in {"Host", "MonitoringTarget"} else (
+                owner.get("host_name", owner.get("host")) if isinstance(owner, dict) else None)
+            if isinstance(target, str):
+                targets.add(target)
+        return Frame({**self.values, name: value}, {**self.reads, name: list(reads)}, list(self.selection), dict(self.semantics), targets)
 
 
 class Executor:
@@ -377,6 +402,7 @@ class Executor:
         self.current_reads, self.unknown_filters, self.limited, self.matched = [], 0, False, 0
         self.unknown_operands = 0
         self.aggregate_coverage = {}
+        self._matched_frames = []
 
     def evaluate(self, expr, frame, group=None):
         """Evaluate pure expressions with explicit null and type semantics."""
@@ -631,7 +657,9 @@ class Executor:
                 self.current_reads.extend((value, key) for key in self.graph.schema.kinds[value.kind]["fields"])
             return {key: self.graph.property(value, key) for key in self.graph.schema.kinds[value.kind]["fields"]} if isinstance(value, Node) else dict(value.value) if isinstance(value, Relationship) else dict(value)
         if name == "keys":
-            return list(self.graph.schema.kinds[value.kind]["fields"]) if isinstance(value, Node) else list(value)
+            if not isinstance(value, (Node, Relationship, dict)):
+                raise QueryError("keys_requires_map_or_record")
+            return list(self.graph.schema.kinds[value.kind]["fields"]) if isinstance(value, Node) else list(value.value) if isinstance(value, Relationship) else list(value)
         if name == "labels":
             return [value.kind]
         if name == "type":
@@ -687,12 +715,18 @@ class Executor:
                     raise QueryError("range_result_row_limit")
             return values
         if name == "infra.incidr":
+            if not isinstance(value, str) or not isinstance(args[1], str):
+                raise QueryError("infra.inCidr_requires_address_and_CIDR_strings")
             try:
                 return ipaddress.ip_interface(str(value)).ip in ipaddress.ip_network(args[1], strict=False)
             except ValueError:
                 return None
         if name == "infra.perf":
             from nerdush.checkmk.perfdata import parse_perf_data
+            if isinstance(value, Node):
+                value = value.value
+            if not isinstance(value, (str, dict)):
+                raise QueryError("infra.perf_requires_performance_data_and_metric_name")
             parsed = parse_perf_data(value) if isinstance(value, str) else value
             metric = parsed.get(args[1])
             return metric.get("value") if isinstance(metric, dict) else getattr(metric, "value", None)
@@ -706,6 +740,33 @@ class Executor:
         reads = list(dict.fromkeys(self.current_reads))
         self.current_reads = previous
         return value, reads
+
+    def column_metadata(self, expression, frame):
+        """Carry measurement identity through aliases, never through display labels."""
+        if expression.op == "variable":
+            return frame.semantics.get(expression.value, {})
+        if expression.op == "property":
+            owner = self.evaluate(expression.args[0], frame)
+            if isinstance(owner, Node):
+                metadata = dict(self.graph.schema.kinds.get(owner.kind, {}).get("fields", {}).get(
+                    expression.value, {}).get("column_semantics", {}))
+                if owner.origin is None and owner.host is not None:
+                    metadata.setdefault("source_backed", True)
+                return metadata
+        if expression.op == "call" and str(expression.value).lower() == "infra.perf":
+            metric = self.evaluate(expression.args[1], frame)
+            if isinstance(metric, str):
+                source = self.column_metadata(expression.args[0], frame)
+                raw = self.evaluate(expression.args[0], frame)
+                if isinstance(raw, Node):
+                    raw = raw.value
+                from nerdush.checkmk.perfdata import parse_perf_data
+                parsed = parse_perf_data(raw) if isinstance(raw, str) else raw
+                observation = parsed.get(metric) if isinstance(parsed, dict) else None
+                unit = observation.get("unit") if isinstance(observation, dict) else getattr(observation, "unit", None)
+                return {"measurement": {"metric": metric, "source_unit": unit,
+                                        "source_backed": bool(source.get("source_backed")) and source.get("field") == "perf_data"}}
+        return {"source_backed": False}
 
     def filter(self, frames, predicate):
         """Treat null as unselected and report predicate uncertainty separately."""
@@ -741,7 +802,7 @@ class Executor:
         if pattern.name in frame.values:
             return [frame.values[pattern.name]]
         candidates = self.graph.scan(pattern.labels[0] if pattern.labels else None)
-        constraints = [(key, expression) for key, expression in pattern.properties]
+        constraints = [(key, expression, False) for key, expression in pattern.properties]
         def equalities(expr):
             """Extract only conjunctions whose rejected rows cannot match WHERE."""
             if expr and expr.op == "binary" and expr.value == "AND":
@@ -752,23 +813,35 @@ class Executor:
                     path = property_path(left)
                     if path and path[0] == pattern.name and path[1] and all(
                             node.op != "variable" or node.value in frame.values for node in walk(right)):
-                        yield ".".join(path[1]), right
+                        yield ".".join(path[1]), right, False
+            elif expr and expr.op == "binary" and expr.value == "IN":
+                left, right = expr.args
+                path = property_path(left)
+                if path and path[0] == pattern.name and path[1] and all(
+                        node.op != "variable" or node.value in frame.values for node in walk(right)):
+                    yield ".".join(path[1]), right, True
         constraints.extend(equalities(predicate))
         bundle = getattr(self.graph.snapshot, "indexes", None)
         if bundle is None or not constraints or not pattern.labels:
             return candidates
-        selected_ids = None
+        selected_ids, indexed_ids = None, set()
         for path, scope in bundle.scopes.items():
             if scope.kind != pattern.labels[0] or not self.graph.canonical(path):
                 continue
             ids = None
-            for key, expr in constraints:
+            indexed_ids.update(id(row[0]) for row in scope.rows)
+            for key, expr, membership in constraints:
                 index = scope.fields.get(key)
                 if index is None or collection_type(index.declared) or not index.supports("=", scope.scalar_types):
                     continue
                 value = self.evaluate(expr, frame)
                 try:
-                    found = (index.postings.get(value, set()) | (scope.universe - index.present)) if value is not None else scope.universe
+                    if membership:
+                        if not isinstance(value, (list, tuple)):
+                            continue
+                        found = set().union(*(index.postings.get(item, set()) for item in value if item is not None)) | (scope.universe - index.present)
+                    else:
+                        found = (index.postings.get(value, set()) | (scope.universe - index.present)) if value is not None else scope.universe
                 except TypeError:
                     continue
                 ids = set(found) if ids is None else ids & found
@@ -779,7 +852,7 @@ class Executor:
                 values = {id(scope.rows[index][0]) for index in ids}
                 selected_ids = values if selected_ids is None else selected_ids | values
         if selected_ids is not None:
-            candidates = [node for node in candidates if id(node.value) in selected_ids]
+            candidates = [node for node in candidates if id(node.value) in selected_ids or id(node.value) not in indexed_ids]
         return candidates
 
     def pattern(self, pattern, frame, predicate=None):
@@ -803,6 +876,12 @@ class Executor:
                 depth = len(traversed)
                 if depth >= relation.minimum and self.matches_node(node, target, row):
                     child = row.bind(target.name, node) if target.name else row
+                    dependencies = [(edge.start, path) for edge in traversed
+                                    for path in edge.value.get("observation_paths", [])]
+                    if dependencies:
+                        child = Frame(dict(child.values), dict(child.reads),
+                                      list(dict.fromkeys([*child.selection, *dependencies])),
+                                      dict(child.semantics), set(child.targets))
                     if relation.name:
                         value = list(traversed) if relation.variable else traversed[0]
                         if relation.name in child.values and child.values[relation.name] != value:
@@ -847,11 +926,12 @@ class Executor:
         for group in groups:
             self.budget.check()
             source = group[0] if group else Frame()
-            values, reads = {}, {}
+            values, reads, semantics = {}, {}, {}
             for expr, label in projections:
                 if expr.op == "star":
                     values.update(source.values)
                     reads.update(source.reads)
+                    semantics.update(source.semantics)
                 else:
                     before = self.unknown_operands
                     value, evidence = self.measured(expr, source, group if has_aggregate else None)
@@ -860,8 +940,11 @@ class Executor:
                     if isinstance(value, Node):
                         evidence.append((value, ""))
                     values[label], reads[label] = value, evidence
+                    if metadata := self.column_metadata(expr, source):
+                        semantics[label] = metadata
             selection = list(dict.fromkeys(read for frame in group for read in frame.selection))
-            projected.append((Frame(values, reads, selection), source))
+            targets = {target for frame in group for target in frame.targets}
+            projected.append((Frame(values, reads, selection, semantics, targets), source))
         if distinct:
             unique = {}
             for frame, source in projected:
@@ -878,6 +961,7 @@ class Executor:
             selected_ids = {id(frame) for frame in self.filter([frame for frame, _ in projected], predicate)}
             projected = [(frame, source) for frame, source in projected if id(frame) in selected_ids]
         self.matched = len(projected)
+        self._matched_frames = [frame for frame, _ in projected]
         for expression, descending in reversed(order):
             decorated = []
             for frame, source in projected:
@@ -907,7 +991,7 @@ class Executor:
 
     def run(self, query, inherited=None):
         """Execute every pipeline and combine UNION branches with exact semantics."""
-        combined = []
+        combined, matched_values = [], []
         for branch_index, branch in enumerate(query.branches):
             frames = list(inherited) if inherited is not None else [Frame()]
             for clause in branch:
@@ -970,10 +1054,13 @@ class Executor:
                     for frame in frames:
                         for returned in self.run(clause.data, [frame]):
                             next_frames.append(Frame({**frame.values, **returned.values}, {**frame.reads, **returned.reads},
-                                                     [*frame.selection, *returned.selection]))
+                                                     [*frame.selection, *returned.selection], {**frame.semantics, **returned.semantics}, frame.targets | returned.targets))
                     frames = next_frames
             combined.extend(frames)
+            matched_values.extend(frozen(frame.values) for frame in (self._matched_frames
+                                  if branch and branch[-1].kind in {"return", "with"} else frames))
             if branch_index and not query.union_all[branch_index-1]:
+                matched_values = list(dict.fromkeys(matched_values))
                 unique = {}
                 for frame in combined:
                     key = frozen(frame.values)
@@ -983,6 +1070,7 @@ class Executor:
                         for label, reads in frame.reads.items():
                             unique[key].reads.setdefault(label, []).extend(reads)
                 combined = list(unique.values())
+        self.matched = len(matched_values)
         return combined
 
     def result(self, frames):
@@ -1024,12 +1112,22 @@ class Executor:
                             if (metadata := self.graph.schema.kinds.get(node.kind, {}).get("fields", {}).get(key, {}).get("column_semantics", {})).get("record_kind"))
             if len(record_kinds) == 1:
                 semantics[label] = {"record_kind": next(iter(record_kinds))}
+            declared = [frame.semantics.get(label, {}) for frame in frames]
+            if declared and all(value == declared[0] for value in declared) and declared[0]:
+                semantics.setdefault(label, {}).update(declared[0])
+            nodes = [frame.values[label] for frame in frames if isinstance(frame.values.get(label), Node)]
+            if nodes and len(nodes) == len(frames) and len({node.kind for node in nodes}) == 1:
+                record_fields = {key: spec["column_semantics"] for key, spec in self.graph.schema.kinds[nodes[0].kind]["fields"].items()
+                                 if spec.get("column_semantics")}
+                if record_fields:
+                    semantics.setdefault(label, {})["record_fields"] = record_fields
         missing = [label for label in labels if field_counts[label]["unknown"] or label in self.aggregate_coverage]
         complete = not self.graph.issues and not self.unknown_filters and not missing
         return {"rows": rows, "columns": labels, "query_language": "cypher",
                 "query_complete": complete, "execution_status": "complete", "column_semantics": semantics,
                 "source": "topology", "issues": list(self.graph.issues), "selection_limited": self.limited,
                 "matched_row_count": self.matched, "execution_metrics": self.graph.metrics,
+                "target_coverage": sorted({target for frame in frames for target in frame.targets}),
                 "coverage": {"objects": "partial" if self.graph.issues else "complete",
                              "fields": "partial" if missing else "complete",
                              "predicates": "partial" if self.unknown_filters else "complete",
