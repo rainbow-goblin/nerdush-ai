@@ -878,7 +878,7 @@ agent:
       - load_context
       - route_request
 logging:
-  level: INFO
+  level: DEBUG
   topology2:
     # Package level; module overrides do not enable DEBUG in other components.
     level: DEBUG
