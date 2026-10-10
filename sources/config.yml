@@ -39,6 +39,11 @@ telegram:
     # Details expands retained values without a model/source request.
     compact_table_columns: 4
     compact_table_cell_chars: 160
+    # Empty fields stay in Details; the notice identifies unavailable columns.
+    compact_table_hide_empty_columns: true
+    # Factor a shared namespace/path prefix only when needed to fit the grid.
+    # 0 disables this lossless display transformation; full values stay in Details.
+    compact_table_common_prefix_min_chars: 6
   concurrent_updates: 8
   # Durable idempotency window for repeated Telegram webhook/poll updates.
   update_dedup_ttl_seconds: 86400

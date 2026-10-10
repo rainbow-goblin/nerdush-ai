@@ -1,6 +1,6 @@
 # Nerdush AI
 
-Version **1.0.97** reads infrastructure inventory directly from the resident
+Version **1.0.98** reads infrastructure inventory directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
@@ -31,7 +31,8 @@ Alphabetical classification uses declared machine_type, device_type and
 checkmk_address fields. Label/equality/IN indexes are reused; all computations
 preserve null uncertainty and original per-cell source evidence.
 See [the Cypher reference](sources/docs/cypher.md) and
-[release 1.0.97](sources/docs/releases/1.0.97.md).
+[release 1.0.97](sources/docs/releases/1.0.97.md) and
+[release 1.0.98](sources/docs/releases/1.0.98.md).
 
 Completed execution and inventory coverage are assessed independently. Schema
 annotations distinguish missing cells from undetermined enum classifications.
@@ -55,6 +56,11 @@ for all rows or the entire table authorizes complete delivery in cancellable
 batches. Delivery policy and automatic continuation are configured under
 `telegram.delivery` in `sources/config.yml`; layouts and translations stay in
 `YAML/presentation/telegram.yml`.
+Compact inventories remain tables when their meaningful columns fit the configured
+width. Empty columns move to an explicit unavailable-fields notice and Details;
+shared namespace/path prefixes may move above the grid without losing full
+identifiers. These choices use the complete retained selection before paging and
+are configured under `telegram.delivery`.
 
 ## Configuration and deployment
 

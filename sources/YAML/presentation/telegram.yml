@@ -112,6 +112,8 @@ templates:
   record.literal_title: '> {state}{identity}{age}'
   paging.table_caption: '{rows_label} {first}–{last} {of_label} {total}'
   tables.context_field: '**{label}**: {value}'
+  tables.column_prefix: '**{label}** — {prefix_label}: {value}'
+  tables.omitted_columns: '{label}: {columns}'
   paging.large_notice: |-
     {found_label}: {total:,} {noun}.
     {question}
@@ -362,6 +364,18 @@ templates:
   commands.profile.success: ok
   commands.profile.failed: failed
 labels:
+  paging.common_prefix:
+    en: common prefix
+    ru: общий префикс
+    he: קידומת משותפת
+    es: prefijo común
+    pt: prefixo comum
+  paging.empty_columns:
+    en: Not populated in any row
+    ru: Не заполнены ни в одной строке
+    he: לא מולאו באף שורה
+    es: Sin datos en ninguna fila
+    pt: Sem dados em nenhuma linha
   paging.details:
     en: Details
     ru: Подробнее

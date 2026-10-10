@@ -412,9 +412,13 @@ _TEMPLATE_FIELDS = {
     "record.literal_title": {"identity", "state", "age"},
     "paging.table_caption": {"of_label", "rows_label", "first", "last", "total"},
     "tables.context_field": {"label", "value"},
+    "tables.column_prefix": {"label", "value", "prefix_label"},
+    "tables.omitted_columns": {"label", "columns"},
     "paging.large_notice": {"found_label", "total", "noun", "question"},
 }
 _LABEL_KEYS = {
+    "paging.common_prefix",
+    "paging.empty_columns",
     "paging.found",
     "paging.large_question",
     "paging.first",

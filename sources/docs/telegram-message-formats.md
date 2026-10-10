@@ -15,12 +15,17 @@ Delivery behaviour lives in `config.yml`, separately from this appearance catalo
 ```yaml
 telegram:
   reply_table_page_rows: 10
+  reply_table_width_chars: 32
   delivery:
     default_table_delivery: page
     auto_continue_all: true
     large_result_rows: 1000
     large_result_blocks: 50
     max_messages_per_batch: 8
+    compact_table_columns: 4
+    compact_table_cell_chars: 160
+    compact_table_hide_empty_columns: true
+    compact_table_common_prefix_min_chars: 6
 ```
 
 The default shows the first configured page and Next / All buttons when rows remain.
@@ -48,13 +53,15 @@ are owned by the runtime rather than model-authored caveats.
 - Problems use compact blockquote records: state circle, host, meaningful age and full-width Details. A separate Service field is omitted; `monitoring.include_service: true` can add its name inside Details if desired.
 - Multiple OK checks use a neutral compact table. A repeated host is shown once above the group; repeated green icons and empty ages are omitted. Check names are kept here because they identify the measurements. One summary gives the number of OK checks displayed, without asserting whole-host/fleet health.
 - One host reachability observation remains one short state record. The deterministic `host_status` action does not query or print CPU/RAM/disk/GPU inventory.
-- Small inventory tables stay tables; with `multirow_grid: true`, wider row selections such as interfaces and neighbours also stay tables with compact nested cells. Wider single-object results become full-width records. `grid_max_columns` controls the single-object transition; `details_priority_weight` gives Details more space in a grid. Explicit recursive details remain field-by-field.
+- Inventory grids must fit `telegram.reply_table_width_chars` in display cells; wider or multiline views use full-width records rather than separate column panels. Before choosing the layout, `compact_table_hide_empty_columns` omits columns whose values are all empty or the catalogue's missing-value marker, across the complete retained table. A notice names those unavailable fields; they remain accessible through Details. A table with no meaningful values retains its fields. Numeric zero and explicit unknown classifications are values, not empty cells.
+- When needed to fit a grid, `compact_table_common_prefix_min_chars` permits a shared identifier namespace/path prefix to move above it. The prefix ends at a colon or path separator, is printed explicitly, and is exactly shared by all populated values. Full identifiers remain retained and accessible through Details. `0` disables prefix factoring. This applies to arbitrary scalar columns without entity-specific aliases, identifier rewriting or shortened headers. Prefix/empty-field decisions use all retained rows, so later pages do not reinterpret the same column.
+- A wide initial view retains up to `compact_table_columns` meaningful fields in their selected order and bounds cells by `compact_table_cell_chars`. Details expands the latest shown page and future pages without changing row counts or invoking the model/source. A narrow view keeps all meaningful fields even if it exceeds the wide-table column limit. `grid_max_columns` controls the single-object transition in auto layout; `details_priority_weight` remains accepted for compatibility. Explicit recursive details remain field-by-field.
 - `deduplicate_columns: true` compares exact displayed column vectors across the complete retained selection before pagination. Identical meaningful columns share one value with captions joined using `column_alias_separator`, for example `Interface / Name`. Missing-only columns retain their separate meanings when comparing duplicates; distinct State/Host/Age/Service/Details roles stay separate. Identical host values across the entire selection move to a shared heading in neutral tables; a single page cannot cause a host column to disappear. With `contextual_constants: true`, other constant properties, including missing-only fields such as an unreported LLDP neighbour, also move above neutral tables while preserving an identity column and the original row counts; large context values remain cells.
 - `telegram.delivery.max_messages_per_batch: 8` in `config.yml` limits data messages per batch; a continuation notice may add one control message. Unsent content stays retained, including partially sent row fragments, without dropping or replaying already delivered fragments. An explicit All request can continue through multiple bounded batches.
 - `telegram.delivery.large_result_blocks: 50` requires an initial delivery choice for long unstructured output. Text blocks cannot bypass the message cap by appearing alongside a table.
 - `telegram.delivery.large_result_rows: 1000` classifies large retained tables for delivery notices. Tables still show their first page, including when above this threshold; if the message cap interrupts an atomic row batch before any rows are committed, controls offer First N / Print everything. `0` disables the classification. Continuations read retained rows without another model or data query.
 - Mixed WARN/CRIT and OK results retain source order and exact next-N/all row counts. Literal user code fences are never interpreted as data tables.
-- Comparisons and details preserve constant columns using `preserve_columns_purposes`; `preserved_columns_layout: grid` selects grids/panels for comparison and explicitly preserved table views. A user asking for a table also preserves columns using `preserve_columns_patterns`. Model-authored tables do not infer constant properties from rounded strings by default (`model_tables_contextual_constants: false`). Source-backed tables compare raw values.
+- Comparisons and details preserve constant columns using `preserve_columns_purposes`; `preserved_columns_layout: grid` prefers grids for comparison and explicitly preserved table views, subject to the width budget and compact delivery policy. A user asking for a table also preserves columns using `preserve_columns_patterns`. Model-authored tables do not infer constant properties from rounded strings by default (`model_tables_contextual_constants: false`). Source-backed tables compare raw values.
 - `full_delivery_patterns` recognizes explicit requests for complete output in the original user message. A model's `delivery: all` alone cannot start a complete send. Large-result confirmation and message limits still apply.
 
 `answers.fact`, `answers.quantity` and `answers.quantity_exact` format scalar

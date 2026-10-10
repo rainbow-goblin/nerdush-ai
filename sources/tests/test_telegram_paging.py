@@ -578,3 +578,95 @@ async def test_small_wide_result_keeps_details_accessible_after_all_rows_are_sho
     assert "z" * 100 in "\n".join(call.args[0] for call in message.reply_text.await_args_list)
     assert runtime.pending_reply("telegram:123:0:456") is None
     container.agent.respond.assert_not_awaited()
+
+
+async def test_short_inventory_with_empty_columns_uses_a_phone_width_table_and_retained_details():
+    message, update, context, container, runtime = environment()
+    rows = [("agplenus-desktop", "01"), ("agplenus-desktop", "02"),
+            ("agplenus-fepmonster", "45"), ("agplenus-fepmonster", "86"),
+            ("agplenus-fepmonster", "85"), ("agplenus-fepmonster", "46"), ("gpu-dm", "02")]
+    text = "| Host | GPU model | Vendor | PCI address |\n|---|---|---|---|\n" + "\n".join(
+        f"| {host} | — | — | 00000000:{item}:00.0 |" for host, item in rows)
+    await _deliver_reply(update, context=context, container=container, text=text)
+    pending = runtime.pending_reply("telegram:123:0:456")
+    initial = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    assert "<pre><code>" in initial and "<blockquote>" not in initial
+    assert "Not populated in any row: GPU model, Vendor" in initial
+    assert "common prefix" in initial and "00000000:" in initial
+    grid = initial.partition("<pre><code>")[2].partition("</code></pre>")[0]
+    assert all(len(line) <= 32 for line in grid.splitlines())
+    assert "GPU model" not in grid and "Vendor" not in grid
+    assert sum("agplenus-fepmonster" in line for line in grid.splitlines()) == 4
+    assert pending.shown == 7 and pending.remaining == 0
+    assert not pending.complete and pending.has_details
+    assert message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text == "Details"
+    assert [unit.row[-1] for unit in pending.units] == [f"00000000:{item}:00.0" for _, item in rows]
+    message.reply_text.reset_mock()
+    await _continue_reply(update, context, "details")
+    expanded = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    assert expanded.count("PCI address: 00000000:") == 7
+    assert "GPU model: —" in expanded and "Vendor: —" in expanded
+    assert runtime.pending_reply("telegram:123:0:456") is None
+    container.agent.respond.assert_not_awaited()
+
+
+def test_empty_column_and_prefix_decisions_use_all_retained_rows_not_the_current_page():
+    text = "| Entity | Model | Address |\n|---|---|---|\n" + "\n".join([
+        "| first-long-entity | — | namespace:aa |",
+        "| other-long-entity | model-A | different:bb |"])
+    reply = PendingReply.parse(text, chunk_size=4000, page_rows=1, width_chars=32)
+    assert not reply.has_details  # Neither a page-local missing field nor a false common prefix.
+    first = reply.pages(1)
+    assert "Model: —" in first[0].text and "Address: namespace:aa" in first[0].text
+    reply.position = first[-1].end
+    assert "model-A" in reply.pages(1)[0].text
+    assert not reply.units[0].compact_prefixes
+
+
+def test_namespace_compaction_is_general_lossless_and_configurable():
+    from nerdush.presentation.delivery import DeliveryPolicy
+    text = "| Entity | Count | Address | Missing |\n|---|---|---|---|\n" + "\n".join([
+        "| abcdefghijklmn-1 | 0 | /inventory/devices/aa | — |",
+        "| abcdefghijklmn-2 | 1 | /inventory/devices/bb | — |"])
+    reply = PendingReply.parse(text, chunk_size=4000, page_rows=10, width_chars=32)
+    output = "\n".join(page.text for page in reply.pages(None))
+    assert "```text" in output and "common prefix" in output
+    assert "/inventory/devices/" in output and "Count" in output
+    assert reply.units[0].row == ["abcdefghijklmn-1", "0", "/inventory/devices/aa", "—"]
+    disabled = PendingReply.parse(text, chunk_size=4000, page_rows=10, width_chars=32,
+        delivery_policy=DeliveryPolicy(compact_table_hide_empty_columns=False,
+                                       compact_table_common_prefix_min_chars=0))
+    assert not disabled.has_details
+    full = "\n".join(page.text for page in disabled.pages(None))
+    assert "Address: /inventory/devices/aa" in full and "Missing: —" in full
+
+
+def test_unknown_only_table_keeps_its_fields_and_values():
+    reply = PendingReply.parse("| Field A | Field B |\n|---|---|\n| — | — |",
+                               chunk_size=4000, page_rows=10, width_chars=32)
+    assert not reply.has_details
+    output = "\n".join(page.text for page in reply.pages(None))
+    assert "Field A" in output and "Field B" in output and output.count("—") == 2
+
+
+def test_compact_grid_keeps_unicode_cells_intact_and_within_display_width():
+    text = "| Entity | Address |\n|---|---|\n" + "\n".join([
+        "| abcdefghijklmn-1 | namespace:東京abcdefghij |",
+        "| cafe\u0301abcdefghij-2 | namespace:abcdefghijklmn |"])
+    reply = PendingReply.parse(text, chunk_size=4000, page_rows=10, width_chars=32)
+    output = "\n".join(page.text for page in reply.pages(None))
+    assert "common prefix" in output
+    grid = output.partition("```text\n")[2].partition("\n```")[0]
+    # Each identity takes 16 display cells; each value takes 14. Mixed-width
+    # characters and a combining accent must not add padding or break a cell.
+    assert "abcdefghijklmn-1  東京abcdefghij" in grid.splitlines()
+    assert "cafe\u0301abcdefghij-2  abcdefghijklmn" in grid.splitlines()
+
+
+def test_narrow_table_keeps_all_meaningful_columns_despite_the_wide_table_limit():
+    from nerdush.presentation.delivery import DeliveryPolicy
+    reply = PendingReply.parse("| A | B | C |\n|---|---|---|\n| 1 | 2 | 3 |",
+        chunk_size=4000, page_rows=10, width_chars=32, delivery_policy=DeliveryPolicy(compact_table_columns=1))
+    assert not reply.has_details
+    output = "\n".join(page.text for page in reply.pages(None))
+    assert "A" in output and "B" in output and "C" in output

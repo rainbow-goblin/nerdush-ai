@@ -19,6 +19,8 @@ class DeliveryPolicy(BaseModel):
     max_messages_per_batch: int = Field(default=8, ge=1)
     compact_table_columns: int = Field(default=4, ge=1)
     compact_table_cell_chars: int = Field(default=160, ge=32)
+    compact_table_hide_empty_columns: bool = True
+    compact_table_common_prefix_min_chars: int = Field(default=6, ge=0)
 
 
 @dataclass(frozen=True, slots=True)
