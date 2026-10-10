@@ -139,14 +139,14 @@ async def test_only_explicit_final_result_is_archived(runtime):
     assert next(iter(archive["results"].values()))["rows"] == [{"name": "beta"}]
 
 
-async def test_nlp_answer_uses_same_full_delivery_and_explicit_table_policy(runtime):
+async def test_nlp_answer_uses_same_paged_delivery_and_explicit_table_policy(runtime):
     agent, model, _, _ = runtime
     agent.nlp_router = SimpleNamespace(detect_language=lambda text: ("en", 1),
         route=AsyncMock(return_value=SimpleNamespace(as_dict=lambda: {
             "decision_status": "selected", "destination": "execute_action",
             "route_plan": [{"action_id": "fleet_resources", "slots": {}}]})))
     answer = await agent.respond("telegram:1:2:nlp", "List all fleet resources in a table")
-    assert not model._seen and answer.delivery == "all"
+    assert not model._seen and answer.delivery == "page"
     assert answer.presentation["preserve_columns"] and answer.presentation["kind"] == "table"
     assert len((await agent.selection_archive.load("telegram:1:2:nlp"))["results"]) == 1
 
@@ -168,7 +168,7 @@ def test_plain_model_table_does_not_infer_equality_from_rounded_strings():
     assert "RAM" in pending.pages(None)[0].text
 
 
-@pytest.mark.parametrize("user_text,delivery", [("RAM inventory", "page"), ("List all RAM inventory", "all")])
+@pytest.mark.parametrize("user_text,delivery", [("RAM inventory", "page"), ("List all RAM inventory", "page"), ("Show the entire table of RAM inventory", "all")])
 async def test_terminal_extra_arguments_require_bounded_repair(runtime, user_text, delivery):
     agent, _, _, _ = runtime
     args = agent.standard.encode_answer_transport({"content": {"paragraphs": ["Inventory ready."]},

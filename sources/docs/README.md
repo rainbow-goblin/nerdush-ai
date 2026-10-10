@@ -15,9 +15,14 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
-Version [1.0.93](releases/1.0.93.md) fixes indexed monitoring-target identity,
-heterogeneous result layouts and scalar references, complete grouped delivery and
-configurable nested-record overviews. Full records remain retained, and explicit
+Version [1.0.94](releases/1.0.94.md) restores initial-page table delivery with
+Next / All buttons and moves runtime delivery policy into `config.yml` under
+`telegram.delivery`. All displayed tables share the exact next-N row budget;
+complete entity scope does not imply complete automatic output. Overview coverage
+notices share one block so they do not consume the first-page message budget.
+It retains the [1.0.93](releases/1.0.93.md) fixes for indexed monitoring-target
+identity, heterogeneous result layouts, scalar references and configurable
+nested-record overviews. Full records remain retained, and explicit
 all-fields requests keep complete details. It preserves the 1.0.92 separation
 of execution, inventory coverage and observation age. It retains the 1.0.91 shared structured final-answer
 contract, reference validation and complete delivery from retained rows,

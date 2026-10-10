@@ -64,9 +64,15 @@ facts accept a projected alias only for singleton results. `presentation/answers
 configures `record_overviews` for any declared type: field paths, translated labels,
 optional byte units and retained collection counts. These projections are checked
 against the canonical schema at startup; source rows and metadata are unchanged.
-`table_rendering.require_rows_patterns` governs complete grouped delivery;
+`table_rendering.require_rows_patterns` requests rows for grouped answers;
 `detail_request_patterns` authorizes recursive details from the original request,
 independently of model preferences. No request-specific Python answer template is used.
+
+Delivery behaviour is configured in `config.yml` under `telegram.delivery`,
+including the default table mode, continuation across batches and message limits.
+The default `page` displays `telegram.reply_table_page_rows` rows with Next / All
+buttons while retaining the complete selection. Appearance catalogues contain
+localized labels and layouts, not delivery defaults or limits.
 
 The resident topology object supplies inventory to `query_infrastructure` using
 `MATCH`, `WHERE`, `WITH`, `RETURN` and explicit source `CALL` procedures.

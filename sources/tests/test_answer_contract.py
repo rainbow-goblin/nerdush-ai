@@ -54,7 +54,7 @@ async def test_missing_table_is_repaired_using_all_78_retained_rows(runtime, pre
     model.repair_answer = True
     answer = await agent.respond("regression:78", "Сделай алфавитную таблицу хостов с типом и IP", request_id="repair-78")
     assert all(f"host-{index:02d}" in answer for index in range(78))
-    assert sum(table.rows for table in answer.tables) == 78 and answer.delivery == "all"
+    assert sum(table.rows for table in answer.tables) == 78 and answer.delivery == "page"
     assert model.plain_reply not in answer
     assert len(model._seen) == 3 and agent.infrastructure_service.query.await_count == 1
     envelope = json.loads(next(message.content for message in model._seen[1]

@@ -72,7 +72,7 @@ async def test_terminal_answer_keeps_full_rows_after_source_release_and_avoids_e
     agent._agents.clear()
     answer = await agent.respond(
         "telegram:1:2:session",
-        "List all RAM inventory",
+        "Show the entire table of RAM inventory",
         request_id="finish",
         progress_callback=(lambda event: None) if stream else None,
     )
@@ -87,7 +87,7 @@ async def test_terminal_answer_keeps_full_rows_after_source_release_and_avoids_e
 
 async def test_explicit_all_delivers_78_rows_across_batches_without_repeating_page_question():
     message, update, context, container, runtime = telegram_environment()
-    container.settings.telegram.message_formats.table_rendering.max_messages_per_batch = 2
+    container.settings.telegram.delivery.max_messages_per_batch = 2
     rows = [{"host": f"node-{i:02d}", "ip": f"192.0.2.{i}"} for i in range(78)]
     from types import SimpleNamespace
 

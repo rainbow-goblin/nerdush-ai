@@ -451,7 +451,8 @@ class E0Nodes:
         from nerdush.presentation.intent import authorize_delivery, request_matches
 
         formats = self.settings.e0.presentation.message_formats
-        draft.presentation.delivery = authorize_delivery(state["user_text"], formats)
+        draft.presentation.delivery = authorize_delivery(
+            state["user_text"], formats, self.settings.e0.presentation.delivery_policy)
         explicit_table = request_matches(state["user_text"], formats.table_rendering.preserve_columns_patterns)
         rows_requested = explicit_table or request_matches(state["user_text"], formats.table_rendering.require_rows_patterns)
         draft.presentation.preserve_columns |= explicit_table

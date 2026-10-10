@@ -9,6 +9,7 @@ from time import monotonic
 from uuid import uuid4
 
 from nerdush.message_formats import MessageFormats, default_message_formats
+from nerdush.presentation.delivery import DeliveryPolicy
 
 from .formatting import split_message
 from .table_layout import (
@@ -328,7 +329,7 @@ class PendingReply:
     width_chars: int
     cell_max_chars: int = 600
     formats: MessageFormats = field(default_factory=default_message_formats)
-    primary_table_id: int = 0
+    delivery_policy: DeliveryPolicy = field(default_factory=DeliveryPolicy)
     token: str = field(default_factory=lambda: uuid4().hex[:16])
     position: int = 0
     created: float = field(default_factory=monotonic)
@@ -346,7 +347,8 @@ class PendingReply:
     @classmethod
     def parse(cls, text: str, *, chunk_size: int, page_rows: int, width_chars: int,
               language: str | None = None, cell_max_chars: int = 600,
-              formats: MessageFormats | None = None) -> PendingReply:
+              formats: MessageFormats | None = None,
+              delivery_policy: DeliveryPolicy | None = None) -> PendingReply:
         """Parse all Markdown tables and preserve surrounding prose in source order."""
         # Recompute trusted runtime notices at send time, including later pages.
         # Ordinary model prose is never filtered or interpreted as metadata.
@@ -414,11 +416,6 @@ class PendingReply:
         flush()
         if table_id == 0 and len(text) <= chunk_size:
             units = [Unit(text="\n".join(source).strip())] if any(line.strip() for line in source) else []
-        table_sizes = {
-            candidate: sum(unit.table_id == candidate for unit in units)
-            for candidate in range(1, table_id + 1)
-        }
-        primary_table_id = max(table_sizes, key=table_sizes.get) if table_sizes else 0
         return cls(
             units=units,
             language=language or response_language(text),
@@ -426,8 +423,8 @@ class PendingReply:
             page_rows=page_rows,
             width_chars=width_chars,
             cell_max_chars=cell_max_chars,
-            primary_table_id=primary_table_id,
             formats=formats or default_message_formats(),
+            delivery_policy=delivery_policy if delivery_policy is not None else DeliveryPolicy(),
             delivery=getattr(text, "delivery", "page"),
             observation_contexts=getattr(text, "observation_contexts", ())
         )
@@ -438,10 +435,10 @@ class PendingReply:
         return any(unit.row is not None for unit in self.units)
 
     def weight(self, unit: Unit) -> int:
-        """Count requested rows; auxiliary summary tables do not inflate navigation."""
+        """Count every displayed table row against the user's requested page size."""
         if not self.tabular:
             return 1
-        return int(unit.row is not None and unit.table_id == self.primary_table_id)
+        return int(unit.row is not None)
 
     @property
     def total(self) -> int:
@@ -462,8 +459,8 @@ class PendingReply:
     @property
     def large_selection(self) -> bool:
         """Request delivery choice for large retained row sets using external policy."""
-        threshold = self.formats.table_rendering.large_result_rows
-        block_threshold = self.formats.table_rendering.large_result_blocks
+        threshold = self.delivery_policy.large_result_rows
+        block_threshold = self.delivery_policy.large_result_blocks
         blocks = sum(unit.row is None for unit in self.units)
         return (self.tabular and threshold > 0 and self.total >= threshold) or (
             block_threshold > 0 and blocks >= block_threshold)

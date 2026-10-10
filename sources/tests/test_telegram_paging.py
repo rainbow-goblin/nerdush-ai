@@ -73,25 +73,27 @@ def test_next_25_then_all_has_exact_ranges_and_never_calls_agent():
     asyncio.run(exercise())
 
 
-def test_large_result_asks_before_sending_rows_and_reuses_retained_selection():
+def test_large_result_shows_first_page_and_reuses_retained_selection():
     async def exercise():
         message, update, context, container, runtime = environment()
-        container.settings.telegram.message_formats.table_rendering.auto_continue_all = False
+        container.settings.telegram.delivery.auto_continue_all = False
         assert not await _deliver_reply(update, context=context, container=container, text=table(1000))
         pending = runtime.pending_reply("telegram:123:0:456")
-        assert (pending.total, pending.shown) == (1000, 0)
-        assert message.reply_text.await_count == 1
+        assert (pending.total, pending.shown) == (1000, 10)
+        assert message.reply_text.await_count == 3
         notice = message.reply_text.await_args.args[0]
-        assert "1,000" in notice and "действительно вывести всё" in notice and "host-000" not in notice
+        assert "1000" in notice and "990" in notice
+        initial = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+        assert "host-009" in initial and "host-010" not in initial
         buttons = message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0]
-        assert [button.text for button in buttons] == ["Первые 10", "Вывести всё"]
+        assert [button.text for button in buttons] == ["Следующие 10", "Всё"]
         message.reply_text.reset_mock()
         assert await _continue_reply(update, context, "10")
-        assert pending.shown == 10 and pending.remaining == 990
+        assert pending.shown == 20 and pending.remaining == 980
         message.reply_text.reset_mock()
         assert await _continue_reply(update, context, "вывести всё")
-        assert pending.shown == 90
-        assert message.reply_text.await_count <= pending.formats.table_rendering.max_messages_per_batch + 1
+        assert pending.shown == 100
+        assert message.reply_text.await_count <= pending.delivery_policy.max_messages_per_batch + 1
         while runtime.pending_reply("telegram:123:0:456") is not None:
             assert await _continue_reply(update, context, "вывести всё")
         assert runtime.pending_reply("telegram:123:0:456") is None
@@ -102,12 +104,11 @@ def test_large_result_asks_before_sending_rows_and_reuses_retained_selection():
 
 
 def test_large_result_threshold_is_configurable_and_can_be_disabled():
-    from nerdush.message_formats import default_message_formats
-    policy = default_message_formats()
-    policy.table_rendering.large_result_rows = 12
-    pending = PendingReply.parse(table(12), chunk_size=1000, page_rows=10, width_chars=80, formats=policy)
+    from nerdush.presentation.delivery import DeliveryPolicy
+    policy = DeliveryPolicy(large_result_rows=12)
+    pending = PendingReply.parse(table(12), chunk_size=1000, page_rows=10, width_chars=80, delivery_policy=policy)
     assert pending.large_selection
-    policy.table_rendering.large_result_rows = 0
+    policy.large_result_rows = 0
     assert not pending.large_selection
 
 
@@ -140,7 +141,7 @@ def test_bounded_long_row_continuations_preserve_every_fragment_without_repeatin
         import re
         message, update, context, container, runtime = environment()
         container.settings.telegram.reply_chunk_size = 500
-        container.settings.telegram.message_formats.table_rendering.max_messages_per_batch = 2
+        container.settings.telegram.delivery.max_messages_per_batch = 2
         details = " ".join(f"field-{i:03}" for i in range(600))
         text = f"| State | Host | Details |\n|---|---|---|\n| CRIT | node2 | {details} |"
         assert not await _deliver_reply(update, context=context, container=container, text=text)
@@ -391,10 +392,10 @@ def test_wide_table_defaults_to_complete_full_width_records():
 def test_prose_and_multiple_tables_are_retained_in_order():
     text = table(11) + "\n\ncoverage\n| State | Count |\n|---|---|\n| unknown | 2 |\n\nLast caveat."
     reply = PendingReply.parse(text, chunk_size=4000, page_rows=10, width_chars=100)
-    assert reply.total == 11
+    assert reply.total == 12
     pages = reply.pages(10)
     reply.position = pages[-1].end
-    assert reply.shown == 10 and reply.remaining == 1
+    assert reply.shown == 10 and reply.remaining == 2
     remaining = "\n".join(p.text for p in reply.pages(None))
     assert "host-010" in remaining and "⚪" in remaining and "Last caveat" in remaining
 

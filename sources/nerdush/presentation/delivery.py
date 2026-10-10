@@ -3,6 +3,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class DeliveryPolicy(BaseModel):
+    """Runtime delivery behaviour, configured under telegram.delivery."""
+
+    model_config = ConfigDict(extra="forbid")
+    default_table_delivery: Literal["page", "all"] = "page"
+    auto_continue_all: bool = True
+    large_result_rows: int = Field(default=1000, ge=0)
+    large_result_blocks: int = Field(default=50, ge=0)
+    max_messages_per_batch: int = Field(default=8, ge=1)
 
 
 @dataclass(frozen=True, slots=True)

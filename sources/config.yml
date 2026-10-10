@@ -25,6 +25,14 @@ telegram:
   # Compact table cells; complete long values follow as labeled text blocks.
   reply_table_cell_max_chars: 600
   reply_prose_page_blocks: 3
+  # Delivery behaviour; layouts and translated labels remain in the catalogue.
+  delivery:
+    default_table_delivery: page
+    # Applies only after an explicit all request (or an operator all default).
+    auto_continue_all: true
+    large_result_rows: 1000
+    large_result_blocks: 50
+    max_messages_per_batch: 8
   concurrent_updates: 8
   # Durable idempotency window for repeated Telegram webhook/poll updates.
   update_dedup_ttl_seconds: 86400

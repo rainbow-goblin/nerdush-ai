@@ -1695,7 +1695,7 @@ async def _send_reply_page(update: Update, text: str, timeout: float, formats: M
 async def _send_pending_batch(update: Update, reply: PendingReply, count: int | None,
                         timeout: float) -> None:
     """Bound every send batch, retaining atomic-row fragments and interrupting waits."""
-    limit = reply.formats.table_rendering.max_messages_per_batch
+    limit = reply.delivery_policy.max_messages_per_batch
     shown_before, sent_count = reply.shown, 0
     if count != 0:
         reply.prepare_observation_updates()
@@ -1746,7 +1746,7 @@ async def _send_pending(update: Update, reply: PendingReply, count: int | None,
         await _send_pending_batch(update, reply, count, timeout)
         after = (reply.position, len(reply.fragments), len(reply.observation_fragments), len(reply.message_ids))
         if (reply.complete or reply.cancel_event.is_set() or count is not None
-                or not reply.formats.table_rendering.auto_continue_all or before == after):
+                or not reply.delivery_policy.auto_continue_all or before == after):
             break
         await asyncio.sleep(0)
     if not reply.complete and not reply.cancel_event.is_set():
@@ -1792,7 +1792,9 @@ async def _deliver_reply(update: Update, *, context, container, text: str,
     """Show the first configured block and retain the remaining presentation content."""
     settings = container.settings.telegram
     def setting(name):
-        return getattr(settings, name, TelegramSettings.model_fields[name].default)
+        if hasattr(settings, name):
+            return getattr(settings, name)
+        return TelegramSettings.model_fields[name].get_default(call_default_factory=True)
     language = None
     receipts = getattr(container, "turn_receipts", None)
     lookup = getattr(receipts, "get_by_request_id", None)
@@ -1807,7 +1809,7 @@ async def _deliver_reply(update: Update, *, context, container, text: str,
     reply = PendingReply.parse(text, chunk_size=setting("reply_chunk_size"),
         page_rows=setting("reply_table_page_rows"), width_chars=setting("reply_table_width_chars"),
         language=language, cell_max_chars=setting("reply_table_cell_max_chars"),
-        formats=_message_formats(container))
+        formats=_message_formats(container), delivery_policy=setting("delivery"))
     reply.request_id = request_id
     if delivered_message_ids is not None:
         reply.message_ids = delivered_message_ids
@@ -1822,7 +1824,7 @@ async def _deliver_reply(update: Update, *, context, container, text: str,
             max_results=setting("reply_pending_max_results"))
     # Deliver a useful initial prose section; tables continue counting exact rows.
     count = None if reply.delivery == "all" else reply.page_rows if reply.tabular else setting("reply_prose_page_blocks")
-    if runtime is not None and reply.large_selection and reply.delivery != "all":
+    if runtime is not None and reply.large_selection and reply.delivery != "all" and not reply.tabular:
         count = 0
     await _send_pending(update, reply, count if runtime is not None else None,
                         setting("reply_timeout_seconds"))

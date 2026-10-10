@@ -36,6 +36,7 @@ from nerdush.message_formats import (
 )
 from nerdush.observations.records import ObservationSettings
 from nerdush.persona import PersonaSettings, load_persona_settings
+from nerdush.presentation.delivery import DeliveryPolicy
 from nerdush.prompts import compose_prompt_files, load_prompt_file, prompt_component
 from nerdush.standards import load_standard
 
@@ -142,6 +143,7 @@ class TelegramSettings(BaseModel):
     reply_table_width_chars: int = Field(default=100, ge=30, le=240)
     reply_table_cell_max_chars: int = Field(default=600, ge=80, le=4000)
     reply_prose_page_blocks: int = Field(default=3, ge=1, le=50)
+    delivery: DeliveryPolicy = Field(default_factory=DeliveryPolicy)
     concurrent_updates: int = Field(default=8, ge=1, le=64)
     update_dedup_ttl_seconds: int = Field(default=86_400, ge=60, le=604_800)
     activity: TelegramActivitySettings = Field(default_factory=TelegramActivitySettings)
@@ -1474,6 +1476,7 @@ class PresentationSettings(BaseModel):
     model_config = {"extra": "forbid"}
     quantity_default_display_unit: str | None = None
     message_formats: MessageFormats = Field(default_factory=default_message_formats, exclude=True, repr=False)
+    delivery_policy: DeliveryPolicy = Field(default_factory=DeliveryPolicy, exclude=True, repr=False)
     quantity_decimal_places: int = Field(default=2, ge=0, le=6)
     quantity_max_decimal_places: int = Field(default=6, ge=0, le=12)
     catalog_file: str | None = None
@@ -1632,6 +1635,8 @@ class Settings(BaseModel):
     # Reject broken cross-references before any runtime clients are constructed.
     @model_validator(mode="after")
     def llm_references_are_valid(self) -> Settings:
+        # Model finalization and Telegram delivery share one operator policy.
+        self.agent.e0.presentation.delivery_policy = self.telegram.delivery
         declared_purposes = set(self.agent.e0_declaration.forms.presentation.purposes)
         display_purposes = set(self.agent.e0.presentation.message_formats.table_rendering.preserve_columns_purposes)
         if not display_purposes <= declared_purposes:

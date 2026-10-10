@@ -146,7 +146,7 @@ async def test_repair_catalog_only_offers_unambiguous_scalar_aliases(runtime):
     assert selection_catalog(graph, "scalar")[1]["scalar_keys"] == []
 
 
-async def test_group_request_delivers_all_twelve_groups_through_telegram(runtime):
+async def test_group_request_retains_twelve_groups_and_pages_through_telegram(runtime):
     agent, model, _ = fleet(runtime)
     for index, host in enumerate(agent.topology2.snapshot.hosts.values()):
         host.platform = ["linux", "windows", "freebsd"][index % 3]
@@ -154,11 +154,14 @@ async def test_group_request_delivers_all_twelve_groups_through_telegram(runtime
         host.device_type = ["server", "switch", "storage", "workstation"][(index // 3) % 4]
     model.query_plan = {"query": "MATCH (h:Host) RETURN h.platform AS platform,h.machine_type AS machine_type,h.device_type AS device_type,count(*) AS count ORDER BY platform,machine_type,device_type"}
     answer = await agent.respond("groups", "Group assets by platform, machine type and device type, and show the count for each combination.", request_id="groups-12")
-    assert answer.delivery == "all" and sum(table.rows for table in answer.tables) == 12
-    message, update, context, container, _ = telegram_environment()
-    assert await _deliver_reply(update, context=context, container=container, text=answer)
+    assert answer.delivery == "page" and sum(table.rows for table in answer.tables) == 12
+    message, update, context, container, telegram = telegram_environment()
+    assert not await _deliver_reply(update, context=context, container=container, text=answer)
+    pending = telegram.pending_reply("telegram:123:0:456")
+    assert pending.shown == 10 and pending.remaining == 2
     delivered = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
-    assert "11–12 of 12" in delivered or "11–12" in delivered
+    assert "11–12" not in delivered
+    assert message.reply_text.await_args.kwargs["reply_markup"]
     assert len(model._seen) == 2
 
 
@@ -178,7 +181,7 @@ async def test_nested_inventory_is_an_overview_despite_model_details_and_keeps_a
         return payload
     agent.infrastructure_service.query = AsyncMock(side_effect=capture)
     answer = await agent.respond("overview", "Show the hardware, operating system and network inventory for monitoring.", request_id="overview-78")
-    assert sum(table.rows for table in answer.tables) == 78 and answer.delivery == "all"
+    assert sum(table.rows for table in answer.tables) == 78 and answer.delivery == "page"
     assert all(f"host-{index:02d}" in answer for index in range(78))
     assert "128 GiB" in answer and "Test OS" in answer and "test-kernel" in answer
     assert "raw-tail-" not in answer and "properties:" not in answer and "label: Hardware" not in answer
@@ -190,6 +193,14 @@ async def test_nested_inventory_is_an_overview_despite_model_details_and_keeps_a
     assert all("Full text" not in page.text and len(page.text) <= 3900 for page in pages)
     assert len(pages) < 70
     assert "raw-tail-" in str(retained[0]["rows"])
+    assert agent.infrastructure_service.query.await_count == 1 and len(model._seen) == 2
+    message, update, context, container, telegram = telegram_environment()
+    assert not await _deliver_reply(update, context=context, container=container, text=answer)
+    pending = telegram.pending_reply("telegram:123:0:456")
+    assert (pending.total, pending.shown, pending.remaining) == (78, 10, 68)
+    delivered = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    assert "host-09" in delivered and "host-10" not in delivered
+    assert message.reply_text.await_args.kwargs["reply_markup"]
     assert agent.infrastructure_service.query.await_count == 1 and len(model._seen) == 2
 
 

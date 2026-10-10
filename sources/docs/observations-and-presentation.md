@@ -163,14 +163,14 @@ table policies and delivery intent into Telegram. The policies survive streamed
 graph responses and freeing source results. Telegram does not re-run source
 comparisons on rounded cells. A plain-string fallback remains available.
 
-Delivery mode is determined from the original user message and YAML policy.
+Delivery mode is determined from the original user message and `config.yml`.
 `table_rendering.full_delivery_patterns` authorize `all`; explicit table or
-inventory patterns use `default_table_delivery` (shipped as `all`). Other requests
+inventory patterns use `telegram.delivery.default_table_delivery` (shipped as `page`). Other requests
 use `page`. A model declaration alone does not override that policy.
-With `auto_continue_all: true`, complete output continues through cancellable
+With `telegram.delivery.auto_continue_all: true`, explicitly requested complete output continues through cancellable
 batches, each respecting the message cap and rate-limit handling. Explicit
-finite page requests remain bounded. The large-result threshold asks for a
-delivery choice only in page mode. Session changes interrupt an active send or
+finite page requests remain bounded. Even large tables show the first page;
+long unstructured answers can require an initial delivery choice. Session changes interrupt an active send or
 rate-limit wait. Complete selection and complete Telegram delivery remain
 separate facts, with actual delivered counts in the correlated trace.
 

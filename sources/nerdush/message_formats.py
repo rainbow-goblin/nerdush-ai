@@ -61,12 +61,7 @@ class TableRendering(BaseModel):
     preserve_columns_patterns: list[str] = Field(default_factory=list)
     require_rows_patterns: list[str] = Field(default_factory=list)
     detail_request_patterns: list[str] = Field(default_factory=list)
-    default_table_delivery: Literal["all", "page"] = "all"
-    auto_continue_all: bool = True
     coverage_detail: Literal["summary", "full"] = "summary"
-    large_result_rows: int = Field(ge=0)
-    large_result_blocks: int = Field(ge=0)
-    max_messages_per_batch: int = Field(ge=1)
     column_roles: dict[str, list[str]]
     states: dict[str, dict[str, Literal["ok", "warn", "crit", "unknown"]]]
 

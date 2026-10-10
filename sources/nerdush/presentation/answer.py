@@ -715,11 +715,15 @@ def render_answer(
                 if expanded and not overview_notice_emitted:
                     blocks.append(values.formats.label("answers.record_overview", language))
                     overview_notice_emitted = True
+                overview_gaps = []
                 for column in columns:
                     missing = sum(row.get(column.key) is None for row in rows)
                     if column.key not in source_keys and missing:
-                        blocks.append(values.formats.label("answers.coverage_missing", language).format(
+                        overview_gaps.append(values.formats.label("answers.coverage_missing", language).format(
                             label=column.label, count=missing, total=len(rows)))
+                if overview_gaps:
+                    # One coverage block leaves the first-page message budget for rows.
+                    blocks.append(values.formats.separators["line"].join(overview_gaps))
             rows = [
                 _visible(row, presentation.show_references, values.formats)
                 for row in rows

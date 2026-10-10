@@ -768,8 +768,6 @@ table:
   cell_separator: ' | '
   separator_cell: '---'
 table_rendering:
-  default_table_delivery: all
-  auto_continue_all: true
   coverage_detail: summary
   require_rows_patterns:
     - '\b(?:show|list|display)\b[^\n]*\binventory\b'
@@ -796,16 +794,13 @@ table_rendering:
   preserved_columns_layout: grid
   # These instructions govern all entities and sources, independently of model preferences.
   full_delivery_patterns:
-    - '\b(?:list|show|print|display|output)\s+(?:them\s+)?all\b|\b(?:complete|full|entire)\s+(?:list|table|results|output)\b'
-    - '(?:покажи|выведи|напечатай|перечисли)\s+(?:мне\s+)?(?:все|всё)|(?:полный|весь|всю)\s+(?:список|вывод|таблиц)'
-    - '(?:muestra|muéstrame|lista|imprime)\s+(?:todo|todos|todas)|(?:lista|tabla)\s+completa'
-    - '(?:mostra|mostre|liste|imprima)\s+(?:tudo|todos|todas)|(?:lista|tabela)\s+completa'
-    - '(?:הצג|תציג|הדפס)\s+(?:את\s+)?(?:כל|הכל)|(?:רשימה|טבלה)\s+מלאה'
+    - '^\s*(?:list|show|print|display|output)\s+(?:them\s+)?all[.!?]?\s*$|\b(?:list|show|print|display|output)\s+all\s+(?:rows|lines|results|output)\b|\b(?:complete|full|entire)\s+(?:list|table|results|output)\b'
+    - '^\s*(?:покажи|показать|выведи|вывести|напечатай|перечисли)\s+(?:мне\s+)?(?:все|всё)[.!?]?\s*$|(?:покажи|выведи|напечатай|перечисли)\s+(?:мне\s+)?все\s+(?:строки|результаты)\b|(?:полный|полную|весь|всю)\s+(?:список|вывод|таблиц)'
+    - '^\s*(?:muestra|muéstrame|lista|imprime)\s+(?:todo|todos|todas)[.!?]?\s*$|(?:muestra|muéstrame|lista|imprime)\s+(?:todos|todas)\s+(?:(?:los|las)\s+)?(?:filas|resultados)\b|(?:lista|tabla)\s+completa'
+    - '^\s*(?:mostra|mostre|liste|imprima)\s+(?:tudo|todos|todas)[.!?]?\s*$|(?:mostra|mostre|liste|imprima)\s+(?:todos|todas)\s+(?:(?:os|as)\s+)?(?:linhas|resultados)\b|(?:lista|tabela)\s+completa'
+    - '^\s*(?:הצג|תציג|הדפס)\s+(?:את\s+)?(?:הכל|הכול)[.!?]?\s*$|(?:הצג|תציג|הדפס)\s+(?:את\s+)?כל\s+(?:השורות|התוצאות)\b|(?:רשימה|טבלה)\s+מלאה'
   preserve_columns_patterns:
     - '\btable\b|таблиц|\btabla\b|\btabela\b|טבלה'
-  large_result_rows: 1000
-  large_result_blocks: 50
-  max_messages_per_batch: 8
   column_roles:
     state:
     - state

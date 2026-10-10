@@ -10,7 +10,29 @@ The active display catalogues are separate UTF-8 YAML files:
 
 The model writes explanations through the shared structured answer schema. Infrastructure tables select retained results with `presentation.result_refs`; scalar numerical conclusions use `content.facts` references. The renderer resolves original values and supplies table/fact forms. Intermediate results are never automatically attached to an explanation. The delivery boundary also normalizes recognized legacy Markdown tables. Administrative wording, command help and persona labels live in the Telegram YAML catalogue. If Telegram rejects HTML, `TELEGRAM_FORMAT_FALLBACK` records the reason before plain-text fallback.
 
-`table_rendering.default_table_delivery` defaults to `all` for explicitly requested tables and inventories; set `page` for initial-page delivery. `require_rows_patterns` declares inventory requests independently of column-preservation patterns. `auto_continue_all=true` completes an all request across batches of `max_messages_per_batch`, while preserving cancellation and flood-control handling. Set it to `false` to require continuation between batches. Large-selection thresholds apply to initial paged delivery; an explicit all request does not ask for the same choice again. Selection size, model preview size and Telegram delivery size remain separate.
+Delivery behaviour lives in `config.yml`, separately from this appearance catalogue:
+
+```yaml
+telegram:
+  reply_table_page_rows: 10
+  delivery:
+    default_table_delivery: page
+    auto_continue_all: true
+    large_result_rows: 1000
+    large_result_blocks: 50
+    max_messages_per_batch: 8
+```
+
+The default shows the first configured page and Next / All buttons when rows remain.
+The complete selection stays retained. Asking for all entities selects the entire
+population but keeps paged delivery; requesting all rows or the entire table
+authorizes full delivery. An explicit all request completes output
+across cancellable batches when `auto_continue_all` is enabled; disabling it
+requires another continuation between batches. The original request and this
+operator policy determine delivery, independently of the model's proposed mode.
+`require_rows_patterns` declares inventory requests independently of column
+preservation. Selection size, model preview size and Telegram delivery size remain
+separate.
 
 ## Default adaptive layout
 
@@ -28,9 +50,9 @@ are owned by the runtime rather than model-authored caveats.
 - One host reachability observation remains one short state record. The deterministic `host_status` action does not query or print CPU/RAM/disk/GPU inventory.
 - Small inventory tables stay tables; with `multirow_grid: true`, wider row selections such as interfaces and neighbours also stay tables with compact nested cells. Wider single-object results become full-width records. `grid_max_columns` controls the single-object transition; `details_priority_weight` gives Details more space in a grid. Explicit recursive details remain field-by-field.
 - `deduplicate_columns: true` compares exact displayed column vectors across the complete retained selection before pagination. Identical meaningful columns share one value with captions joined using `column_alias_separator`, for example `Interface / Name`. Missing-only columns retain their separate meanings when comparing duplicates; distinct State/Host/Age/Service/Details roles stay separate. Identical host values across the entire selection move to a shared heading in neutral tables; a single page cannot cause a host column to disappear. With `contextual_constants: true`, other constant properties, including missing-only fields such as an unreported LLDP neighbour, also move above neutral tables while preserving an identity column and the original row counts; large context values remain cells.
-- `max_messages_per_batch: 8` limits data messages for every interactive action, including First N and Print everything; a continuation notice may add one control message. Unsent content stays retained, including partially sent row fragments, without dropping or replaying already delivered fragments. Print everything continues in bounded batches.
-- `large_result_blocks: 50` also requires an initial delivery choice for long unstructured output or auxiliary text blocks. Text blocks cannot bypass the message cap by appearing alongside a table.
-- `large_result_rows: 1000` asks for a delivery choice before any rows or introductory output are sent for a large selection in interactive Telegram delivery. The notice shows the retained row count and offers First N / Print everything using the existing continuation buttons. Selected delivery reads retained rows without another model or data query. `0` disables this gate; smaller selections keep the normal initial page.
+- `telegram.delivery.max_messages_per_batch: 8` in `config.yml` limits data messages per batch; a continuation notice may add one control message. Unsent content stays retained, including partially sent row fragments, without dropping or replaying already delivered fragments. An explicit All request can continue through multiple bounded batches.
+- `telegram.delivery.large_result_blocks: 50` requires an initial delivery choice for long unstructured output. Text blocks cannot bypass the message cap by appearing alongside a table.
+- `telegram.delivery.large_result_rows: 1000` classifies large retained tables for delivery notices. Tables still show their first page, including when above this threshold; if the message cap interrupts an atomic row batch before any rows are committed, controls offer First N / Print everything. `0` disables the classification. Continuations read retained rows without another model or data query.
 - Mixed WARN/CRIT and OK results retain source order and exact next-N/all row counts. Literal user code fences are never interpreted as data tables.
 - Comparisons and details preserve constant columns using `preserve_columns_purposes`; `preserved_columns_layout: grid` selects grids/panels for comparison and explicitly preserved table views. A user asking for a table also preserves columns using `preserve_columns_patterns`. Model-authored tables do not infer constant properties from rounded strings by default (`model_tables_contextual_constants: false`). Source-backed tables compare raw values.
 - `full_delivery_patterns` recognizes explicit requests for complete output in the original user message. A model's `delivery: all` alone cannot start a complete send. Large-result confirmation and message limits still apply.
