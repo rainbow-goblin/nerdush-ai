@@ -15,7 +15,7 @@ telegram:
   - 8635132479
   allowed_chat_ids:
   - -1003690235201
-  - 7528141523
+  - -5513282949
   reply_chunk_size: 4000
   reply_timeout_seconds: 30
   # Retain already-rendered replies for user-requested next-N/all delivery.
