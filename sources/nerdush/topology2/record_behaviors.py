@@ -57,8 +57,30 @@ class ComponentLiveProperties(LiveProperties):
     __slots__ = ()
 
 
+class CpuInventoryProperties(ComponentLiveProperties):
+    """Expose deterministic CPU arithmetic without persisting inferred source facts."""
+
+    @property
+    def physical_cores(self):
+        factors = (self.sockets, self.cores_per_socket)
+        return factors[0] * factors[1] if all(type(v) is int and v > 0 for v in factors) else None
+
+    @property
+    def logical_threads(self):
+        cores = self.physical_cores
+        return cores * self.threads_per_core if cores is not None and type(self.threads_per_core) is int and self.threads_per_core > 0 else None
+
+
 class SnapshotOperations:
     """Keep graph operations independent of the schema's root fields."""
+
+    @property
+    def identity_references(self):
+        """Expose the rebuilt reverse index without storing a second identity database."""
+        from .normalization import unspecified_address
+        return {reference: {"hosts": sorted(self.hosts[asset].name for asset in assets if asset in self.hosts),
+                            "count": sum(asset in self.hosts for asset in assets)}
+                for reference, assets in self.by_reference.items() if not unspecified_address(reference)}
 
     __slots__ = ()
 

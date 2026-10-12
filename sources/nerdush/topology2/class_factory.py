@@ -19,7 +19,7 @@ from types import UnionType
 from typing import Any, Union, get_args, get_origin
 
 from .record_behaviors import (HostLiveProperties, ServiceLiveProperties,
-                               ComponentLiveProperties, SnapshotOperations)
+                               ComponentLiveProperties, CpuInventoryProperties, SnapshotOperations)
 from .metrics import ComponentObservation, PerformanceProperties
 from .schema import Declaration, SchemaError, load_declaration
 
@@ -28,7 +28,7 @@ _SCALARS = {name: str for name in (
     "ip_network", "path", "url", "iso8601",
 )} | {"int": int, "float": float, "decimal": Decimal, "bool": bool, "any": Any}
 _BEHAVIORS = {"host_live": HostLiveProperties, "service_live": ServiceLiveProperties,
-              "component_live": ComponentLiveProperties, "snapshot": SnapshotOperations,
+              "component_live": ComponentLiveProperties, "cpu_inventory": CpuInventoryProperties, "snapshot": SnapshotOperations,
               "performance": PerformanceProperties, "component_observation": ComponentObservation}
 
 

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 from .metrics import LiveSource, SensorReading
 from .class_factory import factory_for
 from .records import ComponentReport
+from .normalization import normalize
 
 if TYPE_CHECKING:
     from .catalogue import Catalogue
@@ -52,7 +53,7 @@ def validate_components(document: dict, declaration, scalar_types: dict) -> tupl
         if not isinstance(targets, list) or not targets:
             raise ValueError(f"{name}: missing component targets")
         for target in targets:
-            if not isinstance(target, dict) or set(target) - {"path", "kind", "keyed", "create", "identity", "aliases"}:
+            if not isinstance(target, dict) or set(target) - {"path", "kind", "keyed", "create", "identity", "aliases", "identity_profile"}:
                 raise ValueError(f"{name}: invalid component target")
             kind = target.get("kind")
             static = declaration.kinds.get(kind, {}).get("fields", {})
@@ -65,6 +66,13 @@ def validate_components(document: dict, declaration, scalar_types: dict) -> tupl
                 raise ValueError(f"{name}: undeclared component identity")
             if any(not isinstance(v, str) for v in target.get("identity", {}).values()):
                 raise ValueError(f"{name}: component identity must contain text")
+            profile = target.get("identity_profile")
+            if profile is not None:
+                if not isinstance(profile, str) or not profile:
+                    raise ValueError(f"{name}: invalid component identity profile")
+                rule = declaration.normalization.get("profiles", {}).get(profile, {})
+                if kind not in rule.get("kinds", []) or not rule.get("key"):
+                    raise ValueError(f"{name}: invalid component identity profile")
             current = "Host"
             for segment in target["path"].split("."):
                 rule = declaration.kinds.get(current, {}).get("fields", {}).get(segment)
@@ -145,6 +153,20 @@ def _parent(host, path: str) -> tuple[Any, str]:
     return parent, segments[-1]
 
 
+def _identity(item: str, target: dict, catalogue: Catalogue):
+    """Use the same declared identity normalization for creation and binding."""
+    values = {key: item if value == "$item" else value
+              for key, value in target.get("identity", {}).items() if value != "$services"}
+    if not target.get("identity_profile"):
+        return item, values
+    result = normalize(values, target["kind"], catalogue.declaration,
+                       source=target["identity_profile"])
+    if result.key is None:
+        logger.warning("TOPOLOGY2 component identity rejected item=%s issues=%s", item, result.issues)
+        return None, {}
+    return result.key, result.value
+
+
 def project_components(snapshot: Snapshot, catalogue: Catalogue) -> ComponentReport:
     """Create only identities witnessed in static service descriptors; never query metrics."""
     from . import records
@@ -159,12 +181,16 @@ def project_components(snapshot: Snapshot, catalogue: Catalogue) -> ComponentRep
                     continue
                 parent, attribute = _parent(host, target["path"])
                 collection = getattr(parent, attribute)
-                for item, _ in selected:
+                for raw_item, _ in selected:
+                    item, normalized_identity = _identity(raw_item, target, catalogue)
+                    if item is None:
+                        continue
                     if target["keyed"] and item in collection:
                         continue
                     values = {k: item if v == "$item" else
                               sorted({s.checkmk_description for _, s in selected}) if v == "$services" else v
                               for k, v in target.get("identity", {}).items()}
+                    values.update(normalized_identity)
                     existing = collection if not target["keyed"] else None
                     if existing is not None:
                         # Inventory fields and monitoring descriptors share one
@@ -200,6 +226,8 @@ def bind_components(snapshot: Snapshot, catalogue: Catalogue) -> dict[int, Compo
                 parent, attribute = _parent(host, target["path"])
                 value = getattr(parent, attribute)
                 objects = value.items() if target["keyed"] else [(None, value)]
+                target_selected = [(_identity(item, target, catalogue)[0], service) for item, service in selected]
+                target_selected = [(item, service) for item, service in target_selected if item is not None]
                 proposed = []
                 matches: dict[int, set[int]] = {}
                 for key, owner in objects:
@@ -209,7 +237,7 @@ def bind_components(snapshot: Snapshot, catalogue: Catalogue) -> dict[int, Compo
                     aliases.update(str(getattr(owner, a)) for a in target.get("aliases", []) if getattr(owner, a) is not None)
                     # A decimal SNMP index may be zero padded in Checkmk's item.
                     aliases.update(a.lstrip("0") or "0" for a in tuple(aliases) if a.isdecimal())
-                    sources = tuple(service for item, service in selected if key is None or item in aliases
+                    sources = tuple(service for item, service in target_selected if key is None or item in aliases
                                     or item.isdecimal() and (item.lstrip("0") or "0") in aliases)
                     proposed.append((key, owner, sources))
                     for service in sources:

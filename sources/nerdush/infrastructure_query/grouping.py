@@ -60,6 +60,12 @@ def grouping_query(source, specification):
             order.extend(["toLower(" + name + ")", name])
         else:
             order.append(name)
+    explicit_order = getattr(specification, "order_by", [])
+    if explicit_order:
+        if any(item.key not in outputs for item in explicit_order):
+            raise QueryError("unknown_grouping_order_column")
+        order = [quoted(item.key) + (" DESC" if item.descending else " ASC") for item in explicit_order]
+        order.extend(quoted(key) for key in groups if key not in {item.key for item in explicit_order})
     return ("CALL topology.result($reference,{record_view:true}) YIELD row RETURN "
             + ("" if specification.aggregates else "DISTINCT ") + ",".join(expressions)
             + " ORDER BY " + ",".join(order)), rows, groups
@@ -108,6 +114,7 @@ async def materialize_groupings(service, draft, *, scope):
         for fact in draft.content.facts:
             if fact.result_ref == reference and fact.key.startswith("facts."):
                 fact.result_ref = selected
+                fact.key = "facts.input." + fact.key.removeprefix("facts.")
     presentation.result_groupings = {}
     if all_grouped:
         presentation.columns = []

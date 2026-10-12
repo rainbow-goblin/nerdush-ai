@@ -30,7 +30,7 @@ def mentions(text, alias):
     """Match complete identifiers/phrases, preserving Unicode and punctuation."""
     words = re.split(r"[\s_]+", alias.strip())
     return bool(words and re.search(r"(?<![\w.-])" + r"[\s_]+".join(map(re.escape, words))
-                                   + r"(?![\w.-])", text, re.IGNORECASE))
+                                   + r"(?![\w-]|\.\w)", text, re.IGNORECASE))
 
 
 def infer_requirements(text, repository, previous=None):
@@ -62,7 +62,7 @@ def infer_requirements(text, repository, previous=None):
             # Plain words can name software or a domain. Require a locator-like
             # token, an explicit host marker or quoting before treating one as ID.
             explicit = bool(len(named) > 1 or re.search(r"[\d./:@-]", alias) or re.search(
-                r"(?:\bhosts?\b|\bхост\w*\b|[\"'`])\s*" + re.escape(alias) + r"(?![\w.-])", text, re.I))
+                r"(?:\bhosts?\b|\bхост\w*\b|\bfor\b|\bof\b|\bfind\b|\bresolve\b|для|\bу|[\"'`])\s*" + re.escape(alias) + r"(?![\w-]|\.\w)", text, re.I))
             if explicit and mentions(text, alias):
                 candidates[alias] = [snapshot.hosts[asset].name for asset in assets if asset in snapshot.hosts]
         for alias, names in candidates.items():
@@ -77,7 +77,10 @@ def infer_requirements(text, repository, previous=None):
         if set(metrics) & set(previous.get("metrics", [])):
             targets = previous.get("targets", [])
     fleet = any(re.search(pattern, text, re.I) for pattern in metric_catalog().document.request_context.fleet_patterns)
+    canonical = bool(re.search(r"\bcanonical\b|каноническ|\bmissing\b.*\b(?:required|mandatory)\b.*\binventory\b|отсутств.*обязательн.*инвентар", text, re.I))
+    provenance = canonical and bool(re.search(r"\bsource\b|provenance|источник|происхожд", text, re.I))
     return {"targets": sorted(set(targets)), "metrics": metrics, "ambiguous_targets": ambiguous,
+            "canonical_view": canonical, "field_provenance": provenance,
             "requires_records": bool(targets or fleet)}
 
 
@@ -92,11 +95,24 @@ def previous_requirements(graph, scope):
 
 def requirement_errors(requirements, selections, presentation):
     """Require numeric, provenance-backed coverage for each requested measurement."""
+    structural_errors = []
+    if requirements.get("canonical_view"):
+        owners = {kind for result in selections.values() for item in projected_semantics(result).values()
+                  for kind in item.get("owner_kinds", [])}
+        if "MonitoringTarget" in owners and "Host" not in owners:
+            structural_errors.append("canonical_inventory_requires_hosts")
+        if any(item.get("source_scope") in {"source_patch", "mixed"}
+               for result in selections.values() for item in projected_semantics(result).values()):
+            structural_errors.append("canonical_view_contains_source_patch")
+        if requirements.get("field_provenance") and not any(
+                item.get("kind") == "SourceOrigin" and item.get("field") == "key"
+                for result in selections.values() for item in projected_semantics(result).values()):
+            structural_errors.append("provenance_requires_field_locator")
     if not requirements.get("metrics"):
-        if presentation.purpose not in {"list", "comparison"} or not any(result.get("source_backed") for result in selections.values()):
-            return []
+        if not selections or not requirements.get("targets"):
+            return structural_errors
         observed = {host for result in selections.values() for host in result.get("target_coverage", [])}
-        return ["missing_requested_target:" + host for host in requirements.get("targets", []) if host not in observed]
+        return structural_errors + ["missing_requested_target:" + host for host in requirements.get("targets", []) if host not in observed]
     definitions = metric_definitions()
     covered, targets = set(), set()
     for ref, result in selections.items():
@@ -134,8 +150,8 @@ def requirement_errors(requirements, selections, presentation):
                             covered.add((str(host), key))
     wanted = requirements.get("targets") or sorted(targets)
     if not wanted:
-        return ["requested_measurements_require_target_records"] if requirements.get("requires_records") else []
-    errors = ["missing_requested_target:" + host for host in wanted if host not in targets]
+        return structural_errors + (["requested_measurements_require_target_records"] if requirements.get("requires_records") else [])
+    errors = structural_errors + ["missing_requested_target:" + host for host in wanted if host not in targets]
     errors.extend("missing_requested_measurement:" + host + ":" + key
                   for host in wanted for key in requirements["metrics"] if (host, key) not in covered)
     return errors

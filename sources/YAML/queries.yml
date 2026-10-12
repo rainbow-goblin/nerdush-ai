@@ -366,6 +366,10 @@ paths:
     query: all_inventory
     subtree: hardware/memory
     extract: memory
+  hardware.gpus:
+    query: all_inventory
+    subtree: hardware/video
+    extract: gpus
   hardware.disks:
     query: all_inventory
     subtree: hardware/storage/disks
@@ -972,10 +976,11 @@ components:
     - check_mk-nvidia_smi_memory_util
     - check_mk-nvidia_smi_power
     - check_mk-nvidia_smi_temperature
-    item: ^Nvidia GPU .+ (?P<item>[0-9A-Fa-f]{8}:[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.\d)$
+    item: ^Nvidia GPU .+ (?P<item>(?:(?:[0-9A-Fa-f]{4}|[0-9A-Fa-f]{8}):)?[0-9A-Fa-f]{2}:[0-9A-Fa-f]{2}\.[0-7])$
     targets:
     - path: hardware.gpus
       kind: Gpu
+      identity_profile: component.gpu
       create: true
       keyed: true
       identity:

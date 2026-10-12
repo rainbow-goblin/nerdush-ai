@@ -367,7 +367,26 @@ def network(tree: Any, subtree: str, declaration: Declaration | None = None, pla
     return Collection(value or None, rejected, "; ".join(dict.fromkeys(diagnostics)))
 
 
+def gpus(tree: Any, subtree: str, declaration: Declaration | None = None, platform: str = "") -> Collection:
+    """Normalize Checkmk hardware/video rows and retain actual source product text."""
+    values, rejected, issues = {}, 0, []
+    for row in irows(tree, subtree):
+        result = normalize(row, "Gpu", declaration, source="checkmk.gpu")
+        if not result.key or not result.value.get("pci_address"):
+            rejected += 1
+            issues.extend(result.issues)
+            continue
+        proposed = {**result.value, "inventory_reported": True}
+        if result.key in values and values[result.key] != proposed:
+            rejected += 1
+            issues.append("conflicting GPU inventory for PCI address " + result.key)
+            continue
+        values[result.key] = proposed
+        issues.extend(item for item in result.issues if item not in result.excluded)
+    return Collection(values or None, rejected=rejected, reason="; ".join(issues))
+
+
 # This registry is the executable side of queries.yml's extract names. The
 # catalogue chooses which branches run; unknown names fail visibly in build().
 EXTRACTORS = {"server": server, "chassis": chassis, "os": os,
-              "cpu": cpu, "memory": memory, "disks": disks, "network": network}
+              "cpu": cpu, "memory": memory, "gpus": gpus, "disks": disks, "network": network}

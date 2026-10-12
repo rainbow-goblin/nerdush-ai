@@ -135,7 +135,8 @@ async def query(environment, text, **parts):
 def test_catalogue_describes_static_types_without_virtual_live_fields():
     schema = QuerySchema(default_catalogue())
     runtime_fields = set(default_catalogue().declaration.kinds["Snapshot"]["runtime_fields"])
-    assert set(schema.roots) == {field.name for field in fields(Snapshot)} - runtime_fields
+    aliases = set(default_catalogue().declaration.query_aliases.get("Snapshot", {}))
+    assert set(schema.roots) == ({field.name for field in fields(Snapshot)} - runtime_fields) | aliases
     assert not set(schema.roots).intersection(runtime_fields)
     assert "live" not in schema.kinds["Host"]["fields"]
     assert "SQL" not in schema.document()

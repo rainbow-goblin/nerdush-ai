@@ -63,6 +63,8 @@ def _visible(
 ) -> object:
     value = _structured(value)
     if isinstance(value, dict):
+        if not show_references and isinstance(value.get("label"), str) and isinstance(value.get("properties"), dict):
+            return _visible(value["properties"], show_references, formats)
         return {
             (
                 formats.render("answers.reference_item", number=index)
@@ -313,6 +315,35 @@ def _monitoring_rows(rows: list[dict], columns: list[object]) -> list[dict] | No
     return records
 
 
+def _expand_record_collection(rows, columns, values):
+    """Display one selected collection as object rows, never as a clipped cell.
+
+    Multiple independent collections are deliberately not multiplied: that
+    would fabricate correlations. Scalar owner/group columns remain repeated
+    alongside the objects; original retained evidence is untouched.
+    """
+    candidates = [column for column in columns if any(isinstance(row.get(column.key), list) for row in rows)
+                  and all(row.get(column.key) is None or isinstance(row.get(column.key),list)
+                          and all(isinstance(item,dict) for item in row[column.key]) for row in rows)]
+    if len(candidates)!=1:
+        return rows,columns
+    column=candidates[0]
+    expanded=[]
+    for row in rows:
+        items=row.get(column.key)
+        if not items:
+            expanded.append({key:value for key,value in row.items() if key!=column.key})
+        for item in items or []:
+            item=_visible(item,False,values.formats)
+            expanded.append({**{key:value for key,value in row.items() if key!=column.key},
+                             **{column.key+'.'+key:value for key,value in item.items()}})
+    keys=list(dict.fromkeys(key for row in expanded for key in row if key.startswith(column.key+'.')))
+    children=_default_columns(keys,values.settings,values.language,values.column_type)
+    for child in children:
+        child.label=child.key.removeprefix(column.key+'.').replace('_',' ')
+    return expanded,[*columns[:columns.index(column)],*children,*columns[columns.index(column)+1:]]
+
+
 def _render_rows(
     rows: list[dict], columns: list[object], presentation: object, values: _Values
 ) -> str:
@@ -405,7 +436,7 @@ def _render_rows(
                 break
         else:
             values.exact_columns.add(c.key)
-    if presentation.preserve_columns or presentation.purpose in values.formats.table_rendering.preserve_columns_purposes:
+    if presentation.purpose in values.formats.table_rendering.preserve_columns_purposes:
         constants = ()
     kind = presentation.kind
     if kind == "auto":
@@ -450,7 +481,7 @@ def _render_rows(
         return values.formats.separators["line"].join(lines)
     if kind == "table":
         values.table_policies.append(TablePolicy(tuple(c.label for c in columns), len(rows), constants,
-                                                presentation.preserve_columns or presentation.purpose == "comparison",
+                                                True,
                                                 values.detail_headers, values.detail_rows))
         lines = [
             values.formats.render(
@@ -707,6 +738,7 @@ def render_answer(
         # of how many rows the model preview contained.
         if reference in presentation.result_refs and selected_rows_visible(presentation, result):
             rows = result.get("rows", [])
+            values.detail_headers, values.detail_rows = (), ()
             # A sole record projection exposes its real fields to display
             # selections; source rows and their original lineage stay retained.
             view, _ = record_view(rows)
@@ -730,6 +762,7 @@ def render_answer(
             if any(column.key not in keys for column in columns) and rows:
                 columns = [column for column in columns if column.key in keys] or _default_columns(selected_keys, values.settings, language, values.column_type)
                 blocks.append(values.formats.label("observations.missing_columns", language))
+            rows, columns = _expand_record_collection(rows, columns, values)
             columns = _display_columns(
                 columns, rows, presentation.show_references
             )
@@ -786,9 +819,22 @@ def render_answer(
                 values.column_semantics = metadata
                 values.detail_headers = tuple(column.label for column in detail_columns)
                 values.detail_rows = tuple(tuple(rendered_details[index] for index in members) for members in details["members"])
+            elif rows and set(keys) - {column.key for column in columns}:
+                # Primary columns do not restrict the retained Details view.
+                # No additional model request or acquisition is needed.
+                full_view = record_view(result.get("rows", []))[0]
+                if len(full_view) == len(rows):
+                    full_keys = list(dict.fromkeys(key for row in full_view for key in row))
+                    full_columns = _display_columns(_default_columns(full_keys,
+                        values.settings, language, values.column_type), full_view, presentation.show_references)
+                    values.detail_headers = tuple(column.label for column in full_columns)
+                    values.detail_rows = tuple((tuple(values.cell(_visible(row.get(column.key),
+                        presentation.show_references, values.formats), column) for column in full_columns),)
+                        for row in full_view)
             blocks.append(_render_rows(rows, columns, presentation, values))
             values.detail_headers, values.detail_rows = (), ()
         for name, summary in result.get("summaries", {}).items():
+            values.detail_headers, values.detail_rows = (), ()
             if not summary:
                 continue
             # Summaries are primarily evidence for the prose.  Render only the

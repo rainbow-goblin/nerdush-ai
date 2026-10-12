@@ -120,6 +120,9 @@ class Topology2Repository:
 
     def resolve_reference(self, selector: str) -> list[str]:
         """Resolve only published topology2 identities and its own indexes."""
+        from .normalization import unspecified_address
+        if unspecified_address(selector):
+            return []
         snapshot = self.snapshot
         key = selector.strip().casefold()
         if snapshot.indexes is not None:

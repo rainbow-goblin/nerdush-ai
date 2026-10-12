@@ -1,11 +1,16 @@
 """Check final selections against retained data, without reading sources."""
 
 import json
+import re
+from decimal import Decimal, InvalidOperation
+
+from nerdush.presentation.units import BYTE_FACTORS
+from nerdush.config import PresentationSettings
 
 from nerdush.presentation.answer import fact_value
 from nerdush.presentation.intent import request_matches
 from nerdush.presentation.selection import selected_row_references, selected_rows_visible
-from nerdush.presentation.records import projected_keys, projected_semantics
+from nerdush.presentation.records import projected_keys, projected_semantics, record_view
 from nerdush.infrastructure_query.requirements import requirement_errors
 from nerdush.tool_runtime import current_tool_state
 from nerdush.topology2.query_language import QueryError
@@ -40,6 +45,7 @@ def selection_catalog(service, scope: str) -> list[dict]:
              "record_fields": sorted(projected_keys(result) - set(result.get("columns", []))),
              "measurement_columns": {key: value["measurement"] for key, value in projected_semantics(result).items()
                                      if value.get("measurement")},
+             "projection_semantics": projected_semantics(result),
              "request_contract": result.get("request_contract", {}),
              "scalar_keys": [key for key, value in result.get("rows", [{}])[0].items()
                              if value is None or not isinstance(value, (dict, list)) or
@@ -54,7 +60,73 @@ def selection_catalog(service, scope: str) -> list[dict]:
             for ref, result in results.items()]
 
 
-def validate_answer(draft, service, *, scope: str, user_text: str, formats) -> list[str]:
+def unsupported_numeric_claims(draft, selections, settings=None):
+    """Reject ungrounded numerical prose against complete retained projections.
+
+    Identifiers, IPs, dates and command syntax are not interpreted as quantities.
+    Calculations must be returned by a deterministic query; display conversion
+    may only use the renderer's declared byte factors and rounding precision.
+    """
+    allowed = set()
+    defaults = PresentationSettings.model_fields
+    minimum_precision = settings.quantity_decimal_places if settings is not None else defaults["quantity_decimal_places"].default
+    maximum_precision = settings.quantity_max_decimal_places if settings is not None else defaults["quantity_max_decimal_places"].default
+    pattern = re.compile(r"(?<![\w./:@-])[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?![\w/:@-]|\.\w)")
+
+    def add(value):
+        if isinstance(value, dict):
+            if set(value) == {"decimal"}:
+                add(Decimal(value["decimal"]))
+            else:
+                for item in value.values():
+                    add(item)
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                add(item)
+        elif isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
+            number = Decimal(str(value))
+            if number.is_finite():
+                allowed.add(number)
+        elif isinstance(value, str):
+            # Source strings such as OS versions can be cited exactly, but
+            # numbers embedded in hostnames/model identifiers are not counts.
+            for match in pattern.finditer(value):
+                allowed.add(Decimal(match[0].replace(",", "")))
+
+    for result in selections.values():
+        add(result.get("rows", []))
+        add(result.get("facts", {}))
+        semantics = projected_semantics(result)
+        view, _ = record_view(result.get("rows", []))
+        byte_columns = {key for key, spec in semantics.items()
+                        if spec.get("unit") in {"byte", "bytes"}
+                        or spec.get("measurement", {}).get("unit") in {"byte", "bytes"}}
+        for row in view:
+            for key, value in row.items():
+                if key not in byte_columns and not key.endswith("_bytes"):
+                    continue
+                try:
+                    number = Decimal(str(value.get("decimal") if isinstance(value, dict) else value))
+                except (InvalidOperation, TypeError, ValueError):
+                    continue
+                if not number.is_finite():
+                    continue
+                for factor in BYTE_FACTORS.values():
+                    converted = number / Decimal(str(factor))
+                    allowed.add(converted)
+                    for digits in range(minimum_precision, max(minimum_precision, maximum_precision) + 1):
+                        allowed.add(converted.quantize(Decimal(10) ** -digits))
+    errors = []
+    for paragraph in draft.content.paragraphs:
+        text = re.sub(r"`[^`]*`|https?://\S+", "", paragraph)
+        for match in pattern.finditer(text):
+            number = Decimal(match[0].replace(",", ""))
+            if number not in allowed:
+                errors.append("unsupported_numeric_claim:" + match[0])
+    return list(dict.fromkeys(errors))
+
+
+def validate_answer(draft, service, *, scope: str, user_text: str, formats, presentation_settings=None) -> list[str]:
     """Require referenced query evidence and validate the shared display selection."""
     errors, selections = [], {}
     row_refs = selected_row_references(draft)
@@ -91,6 +163,8 @@ def validate_answer(draft, service, *, scope: str, user_text: str, formats) -> l
             fact_value(selections[fact.result_ref], fact.key)
         except (QueryError, KeyError, IndexError, TypeError, ValueError):
             errors.append("invalid_fact_path:" + fact.key)
+    if selections:
+        errors.extend(unsupported_numeric_claims(draft, selections, presentation_settings))
     table_policy = formats.table_rendering
     if not references and any(
         owner == scope and not result.get("catalog")

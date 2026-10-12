@@ -487,6 +487,10 @@ def build_indexes(snapshot, declaration, *, cancel=None):
                 for value, rows in scope.fields[path].postings.items():
                     if not isinstance(value, str) or not value:
                         continue
+                    if namespace == "by_ip":
+                        from .normalization import unspecified_address
+                        if unspecified_address(value):
+                            continue
                     assets = {scope.rows[row][1].host.asset for row in rows}
                     references[namespace].setdefault(value, set()).update(assets)
                     if rule.get("short_names"):

@@ -97,6 +97,7 @@ model_delivery:
   - result_ref
   - execution_status
   - availability
+  - query_complete
   - coverage
   - freshness
   - preview
@@ -119,6 +120,12 @@ model_delivery:
   - target_coverage
   - source_backed
   required_fields:
+  - query_complete
+  - facts
+  - request_contract
+  - target_coverage
+  - source_backed
+  - issues
   - schema
   - result_ref
   - execution_status
@@ -274,6 +281,10 @@ schemas:
         type: string
         enum: grouping_operation
         required: true
+  GroupOrder:
+    fields:
+      key: {type: string, required: true}
+      descending: {type: boolean, required: true}
   ResultGrouping:
     fields:
       keys:
@@ -288,6 +299,11 @@ schemas:
           ref: GroupAggregate
         empty: true
         description: Explicit output aggregates. Each key is a unique output alias; its field is an input key. Empty selects distinct groups only.
+      order_by:
+        type: array
+        items: {ref: GroupOrder}
+        empty: true
+        description: Sort the grouped output by declared output keys, in priority order. Sorting the input does not sort aggregate counts.
   Presentation:
     fields:
       kind:
@@ -308,7 +324,7 @@ schemas:
         items:
           ref: Column
         empty: true
-        description: Preferred shared columns. Each selection uses existing keys; heterogeneous selections retain their other fields. Use result_columns for exact per-selection columns.
+        description: Compact primary columns containing the requested values; omit redundant internal IDs, serialized node envelopes and duplicate owner fields. Use short human labels with explicit units. Preferred shared columns. Each selection uses existing keys; heterogeneous selections retain their other fields. Use result_columns for exact per-selection columns.
       summary_columns:
         type: map
         values:

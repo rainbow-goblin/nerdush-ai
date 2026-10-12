@@ -820,6 +820,8 @@ table_rendering:
   preserved_columns_layout: grid
   # These instructions govern all entities and sources, independently of model preferences.
   full_delivery_patterns:
+    - '\b(?:show|list|display|report)\s+(?:every|each|all)\b'
+    - '(?:покажи|выведи|перечисли)\s+(?:кажд|вс[её])'
     - '^\s*(?:list|show|print|display|output)\s+(?:them\s+)?all[.!?]?\s*$|\b(?:list|show|print|display|output)\s+all\s+(?:rows|lines|results|output)\b|\b(?:complete|full|entire)\s+(?:list|table|results|output)\b'
     - '^\s*(?:покажи|показать|выведи|вывести|напечатай|перечисли)\s+(?:мне\s+)?(?:все|всё)[.!?]?\s*$|(?:покажи|выведи|напечатай|перечисли)\s+(?:мне\s+)?все\s+(?:строки|результаты)\b|(?:полный|полную|весь|всю)\s+(?:список|вывод|таблиц)'
     - '^\s*(?:muestra|muéstrame|lista|imprime)\s+(?:todo|todos|todas)[.!?]?\s*$|(?:muestra|muéstrame|lista|imprime)\s+(?:todos|todas)\s+(?:(?:los|las)\s+)?(?:filas|resultados)\b|(?:lista|tabla)\s+completa'

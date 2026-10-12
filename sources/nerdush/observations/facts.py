@@ -32,6 +32,10 @@ def selection_facts(result: dict) -> dict:
             "distinct": distinct, "known": known, "states": dict(states)}
     if "grouping" in result:
         facts["input_rows"] = result["grouping"]["input_rows"]
+        facts["group_rows"] = result["grouping"]["group_rows"]
+        source = result.get("group_details", {}).get("source")
+        if source is not None:
+            facts["input"] = selection_facts(source)
     contract = result.get("observations", {})
     groups = contract.get("groups", {})
     freshness = Counter()

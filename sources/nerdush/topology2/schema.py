@@ -106,6 +106,9 @@ class Declaration:
                 raise SchemaError("unknown query alias owner")
             for field, spec in aliases.items():
                 self._check_spec(owner, field, spec)
+                dependencies = spec.get("dependencies", [])
+                if not isinstance(dependencies, list) or any(name not in kinds[owner]["fields"] for name in dependencies):
+                    raise SchemaError(f"{owner}.{field}: invalid query alias dependencies")
         for name, kind in kinds.items():
             fields = kind.get("fields")
             if not isinstance(fields, dict):
@@ -273,6 +276,10 @@ class Declaration:
                         if not isinstance(step, dict) or step.get("op") not in OPERATIONS:
                             raise ValueError(f"{name}: unknown operation")
                         op = step["op"]
+                        if op == "regex_group":
+                            pattern = re.compile(step.get("pattern", ""))
+                            if not step.get("pattern") or step.get("group") not in pattern.groupindex:
+                                raise ValueError(f"{name}: regex_group needs a declared named group")
                         if op == "map" and not isinstance(step.get("values"), dict):
                             raise ValueError(f"{name}: map needs values")
                         if op == "unavailable" and not isinstance(step.get("values"), list):

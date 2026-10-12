@@ -398,7 +398,8 @@ class E0Nodes:
                     draft = await self.infrastructure_service.finalize_answer(draft, scope=graph_scope())
                     errors = validate_answer(draft, self.query_service, scope=graph_scope(),
                                              user_text=state["user_text"],
-                                             formats=self.settings.e0.presentation.message_formats)
+                                             formats=self.settings.e0.presentation.message_formats,
+                                             presentation_settings=self.settings.e0.presentation)
                     if errors:
                         raise ValueError(";".join(errors))
                 completion_status = "repaired" if repair else "valid"

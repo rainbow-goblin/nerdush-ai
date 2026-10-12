@@ -237,6 +237,24 @@ normalization:
         bank: {from: [bank_locator], reject_placeholder: true}
         locator: {from: [locator]}
         source_index: {from: [index], steps: [{op: positive_int}]}
+    component.gpu:
+      kinds: [Gpu]
+      key: {from: [pci_address], steps: [{op: pci_address}]}
+      fields:
+        pci_address: {from: [pci_address], steps: [{op: pci_address}]}
+    checkmk.gpu:
+      kinds: [Gpu]
+      key: {from: [slot], steps: [{op: pci_address}]}
+      fields:
+        pci_address: {from: [slot], steps: [{op: pci_address}]}
+        model: {from: [name], reject_placeholder: true}
+        vendor:
+          from: [vendor, manufacturer, name]
+          candidate: valid
+          steps:
+            - op: regex_group
+              pattern: '^(?P<vendor>NVIDIA(?: Corporation)?|Intel(?: Corporation)?|Advanced Micro Devices(?: \[AMD(?:/ATI)?\])?|AMD|ATI)(?:\s+.*)?$'
+              group: vendor
     checkmk.disk:
       kinds: [Disk]
       key: {from: [fsnode], steps: [{op: basename}]}
@@ -733,6 +751,11 @@ inventory_extensions:
 
 # Read compatibility only: extensions is a view of sources.raw, not graph storage.
 query_aliases:
+  Snapshot:
+    identity_references: {type: 'map[str -> IdentityReference]', description: "Read-only view of the current complete reverse identity index. Includes names, aliases, observed IPs and MACs; never MonitoringTarget placeholders."}
+  Cpu:
+    physical_cores: {type: int, dependencies: [sockets, cores_per_socket], description: "sockets * cores_per_socket; unknown if any factor is unknown. Never use vcpus as physical cores."}
+    logical_threads: {type: int, dependencies: [sockets, cores_per_socket, threads_per_core], description: "physical_cores * threads_per_core; unknown if any factor is unknown."}
   Host:
     extensions: {type: 'map[str -> ExtensionSource]'}
 
@@ -940,7 +963,7 @@ kinds:
       vcpus:             {type: int, description: "Reported virtual/logical CPU count."}
 
     construction:
-      behavior: component_live
+      behavior: cpu_inventory
 
   Memory:
     description: "Physical/usable memory inventory and current monitoring binding; installed and usable capacities differ."
@@ -1278,6 +1301,7 @@ kinds:
       hardware: {type: Hardware, description: "Hardware inventory and monitored component identities.", construct: true}
       storage: {type: Storage, description: "Storage inventory and monitored component identities.", construct: true}
       network: {type: NetworkSection, description: "Network inventory and monitored interface identities.", construct: true}
+      object_role: {type: enum, values: [unresolved_asset, synthetic], default: unresolved_asset, description: "Synthetic monitoring objects have an unspecified address and never represent a real inventory host. Their checks remain available; passive mode itself requires source evidence."}
       name:           {type: str, required: true, description: "Exact monitoring name, not a stable asset identity.", constructor_required: true}
       checkmk_group:  {type: str, description: "Selected primary Checkmk group; use checkmk_groups for all memberships."}
       checkmk_groups:  {type: 'list[str]', description: "All retained Checkmk group memberships."}
@@ -1439,6 +1463,10 @@ kinds:
   Gpu:
     description: "GPU inventory identity and optional current monitoring binding."
     fields:
+      inventory_reported:
+        type: bool
+        default: false
+        description: "True only when an actual hardware inventory row reported this GPU. False means descriptor-only evidence, not physical GPU absence; retain observation age independently."
       pci_address:
         description: "Reported PCI bus/device/function address."
         type: str
@@ -2804,6 +2832,12 @@ kinds:
     description: "One source's normalized contribution before reconciliation; reuses canonical Host field forms."
     fields_from: {kind: Host, exclude: [sources, resolution]}
     fields: {}
+
+  IdentityReference:
+    description: "Derived index entry; its virtual key is the exact reference and count is the number of distinct canonical assets."
+    fields:
+      hosts: {type: 'list[str]', required: true}
+      count: {type: int, required: true}
 
   SourceOrigin:
     description: "Existing branch/field observation provenance, retaining mixed capture times."

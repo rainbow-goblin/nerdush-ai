@@ -615,9 +615,10 @@ def test_empty_column_and_prefix_decisions_use_all_retained_rows_not_the_current
         "| first-long-entity | — | namespace:aa |",
         "| other-long-entity | model-A | different:bb |"])
     reply = PendingReply.parse(text, chunk_size=4000, page_rows=1, width_chars=32)
-    assert not reply.has_details  # Neither a page-local missing field nor a false common prefix.
+    assert reply.has_details  # Wide descriptive values remain available in full.
     first = reply.pages(1)
-    assert "Model: —" in first[0].text and "Address: namespace:aa" in first[0].text
+    assert "```text" in first[0].text and "namespace:aa" in reply.units[0].row
+    assert reply.units[0].compact_empty_columns == ()
     reply.position = first[-1].end
     assert "model-A" in reply.pages(1)[0].text
     assert not reply.units[0].compact_prefixes
@@ -636,9 +637,13 @@ def test_namespace_compaction_is_general_lossless_and_configurable():
     disabled = PendingReply.parse(text, chunk_size=4000, page_rows=10, width_chars=32,
         delivery_policy=DeliveryPolicy(compact_table_hide_empty_columns=False,
                                        compact_table_common_prefix_min_chars=0))
-    assert not disabled.has_details
+    assert disabled.has_details
     full = "\n".join(page.text for page in disabled.pages(None))
-    assert "Address: /inventory/devices/aa" in full and "Missing: —" in full
+    assert "```text" in full and "common prefix" not in full
+    assert disabled.units[0].row[-2:] == ["/inventory/devices/aa", "—"]
+    disabled.expand_details()
+    expanded = "\n".join(page.text for page in disabled.pages(None))
+    assert "/inventory/devices/aa" in expanded and "Missing: —" in expanded
 
 
 def test_unknown_only_table_keeps_its_fields_and_values():

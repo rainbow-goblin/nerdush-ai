@@ -208,8 +208,8 @@ def test_constant_missing_neighbor_is_one_note_above_the_table():
         formats=formats,
     )
     output = pending.pages(None)[0].text
-    assert output.count("not reported") == 1
-    assert "**Recorded LLDP neighbor**: not reported" in output
+    assert output.count("Not populated in any row: Recorded LLDP neighbor") == 1
+    assert "```text" in output and "> **" not in output
     assert "Host" in output and "Interface" in output and pending.total == 2
 
 

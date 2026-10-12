@@ -79,8 +79,7 @@ def retained_result_delivery(payload: str, entry, state, *, available_tokens: in
         for key in ("scope", "field_counts", "matched_field_counts"):
             if not fits(envelope):
                 envelope["coverage"].pop(key, None)
-        if not fits(envelope):
-            observations.pop("selection", None)
+        # Selection cardinality/completeness is mandatory even when no row fits.
     if not fits(envelope):
         raise ModelInputBudgetExceeded("remaining input budget cannot fit the infrastructure result contract")
     # Retry rows AFTER metadata compaction too. Preview reduction never changes

@@ -421,9 +421,21 @@ class Executor:
             return frame.values.get(expr.value)
         if op == "property":
             value = self.evaluate(expr.args[0], frame, group)
+            if isinstance(value, Node):
+                # Traversing a container is not evidence that every sibling
+                # field was read. Preserve actual operands, discard only the
+                # ancestor reads used to reach this particular child node.
+                def ancestor(read):
+                    node, field = read
+                    path = ".".join(part for part in (node.path, field) if part)
+                    return node.host is value.host and node.origin == value.origin and (
+                        path == value.path or value.path.startswith(path + ".") or not path)
+                self.current_reads = [read for read in self.current_reads if not ancestor(read)]
             result = self.graph.property(value, expr.value)
             if isinstance(value, Node):
                 self.current_reads.append((value, str(expr.value)))
+                spec = self.graph.schema.kinds.get(value.kind, {}).get("fields", {}).get(str(expr.value), {})
+                self.current_reads.extend((value, dependency) for dependency in spec.get("dependencies", []))
             return result
         if op == "star":
             return frame.values
@@ -598,7 +610,10 @@ class Executor:
                     self.current_reads.extend(row.selection)
                     values.append(1 if expr.args[0].op == "star" else self.evaluate(expr.args[0], row))
                 if any(node.op == "property" for node in walk(expr.args[0])):
-                    self.unknown_operands += sum(value is None for value in values)
+                    # COUNT is defined over non-null inputs. Conditional NULLs
+                    # are exclusions, not uncertain cardinality (unlike SUM).
+                    if name != "count":
+                        self.unknown_operands += sum(value is None for value in values)
                 values = [value for value in values if value is not None]
                 if op == "aggregate":
                     unique = {}
@@ -1115,6 +1130,14 @@ class Executor:
             declared = [frame.semantics.get(label, {}) for frame in frames]
             if declared and all(value == declared[0] for value in declared) and declared[0]:
                 semantics.setdefault(label, {}).update(declared[0])
+            scopes = {"source_patch" if "sources" in node.path.split(".") else "canonical"
+                      for frame in frames for node, _ in frame.reads.get(label, [])}
+            if scopes:
+                semantics.setdefault(label, {})["source_scope"] = next(iter(scopes)) if len(scopes) == 1 else "mixed"
+            owners = sorted({type(node.host).__name__ for frame in frames
+                             for node, _ in frame.reads.get(label, []) if node.host is not None})
+            if owners:
+                semantics.setdefault(label, {})["owner_kinds"] = owners
             nodes = [frame.values[label] for frame in frames if isinstance(frame.values.get(label), Node)]
             if nodes and len(nodes) == len(frames) and len({node.kind for node in nodes}) == 1:
                 record_fields = {key: spec["column_semantics"] for key, spec in self.graph.schema.kinds[nodes[0].kind]["fields"].items()

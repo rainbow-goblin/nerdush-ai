@@ -29,7 +29,7 @@ OPERATIONS = frozenset({
     "interface_name", "basename", "iso_date", "uuid", "map", "scale", "ratio",
     "positive_int", "nonnegative_int", "reject_prefix", "lower", "mac",
     "parse_int", "multiply_by", "last_text", "remote_mount_path",
-    "unavailable",
+    "unavailable", "pci_address", "regex_group",
 })
 _MAC = re.compile(r"(?:[0-9a-f]{2}:){5}[0-9a-f]{2}")
 _MISSING = object()
@@ -53,6 +53,14 @@ def clean(value: Any) -> str:
     """Clean actual text without turning arbitrary objects into observations."""
 
     return re.sub(r"[\x00-\x1f\x7f]+", "", value).strip() if isinstance(value, str) else ""
+
+
+def unspecified_address(value: Any) -> bool:
+    """Recognize an IP sentinel without misclassifying DNS names or real addresses."""
+    try:
+        return ipaddress.ip_address(clean(value)).is_unspecified
+    except ValueError:
+        return False
 
 
 def normalize_mac(value: Any) -> str | None:
@@ -236,6 +244,16 @@ def _operation(value: Any, spec: dict, row: dict, rules: dict) -> Any:
         if spec.get("formats"):
             raise ValueError("date does not match declared calendar formats")
         return text
+    if operation == "pci_address":
+        match = re.fullmatch(r"(?:(?P<domain>[0-9a-fA-F]{4}|[0-9a-fA-F]{8}):)?(?P<bus>[0-9a-fA-F]{2}):(?P<device>[0-9a-fA-F]{2})\.(?P<function>[0-7])", clean(value))
+        if not match:
+            raise ValueError("invalid PCI address")
+        return f"{int(match['domain'] or '0', 16):08x}:{match['bus'].lower()}:{match['device'].lower()}.{match['function']}"
+    if operation == "regex_group":
+        match = re.fullmatch(spec["pattern"], clean(value))
+        if match is None:
+            raise _Unavailable("source text does not declare this value")
+        return match[spec["group"]]
     if operation == "uuid":
         parsed = UUID(clean(value))
         if parsed.int in {0, (1 << 128) - 1}:

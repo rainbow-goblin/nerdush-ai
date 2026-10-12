@@ -30,6 +30,7 @@ from .model import Fragment, Run, Snapshot
 from .records import from_mapping, to_mapping
 from .schema import Declaration
 from .sources import RawData, read_all
+from .normalization import unspecified_address
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +176,10 @@ def _build(
     for name, row in sorted(candidate_rows.items()):
         labels = row.get("labels") if isinstance(row.get("labels"), dict) else {}
         inventory = raw.inventory.get(name)
+        if unspecified_address(row.get("address")) and not row.get("_inventory_only"):
+            _monitoring_target(snapshot, name, row, raw.services.get(name, []),
+                               clean(labels.get("cmk/criticality")) or "unknown", declaration)
+            continue
         criticality = clean(labels.get("cmk/criticality")) or "unknown"
         platform, device, machine = classify(inventory, labels, declaration)
         if enrichment is not None:
@@ -438,6 +443,7 @@ def _monitoring_target(
     groups = row.get("groups") or []
     snapshot.monitoring_targets[name] = from_mapping(factory_for(declaration).classes["MonitoringTarget"], {
         "name": name, "criticality": criticality, **_metadata(row),
+        "object_role": "synthetic" if unspecified_address(row.get("address")) else "unresolved_asset",
         **({"checkmk_group": str(groups[0])} if groups else {}),
         "checks": {description: {**detail, "kind": "checkmk_check"}
                    for description, detail in _services(name, services).items()},
