@@ -20,7 +20,7 @@ from pathlib import Path
 
 from nerdush.discovery import probes as transports
 from nerdush.discovery.inventory import inventory_lock
-from nerdush.topology.access import decode_snmp_text
+from nerdush.discovery.snmp_text import decode_snmp_text
 
 from .build import classify
 from .enrichment_projection import get_path

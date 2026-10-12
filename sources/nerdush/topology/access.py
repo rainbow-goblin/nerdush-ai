@@ -8,10 +8,10 @@ directly each one identifies the device.
 
 from __future__ import annotations
 
-import binascii
-import re
 from collections.abc import Mapping
 from typing import Any
+
+from nerdush.discovery.snmp_text import decode_snmp_text
 
 #: Enterprise numbers under ``1.3.6.1.4.1`` that decide the access method.
 _ENTERPRISE_METHODS: tuple[tuple[str, str], ...] = (
@@ -37,8 +37,6 @@ _OS_LABEL_KEYS = (
     "cmk/agent_os",
 )
 
-_HEX_PREFIX = re.compile(r"^0x([0-9a-fA-F]{2,})$")
-
 #: Every method Nerdush can express, with its parent group where one applies.
 METHOD_PARENTS: Mapping[str, str | None] = {
     "linux": None,
@@ -53,20 +51,6 @@ METHOD_PARENTS: Mapping[str, str | None] = {
 UNCLASSIFIED = "unclassified"
 
 
-def decode_snmp_text(value: Any) -> str:
-    """Return readable text for one SNMP octet string.
-
-    ``pysnmp`` renders values containing non-printable octets as ``0x…`` when
-    MIB lookup is disabled, which is how HPE Comware reports ``sysDescr``.
-    """
-    text = str(value or "").strip()
-    if match := _HEX_PREFIX.match(text):
-        try:
-            decoded = binascii.unhexlify(match.group(1))
-        except (binascii.Error, ValueError):
-            return text
-        return decoded.decode("utf-8", errors="replace").strip("\x00").strip()
-    return text
 
 
 # Build the method from object id from sys_object_id.

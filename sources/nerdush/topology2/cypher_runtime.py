@@ -737,7 +737,7 @@ class Executor:
             except ValueError:
                 return None
         if name == "infra.perf":
-            from nerdush.checkmk.perfdata import parse_perf_data
+            from nerdush.observations.perfdata import parse_perf_data
             if isinstance(value, Node):
                 value = value.value
             if not isinstance(value, (str, dict)):
@@ -775,7 +775,7 @@ class Executor:
                 raw = self.evaluate(expression.args[0], frame)
                 if isinstance(raw, Node):
                     raw = raw.value
-                from nerdush.checkmk.perfdata import parse_perf_data
+                from nerdush.observations.perfdata import parse_perf_data
                 parsed = parse_perf_data(raw) if isinstance(raw, str) else raw
                 observation = parsed.get(metric) if isinstance(parsed, dict) else None
                 unit = observation.get("unit") if isinstance(observation, dict) else getattr(observation, "unit", None)

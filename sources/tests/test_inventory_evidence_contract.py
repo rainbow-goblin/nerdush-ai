@@ -1,7 +1,5 @@
 """Shared evidence and delivery contracts behind the inventory42 failures."""
 
-from copy import deepcopy
-from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
@@ -11,12 +9,11 @@ from nerdush.config import PresentationSettings
 from nerdush.infrastructure_query.requirements import infer_requirements, requirement_errors
 from nerdush.message_formats import default_message_formats
 from nerdush.presentation.answer import render_answer
-from nerdush.presentation.delivery import RenderedAnswer, TablePolicy
 from nerdush.telegram.paging import PendingReply, render_table
 from nerdush.topology2.build import _build, build
 from nerdush.topology2.inventory import gpus
 from nerdush.topology2.merge import reindex
-from nerdush.topology2.records import Cpu, Resolution, ResolutionBranch, Server, SourceOrigin
+from nerdush.topology2.records import Cpu, Server
 from nerdush.topology2.sources import RawData
 
 from test_cypher import evaluate, service as service
@@ -92,7 +89,8 @@ def test_synthetic_role_wins_over_a_stale_inventory_identity():
 
 def test_identity_view_uses_full_reverse_index_and_retains_all_candidates(environment):
     snapshot=environment[2]
-    for host in snapshot.hosts.values():host.aliases=['shared-name']
+    for host in snapshot.hosts.values():
+        host.aliases=['shared-name']
     reindex(snapshot)
     result=evaluate(environment,"MATCH (r:IdentityReference) WHERE r.key='shared-name' RETURN r.key AS reference,r.hosts AS hosts,r.count AS candidates")
     assert result['rows']==[{'reference':'shared-name','hosts':['alpha','beta','gamma'],'candidates':3}]
@@ -158,12 +156,14 @@ def test_short_scalar_tables_fit_without_vertical_captions(headers,rows):
     grid=output.split('```text\n')[1].split('```')[0]
     assert all(len(line)<=32 for line in grid.splitlines())
     for row in rows:
-        for cell in row:assert cell in output
+        for cell in row:
+            assert cell in output
     assert '\nPre\nfix\n' not in output
 
 
 def test_compact_table_preserves_requested_values_before_long_descriptions():
-    formats=default_message_formats().model_copy(deep=True);formats.table_rendering.layout='grid'
+    formats=default_message_formats().model_copy(deep=True)
+    formats.table_rendering.layout='grid'
     output='\n'.join(render_table(['Host','Requested value','Extra info'],
         [['host-01','value-09','hidden-information-'+'z'*100]],start=1,total=1,width_chars=32,chunk_size=4000,language='en',formats=formats))
     assert 'value-09' in output and '…' in output and '```text' in output
