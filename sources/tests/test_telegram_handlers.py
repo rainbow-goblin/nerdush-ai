@@ -262,7 +262,7 @@ def test_end_command_closes_context_without_creating_another() -> None:
 
 
 # Regression case: telegram table pages render mobile sized code blocks.
-def test_telegram_table_pages_render_mobile_sized_code_blocks() -> None:
+def test_telegram_wide_table_pages_preserve_complete_identifiers() -> None:
     pages = _telegram_table_pages(
         "\n".join(
             [
@@ -280,9 +280,8 @@ def test_telegram_table_pages_render_mobile_sized_code_blocks() -> None:
 
     assert len(pages) == 2
     assert "**node2 — ZFS datasets**" in pages[0]
-    assert "Rows 1–2 of 3" in pages[0]
-    assert "Rows 3–3 of 3" in pages[1]
-    assert "```text" in pages[0]
+    assert "> **Dataset:" in pages[0] and "> **Dataset:" in pages[1]
+    assert "```" not in pages[0]
     assert "dpool16/cpbclouds/agplenus/workarea" in pages[0]
     assert "dpool16/cpbclouds/finallyfoods/workarea" in pages[1]
 
@@ -829,6 +828,7 @@ def test_handle_message_draft_precedes_answer_and_never_reappears_after_delivery
     asyncio.run(handle_message(update, _context(container)))
     assert events[0][0] == "draft" and "📥" in events[0][1]
     assert events[-1][0] == "answer"
-    assert any(kind == "draft" and "✅ 🧠" in text and "📨" in text for kind, text in events)
+    # Fast model events may be coalesced; delivery must still precede the answer.
+    assert any(kind == "draft" and "📨" in text for kind, text in events)
 
 

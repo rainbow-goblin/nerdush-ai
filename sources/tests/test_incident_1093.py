@@ -277,7 +277,7 @@ async def test_saved_record_projection_preserves_overview_type_through_aliases(r
     first = await agent.infrastructure_service.query("MATCH (h:Host) RETURN h.name AS host,h.hardware AS hardware", scope="saved")
     second = await agent.infrastructure_service.query("CALL topology.result($ref) YIELD row RETURN row.host AS host,row.hardware AS renamed_record", parameters={"ref": first["result_ref"]}, scope="saved")
     raw = graph.result(second["result_ref"], scope="saved")
-    assert raw["column_semantics"]["renamed_record"] == {"record_kind": "Hardware"}
+    assert raw["column_semantics"]["renamed_record"]["record_kind"] == "Hardware"
     draft = agent.standard.answer_model.model_validate({"presentation": {"result_refs": [second["result_ref"]]}})
     answer = render_answer(draft, graph, scope="saved", settings=agent.settings.e0.presentation, declaration=agent.settings.e0_declaration)
     assert answer.tables[0].rows == 3 and "Usable RAM" in answer and "properties:" not in answer

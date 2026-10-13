@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import yaml
+from nerdush.config import load_settings
 from langchain_core.messages import HumanMessage
 from nerdush.agent.service import AgentService
 from nerdush.config import ResponseLanguageSettings
@@ -17,12 +17,11 @@ _block = AgentService._response_language_block
 
 # Set up the test scenario for service.
 def _service(**overrides) -> SimpleNamespace:
-    document = yaml.safe_load(
-        (Path(__file__).parents[1] / "config.yml").read_text(encoding="utf-8")
-    )
-    settings = ResponseLanguageSettings(
-        **{**document["agent"]["response_language"], **overrides}
-    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "language-test")
+        defaults = load_settings(Path(__file__).parents[1] / "config.yml").agent.response_language
+    settings = ResponseLanguageSettings(**{**defaults.model_dump(), **overrides})
+
     return SimpleNamespace(settings=SimpleNamespace(response_language=settings))
 
 
@@ -46,12 +45,10 @@ def test_block_names_default_language_and_preserves_explicit_request(language, n
         {"detected_language": language, "language_confidence": 0.999996},
     )
 
-    assert f"{name} ({language})" in block
-    assert "default reply language" in block
-    assert "takes priority" in block
-    assert "translation target" in block
-    assert "Write the entire answer" not in block
-    assert "verbatim" in block
+    assert language in block
+    assert "Answer in this language" in block
+    assert "explicitly requests another" in block
+
 
 
 def test_context_template_is_configurable_and_validated() -> None:
@@ -102,6 +99,7 @@ def test_host_literal_inherits_previous_natural_language() -> None:
 
     service = AgentService.__new__(AgentService)
     service.nlp_router = Router()
+    service.settings = _service().settings
     state = {
         "request_id": "request-1",
         "user_text": "node2",

@@ -256,3 +256,27 @@ def test_budget_reduction_keeps_full_selection_and_request_contract(settings):
     assert delivered["target_coverage"] == ["alpha"]
     assert delivered["coverage"]["objects"] == "complete"
     assert entry.payload == payload
+
+
+def test_wrapped_source_record_keeps_scope_and_owner_contract():
+    result = {
+        "columns": ["arbitrary_alias"],
+        "rows": [{"arbitrary_alias": {"vendor": "reported-vendor"}}],
+        "column_semantics": {"arbitrary_alias": {
+            "source_scope": "source_patch", "owner_kinds": ["Host"],
+            "record_fields": {"vendor": {"kind": "Server", "field": "vendor"}},
+        }},
+    }
+    assert requirement_errors({"canonical_view": True}, {"r": result},
+                              SimpleNamespace(purpose="overview")) == ["canonical_view_contains_source_patch"]
+    from nerdush.presentation.records import record_view
+    rows, path = record_view(result["rows"], result["column_semantics"])
+    assert rows == [{"vendor": "reported-vendor"}] and path == "arbitrary_alias"
+    assert record_view(result["rows"])[1] == ""
+
+
+def test_numeric_claims_share_configured_rounding_for_non_byte_measurements():
+    result = {"rows": [{"load": 50.061}], "facts": {"selected_rows": 1}}
+    assert unsupported_numeric_claims(draft_text("Load is 50.06 percent."), {"r": result}) == []
+    precise = PresentationSettings(quantity_decimal_places=3, quantity_max_decimal_places=3)
+    assert unsupported_numeric_claims(draft_text("Load is 50.06 percent."), {"r": result}, precise)

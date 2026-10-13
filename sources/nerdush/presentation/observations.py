@@ -36,7 +36,7 @@ def observation_notes(result, formats, language):
             )
         )
     targets = {}
-    for index, row in enumerate(record_view(result.get("rows", []))[0]):
+    for index, row in enumerate(record_view(result.get("rows", []), result.get("column_semantics", {}))[0]):
         override = contract.get("row_overrides", {}).get(str(index), {})
         target = row.get(
             "host", row.get("host_name", row.get("target", row.get("name", "")))

@@ -63,7 +63,9 @@ def _visible(
 ) -> object:
     value = _structured(value)
     if isinstance(value, dict):
-        if not show_references and isinstance(value.get("label"), str) and isinstance(value.get("properties"), dict):
+        if (not show_references and isinstance(value.get("label"), str)
+                and isinstance(value.get("properties"), dict)
+                and set(value) <= {"label", "key", "properties"}):
             return _visible(value["properties"], show_references, formats)
         return {
             (
@@ -728,7 +730,7 @@ def render_answer(
             observation_contexts.append({"source": result.get("source"), "observations": result["observations"],
                 "selection_reuse": result.get("selection_reuse"),
                 "rows": [{key: value for key, value in row.items() if key in {"host", "host_name", "target", "name"}}
-                         for row in record_view(result.get("rows", []))[0]]})
+                         for row in record_view(result.get("rows", []), result.get("column_semantics", {}))[0]]})
         for note in observation_notes(result, values.formats, language):
             if note not in emitted_observation_notes:
                 blocks.append(note)
@@ -741,10 +743,13 @@ def render_answer(
             values.detail_headers, values.detail_rows = (), ()
             # A sole record projection exposes its real fields to display
             # selections; source rows and their original lineage stay retained.
-            view, _ = record_view(rows)
+            view, _ = record_view(rows, result.get("column_semantics", {}))
             requested = presentation.result_columns.get(reference, presentation.columns)
-            if requested and view is not rows and all(
-                    any(column.key in row for row in view) for column in requested):
+            automatic_record = not requested and any(
+                spec.get("record_fields") and not spec.get("record_kind")
+                for spec in result.get("column_semantics", {}).values())
+            if view is not rows and (automatic_record or requested and all(
+                    any(column.key in row for row in view) for column in requested)):
                 rows = view
             keys = list(dict.fromkeys(key for row in rows for key in row))
             selected_keys = result.get("display_columns") or keys
@@ -808,7 +813,7 @@ def render_answer(
             details = result.get("group_details", {})
             if details:
                 source = details["source"]
-                detail_source = record_view(source.get("rows", []))[0]
+                detail_source = record_view(source.get("rows", []), source.get("column_semantics", {}))[0]
                 detail_keys = list(dict.fromkeys(key for row in detail_source for key in row))
                 detail_columns = _display_columns(_default_columns(detail_keys, values.settings, language, values.column_type),
                                                   detail_source, presentation.show_references)
@@ -819,12 +824,12 @@ def render_answer(
                 values.column_semantics = metadata
                 values.detail_headers = tuple(column.label for column in detail_columns)
                 values.detail_rows = tuple(tuple(rendered_details[index] for index in members) for members in details["members"])
-            elif rows and set(keys) - {column.key for column in columns}:
+            elif rows:
                 # Primary columns do not restrict the retained Details view.
                 # No additional model request or acquisition is needed.
-                full_view = record_view(result.get("rows", []))[0]
-                if len(full_view) == len(rows):
-                    full_keys = list(dict.fromkeys(key for row in full_view for key in row))
+                full_view = record_view(result.get("rows", []), result.get("column_semantics", {}))[0]
+                full_keys = list(dict.fromkeys(key for row in full_view for key in row))
+                if len(full_view) == len(rows) and set(full_keys) - {column.key for column in columns}:
                     full_columns = _display_columns(_default_columns(full_keys,
                         values.settings, language, values.column_type), full_view, presentation.show_references)
                     values.detail_headers = tuple(column.label for column in full_columns)

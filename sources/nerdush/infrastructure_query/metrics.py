@@ -60,7 +60,7 @@ async def read_metrics(service, names, *, hosts, freshness, scope, result_refs=N
             (result.get("query_language") != "cypher" or performance.get("field") == "perf_data"))))
         issues.extend(result.get("issues", []))
         observed = set()
-        for offset, row in enumerate(record_view(result.get("rows", []))[0]):
+        for offset, row in enumerate(record_view(result.get("rows", []), result.get("column_semantics", {}))[0]):
             target, service_name = row.get("host_name", row.get("host")), row.get("description", row.get("service"))
             if host is not None and target != host:
                 continue

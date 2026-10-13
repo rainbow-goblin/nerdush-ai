@@ -26,13 +26,13 @@ def test_checkmk_only_repository_does_not_prepare_remote_inventory(settings, mon
     def forbidden(*args, **kwargs):
         raise AssertionError("remote inventory was prepared")
     monkeypatch.setattr(enrichment_module, "resolve_inventory", forbidden)
-    repo = build_repository(settings.checkmk, topology_settings=settings.topology)
+    policy = settings.topology.model_copy(deep=True)
+    policy.collectors = TopologyCollectorSettings()
+    repo = build_repository(settings.checkmk, topology_settings=policy)
     assert repo.check_mk_enabled and repo.enricher is not None
     assert not hasattr(repo, "identity_store")
-    assert settings.topology.collectors.model_dump() == {
-        "check_mk": True, "ansible_facts": False, "netconf": False, "snmp": False,
-        "ssh": False, "pfsense_config": False,
-    }
+    assert policy.collectors.enabled("check_mk")
+    assert not policy.collectors.remote_enabled
 
 
 def test_empty_source_policy_is_rejected():

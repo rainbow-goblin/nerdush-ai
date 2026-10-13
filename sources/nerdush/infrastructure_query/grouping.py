@@ -28,7 +28,7 @@ def quoted(name):
 
 def grouping_query(source, specification):
     """Validate the declared row unit and compile only supported aggregate expressions."""
-    rows, _ = record_view(source.get("rows", []))
+    rows, _ = record_view(source.get("rows", []), source.get("column_semantics", {}))
     keys = {key for row in rows for key in row} or set(source.get("columns", []))
     groups = [column.key for column in specification.keys]
     outputs = [*groups, *(column.key for column in specification.aggregates)]

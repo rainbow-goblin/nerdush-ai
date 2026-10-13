@@ -44,7 +44,7 @@ def selection_facts(result: dict) -> dict:
                     for reference in inherited_evidence(contract, index, "") if reference in groups}
         freshness[next(iter(statuses)) if len(statuses) == 1 else "mixed" if statuses else "unknown"] += 1
     facts["observation_rows"] = {status: freshness[status] for status in ("fresh", "stale", "mixed", "unknown")}
-    view, path = record_view(rows)
+    view, path = record_view(rows, result.get("column_semantics", {}))
     if path:
         facts["records"] = selection_facts({**result, "rows": view, "column_semantics": projected_semantics(result)})
     return facts

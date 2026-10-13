@@ -69,6 +69,8 @@ def _walk(data: Any, model: type[BaseModel], prefix: str, orphans: list[str],
                 (f for f in fields.values() if f.alias == str(key)), None
             )
             if alias_hit is None:
+                if model.model_config.get("extra") == "allow":
+                    continue
                 orphans.append(path)
                 continue
             field = alias_hit

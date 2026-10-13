@@ -157,6 +157,7 @@ async def repository(settings, monkeypatch, enricher):
     async def collect(reader):
         return raw_data()
     monkeypatch.setattr(module, "collect", collect)
+    enricher.collect_static = collect
     monkeypatch.setattr(connections.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=0, stdout="{}"))
     result = Topology2Repository(Reader(), enricher=enricher)
     await result.initialize()

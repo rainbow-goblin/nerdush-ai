@@ -7,8 +7,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from langchain_core.messages import AIMessage, ToolMessage
-from langchain_core.outputs import ChatGeneration, ChatResult
 from nerdush.agent.livestatus_tool import register_livestatus_tools
 from nerdush.agent.presentation import (
     AnswerContent,
@@ -216,33 +214,32 @@ def test_configuration_loads_the_language_and_direct_tool_can_be_disabled(monkey
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "123456:test-token")
     settings = load_settings(Path(__file__).parents[1] / "config.yml")
     container = build_container(settings)
-    description = container.agent._tools_by_name["query_livestatus"].description
-    assert "GET columns" in description and "StatsOr" in description and "performance_data > load1 5" in description
-    assert "response 8388608 bytes" in description
+    description = container.agent._tools_by_name["query_infrastructure"].description
+    assert "Cypher" in description and "infrastructure.collection" in description
+    assert "services" in description
     assert not hasattr(container, "understanding_cache")
     settings.agent.livestatus_query.enabled = False
     assert "query_livestatus" not in {tool.name for tool in build_container(settings).agent.tools}
 
 
-class LQLModel(ScriptedModel):
-    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
-        if "ROUTING ONLY" not in messages[0].text and not any(isinstance(m, ToolMessage) for m in messages):
-            self._seen.append(list(messages))
-            return ChatResult(generations=[ChatGeneration(message=AIMessage(content="", tool_calls=[{
-                "name": "query_livestatus", "id": "lql-1",
-                "args": {"query": "GET hosts\nColumns: name"}}]))])
-        return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
-
-
-async def test_actual_executor_accepts_direct_lql_and_renders_every_retained_row(runtime):
+async def test_actual_executor_projects_live_collection_and_renders_every_retained_row(runtime):
     agent, _, sessions, results = runtime
-    model, data = LQLModel(query=True), Data()
+    from nerdush.infrastructure_query.adapters import LiveAdapter
+    class LiveData(Data):
+        async def query(self, query):
+            if query.startswith("GET columns"):
+                return {"rows": [{"name": "name", "type": "string", "description": "Host name"}],
+                        "query_complete": True}
+            return await super().query(query)
+    data = LiveData()
+    agent.infrastructure_service.live = data
+    agent.infrastructure_service.register(LiveAdapter(data, agent.infrastructure_service.protocol))
+    agent.infrastructure_service.priority = ["checkmk", "cache"]
+    agent.infrastructure_service.enabled = lambda name: True
+    model = ScriptedModel(query=True, query_plan={"query":
+        "CALL infrastructure.collection('hosts',{freshness:'live',columns:['name']}) YIELD row RETURN row.name AS name ORDER BY name"})
     agent.models.instance = model
-    tool = register_livestatus_tools(data, results, settings=LivestatusQuerySettings(),
-                                     tool_logging=ToolLoggingSettings(), tool_result_encoding="json")[0]
-    agent.tools.append(tool)
-    agent._tools_by_name[tool.name] = tool
-    answer = await agent.respond("telegram:1:2:lql", "List monitoring hosts", request_id="lql-loop")
+    answer = await agent.respond("telegram:1:2:live", "List monitoring hosts", request_id="live-loop")
     assert all("monitoring-only-" + str(i) in answer for i in range(5))
     assert data.calls == 1 and len(model._seen) == 2
     sessions.append_turn.assert_awaited_once()

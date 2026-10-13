@@ -90,7 +90,7 @@ def test_composites_consumed_and_unsupported_expression_uses_scope(graph):
     metrics = {}
     run(graph, "GET hosts\nColumns: name\nFilter: platform = linux\nFilter: machine_type = physical", metrics)
     assert "hosts:(platform,machine_type)" in metrics["indexed_fields"]
-    run(graph, "GET hosts\nColumns: name\nFilter: name contains node", metrics)
+    run(graph, "GET hosts\nColumns: name\nFilter: len(name) > 0", metrics)
     assert metrics["access"] == "scope_index"
     assert metrics["predicate_evaluations"] == 40
 
@@ -124,16 +124,16 @@ async def test_repository_rebuild_without_collection_is_atomic(graph, monkeypatc
     repository._resident = old
     entered, proceed = asyncio.Event(), asyncio.Event()
     original = asyncio.to_thread
-    async def paused(*args):
+    async def paused(*args, **kwargs):
         entered.set()
         await proceed.wait()
-        return await original(*args)
+        return await original(*args, **kwargs)
     monkeypatch.setattr(asyncio, "to_thread", paused)
     pending = asyncio.create_task(repository.rebuild_indexes())
-    await entered.wait()
+    await asyncio.wait_for(entered.wait(), timeout=10)
     assert repository.capture() is old
     proceed.set()
-    new = await pending
+    new = await asyncio.wait_for(pending, timeout=10)
     assert repository.capture() is new
     assert new.snapshot is not graph
     assert new.snapshot.hosts is graph.hosts
@@ -143,7 +143,7 @@ async def test_repository_rebuild_without_collection_is_atomic(graph, monkeypatc
     assert len(repository.resolve_reference("shared")) == 40
     references = await repository.find_host_references("Проверь Alias2 и node3")
     assert [r["asset_ids"] for r in references["references"]] == [["asset:2"], ["asset:3"]]
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise ValueError("index build failed")
     monkeypatch.setattr("nerdush.topology2.repository.reindex", fail)
     with pytest.raises(ValueError, match="index build failed"):

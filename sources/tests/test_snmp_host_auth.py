@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from nerdush.config import TopologySettings
+from nerdush.config import TopologySettings, TopologyCollectorSettings
 from nerdush.discovery import probes, snmp_tools
 from nerdush.discovery.snmp_auth import SnmpAuthError, select_snmp_auth
 from nerdush.topology2.connection_inventory import candidates
@@ -147,6 +147,7 @@ def test_connection_probe_preserves_host_identity_and_ip(monkeypatch):
     from nerdush.topology2 import connection_inventory as connections
 
     config = settings()
+    config.collectors = TopologyCollectorSettings(snmp=True)
     config.checkmk_agent_probe_enabled = False
     config.juniper_netconf_enabled = False
     expected = select_snmp_auth(config, "test-node-a")
@@ -155,7 +156,11 @@ def test_connection_probe_preserves_host_identity_and_ip(monkeypatch):
     monkeypatch.setattr(probes, "_probe_snmp", probe)
     monkeypatch.setattr(connections, "classify_target", lambda target, standard: None)
     target = connections.ConnectionTarget("test-node-a", "baseline-alias", "192.0.2.10", {}, {}, True)
-    asyncio.run(connections.probe_targets(connections.ConnectionInventory([target], "g1"), config, {}))
+    from nerdush.topology2.enrichment_collectors import load_standard
+    from nerdush.topology2.merge import default_declaration
+    from pathlib import Path
+    standard = load_standard(str(Path(__file__).parents[1] / "YAML/enrichment.yml"), default_declaration())
+    asyncio.run(connections.probe_targets(connections.ConnectionInventory([target], "g1"), config, standard))
     assert probe.await_args.args == ("192.0.2.10",)
     assert probe.await_args.kwargs["community"] == expected.community
     assert probe.await_args.kwargs["version"] == expected.version

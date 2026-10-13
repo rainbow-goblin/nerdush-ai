@@ -96,6 +96,7 @@ async def initialized_repository(monkeypatch, settings):
     monkeypatch.setattr(module, "collect", collect)
     monkeypatch.setattr(module, "build", lambda raw, **kwargs: kwargs["enrichment"].snapshot)
     enricher = StagedEnricher(settings)
+    enricher.collect_static = collect
     repository = Topology2Repository(Reader(), enricher=enricher)
     await repository.initialize()
     return repository, enricher
@@ -127,7 +128,7 @@ async def test_refresh_keeps_old_public_file_and_pinned_locator_until_commit(mon
     enricher.address = "192.0.2.2"
     enricher.entered, enricher.proceed = asyncio.Event(), asyncio.Event()
     task = asyncio.create_task(repository.refresh())
-    await enricher.entered.wait()
+    await asyncio.wait_for(enricher.entered.wait(), timeout=10)
     try:
         assert repository.capture() is previous
         assert Path(settings.runtime_inventory_path).read_text() == previous_content

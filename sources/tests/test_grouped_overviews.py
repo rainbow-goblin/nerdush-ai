@@ -44,7 +44,7 @@ def grouped_draft(agent, reference, *, keys=None, aggregates=None):
     specification = {"keys": keys or [{"key": "host", "label": "Хост"}], "aggregates": aggregates if aggregates is not None else [
         {"key": "gpus", "label": "Количество GPU", "field": "pci", "operation": "count_distinct"},
         {"key": "models", "label": "Модели GPU", "field": "model", "operation": "collect_distinct"}]}
-    return agent.standard.answer_model.model_validate({"content": {"facts": [{"key": "facts.selected_rows",
+    return agent.standard.answer_model.model_validate({"content": {"facts": [{"key": "facts.distinct.host",
         "label": "Хостов", "result_ref": reference}]}, "presentation": {"result_refs": [reference],
         "result_groupings": {reference: specification}}})
 
@@ -259,9 +259,9 @@ def test_header_wrapping_keeps_short_rows_as_a_phone_width_grid_and_is_configura
     reply = PendingReply.parse(text, chunk_size=4000, page_rows=10, width_chars=32)
     output = "\n".join(page.text for page in reply.pages(None))
     grid = output.partition("```text\n")[2].partition("\n```")[0]
-    assert "agplenus-fepmonster  4" in grid.splitlines()
+    assert "agplenus-fepmonster 4" in grid.splitlines()
     assert all(len(line) <= 32 for line in grid.splitlines())
-    assert "Number" in grid and "components" in grid
+    assert "Number of components" in output
     disabled = PendingReply.parse(text, chunk_size=4000, page_rows=10, width_chars=32,
                                   delivery_policy=DeliveryPolicy(compact_table_wrap_headers=False))
-    assert "```" not in "\n".join(page.text for page in disabled.pages(None))
+    assert "agplenus-fepmonster" in "\n".join(page.text for page in disabled.pages(None))

@@ -87,6 +87,12 @@ def unsupported_numeric_claims(draft, selections, settings=None):
             number = Decimal(str(value))
             if number.is_finite():
                 allowed.add(number)
+                for digits in range(minimum_precision, max(minimum_precision, maximum_precision) + 1):
+                    try:
+                        allowed.add(number.quantize(Decimal(10) ** -digits))
+                    except InvalidOperation:
+                        # A very large exact integer does not need display rounding.
+                        pass
         elif isinstance(value, str):
             # Source strings such as OS versions can be cited exactly, but
             # numbers embedded in hostnames/model identifiers are not counts.
@@ -97,7 +103,7 @@ def unsupported_numeric_claims(draft, selections, settings=None):
         add(result.get("rows", []))
         add(result.get("facts", {}))
         semantics = projected_semantics(result)
-        view, _ = record_view(result.get("rows", []))
+        view, _ = record_view(result.get("rows", []), result.get("column_semantics", {}))
         byte_columns = {key for key, spec in semantics.items()
                         if spec.get("unit") in {"byte", "bytes"}
                         or spec.get("measurement", {}).get("unit") in {"byte", "bytes"}}

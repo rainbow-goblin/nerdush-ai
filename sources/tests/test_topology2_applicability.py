@@ -86,8 +86,9 @@ def test_chassis_without_serial_retains_hardware_evidence_and_reports_partial():
 def test_missing_inventory_is_absence_and_inapplicable_paths_are_not_unfilled():
     snapshot = build(_raw())
     asset = next(iter(snapshot.hosts))
-    for function in ("os", "cpu", "memory", "disks", "host_lldp"):
+    for function in ("os", "cpu", "memory", "disks"):
         assert snapshot.runs[(asset, function)].state == "absent"
+    assert snapshot.runs[(asset, "network")].state == "ok"
     report = runs_report(snapshot)
     assert not report["failures"]
     assert report["absent"] and report["not_applicable"]

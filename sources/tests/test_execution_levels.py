@@ -26,7 +26,7 @@ def test_stage_assignments_and_disabled_switches(registry):
     assert not hasattr(settings.agent.context_broker, "classifier_models")
     assert not settings.llm.chat_warmup.enabled
     assert not settings.llm.embedding_warmup.enabled
-    assert not settings.agent.conversation_segments.session_passport.enabled
+    assert settings.agent.conversation_segments.session_passport.enabled
     assert settings.agent.conversation_segments.segment_summary.models == [
         "openai_gpt6_luna", "gemini_38_flash", "fireworks_deepseek-v4p1-flash"]
     assert not hasattr(settings.agent, "delegation")
@@ -45,12 +45,12 @@ def test_execution_policy_binds_level_models_to_matching_prompt(registry, level,
     selected, candidates, prompt = E0Nodes._execution_policy(nodes, {})
     assert selected == "E0"
     assert candidates[0].model_name == "openai_gpt6_luna"
-    assert "Understand before acting or answering" in prompt
-    assert "# Nerdush E0" in prompt
+    assert "read-only" in prompt
+    assert "E0 — focused execution" in prompt
     policy = models.defaults.execution_levels[level]
     assert [c.model for c in policy.models] == [primary, reserve, third]
-    assert f"# Nerdush {level}" in policy.system_prompt
-    assert "Understand before acting or answering" in policy.system_prompt
+    assert level in policy.system_prompt
+    assert "Role and evidence" in policy.system_prompt
 
 
 @pytest.mark.parametrize("profile", ["openai_gpt6_luna", "openai_gpt61_sol", "openai_gpt6_astra"])

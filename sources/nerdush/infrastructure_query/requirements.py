@@ -116,7 +116,7 @@ def requirement_errors(requirements, selections, presentation):
     definitions = metric_definitions()
     covered, targets = set(), set()
     for ref, result in selections.items():
-        rows, _ = record_view(result.get("rows", []))
+        rows, _ = record_view(result.get("rows", []), result.get("column_semantics", {}))
         metadata = projected_semantics(result)
         columns = presentation.result_columns.get(ref, presentation.columns)
         shown = {column.key for column in columns} if columns else set(result.get("columns", []))

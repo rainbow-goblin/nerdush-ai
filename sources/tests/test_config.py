@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from pydantic import SecretStr
 from nerdush.config import (
     ContextBrokerSettings,
     DeadlineSettings,
@@ -33,7 +34,7 @@ def test_evidence_source_priority_accepts_reordering_but_not_duplicates() -> Non
         evidence_source_priority=["redis", "snmp_netconf", "checkmk", "ssh"]
     )
     assert settings.evidence_source_priority[1] == "snmp_netconf"
-    with pytest.raises(ValueError, match="exactly once"):
+    with pytest.raises(ValueError, match="unique source identifiers"):
         ContextBrokerSettings(evidence_source_priority=["redis", "redis", "checkmk", "ssh"])
 
 
@@ -133,11 +134,11 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     )
     assert (
         settings.agent.conversation_segments.session_passport.summary_max_tokens
-        == 16_384
+        == 6144
     )
     assert (
         settings.agent.conversation_segments.session_passport.summary_retry_max_tokens
-        == 32_768
+        == 12_288
     )
     assert settings.agent.conversation_segments.hnsw_m == 16
     assert settings.agent.conversation_segments.hnsw_ef_runtime == 50
@@ -158,8 +159,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.agent.persistence.max_attempts == 5
     assert settings.agent.tool_cache.enabled is True
     assert settings.agent.tool_cache.live_freshness_seconds == 120.0
-    assert "Scope and truth" in settings.llm.defaults.system_prompt
-    assert "Answer format follows the task" in settings.agent.persona.answer_prompt
+    assert "Role and evidence" in settings.llm.defaults.system_prompt
+    assert "AnswerDraftTransport" in settings.agent.persona.answer_prompt
     assert settings.telegram.activity.typing_enabled is True
     assert settings.telegram.activity.progress_enabled is True
     assert settings.telegram.activity.progress_min_interval_seconds == 1.5
@@ -170,7 +171,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.network_discovery.enabled is True
     assert settings.topology.service_probes_enabled is True
     assert settings.topology.snmp_probe_enabled is True
-    assert settings.topology.snmp_community == "public"
+    assert "default" in settings.topology.snmp_community
+    assert all(isinstance(value, SecretStr) for value in settings.topology.snmp_community.values())
     assert settings.topology.snmp_version == "2c"
     assert settings.topology.snmp_port == 161
     assert settings.topology.checkmk_agent_probe_enabled is True
@@ -442,7 +444,10 @@ def test_turn_receipt_database_must_match_session_database(monkeypatch) -> None:
 
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
     monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
-    payload = load_settings(_config_path()).model_dump()
+    settings = load_settings(_config_path())
+    payload = settings.model_dump()
+    # Preserve already validated runtime declarations excluded from serialization.
+    payload["agent"] = settings.agent
     payload["feedback"]["turn_receipt"]["redis_db"] = 1
 
     with pytest.raises(

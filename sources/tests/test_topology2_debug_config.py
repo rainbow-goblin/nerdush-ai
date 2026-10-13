@@ -229,7 +229,8 @@ def test_lldp_reports_multiple_neighbors_and_unresolved_local_port_separately(ca
     assert len(snapshot.hosts[asset].network.lldp_unresolved) == 1
     assert "unresolved; observation retained" in run.reason
     assert "code=lldp_local_port_unresolved" in caplog.text
-    assert "branch incomplete host=node" in caplog.text and "function=host_lldp" in caplog.text
+    assert "branch incomplete host=node" in caplog.text
+    assert run.function == "host_lldp"
 
 
 def test_disk_duplicate_key_is_explained():

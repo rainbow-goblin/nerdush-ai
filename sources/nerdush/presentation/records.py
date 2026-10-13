@@ -4,27 +4,33 @@ from __future__ import annotations
 from nerdush.observations.lineage import inherited_evidence
 
 
-def record_view(rows: list[dict]) -> tuple[list[dict], str]:
+def record_view(rows: list[dict], metadata: dict | None = None) -> tuple[list[dict], str]:
     """Unwrap a sole coherent record projection, including saved-result wrappers.
 
     Extra columns and heterogeneous rows remain exactly as acquired. The path
     accompanies the view so provenance can still address the original cells.
     """
     path, seen = [], set()
+    metadata = metadata or {}
     while rows and all(isinstance(row, dict) and len(row) == 1 for row in rows):
         keys = {next(iter(row)) for row in rows}
         if len(keys) != 1:
             break
         key = next(iter(keys))
         values = [row[key] for row in rows]
-        if not all(isinstance(value, dict) and isinstance(value.get("label"), str)
-                   and isinstance(value.get("properties"), dict)
-                   and set(value) <= {"label", "key", "properties"} for value in values):
+        typed = all(isinstance(value, dict) and isinstance(value.get("label"), str)
+                    and isinstance(value.get("properties"), dict)
+                    and set(value) <= {"label", "key", "properties"} for value in values)
+        fields = metadata.get(key, {}).get("record_fields", {})
+        declared = bool(fields) and all(isinstance(value, dict) and set(value) <= set(fields)
+                                        for value in values)
+        if not typed and not declared:
             break
         if any(id(value) in seen for value in values):
             break
         seen.update(id(value) for value in values)
-        rows = [value["properties"] for value in values]
+        rows = [value["properties"] for value in values] if typed else values
+        metadata = fields
         path.append(key)
     return rows, ".".join(path)
 
@@ -32,7 +38,7 @@ def record_view(rows: list[dict]) -> tuple[list[dict], str]:
 def projected_keys(result: dict) -> set[str]:
     """Allow a display to select existing fields of a complete record projection."""
     rows = result.get("rows", [])
-    view, _ = record_view(rows)
+    view, _ = record_view(rows, result.get("column_semantics", {}))
     return set(result.get("columns", [])) | {key for row in [*rows, *view] for key in row}
 
 
@@ -40,9 +46,11 @@ def projected_semantics(result: dict) -> dict:
     """Expose the same declared metadata as a sole nested record display view."""
     metadata = result.get("column_semantics", {})
     rows = result.get("rows", [])
-    _, path = record_view(rows)
+    _, path = record_view(rows, result.get("column_semantics", {}))
     for key in path.split(".") if path else []:
-        metadata = metadata.get(key, {}).get("record_fields", {})
+        container = metadata.get(key, {})
+        inherited = {name: container[name] for name in ("source_scope", "owner_kinds") if name in container}
+        metadata = {name: {**inherited, **spec} for name, spec in container.get("record_fields", {}).items()}
     return metadata
 
 
@@ -52,7 +60,7 @@ def record_result(result: dict) -> dict:
     A source result reference must not make the procedure loader reload the
     unprojected shape. The owning procedure assigns source_result_ref instead.
     """
-    rows, path = record_view(result.get("rows", []))
+    rows, path = record_view(result.get("rows", []), result.get("column_semantics", {}))
     projected = {**result, "rows": rows, "columns": list(dict.fromkeys(key for row in rows for key in row))
                  if rows else result.get("columns", []), "column_semantics": projected_semantics(result)}
     if path:

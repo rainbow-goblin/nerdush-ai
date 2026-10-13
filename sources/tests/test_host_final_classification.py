@@ -196,7 +196,8 @@ def test_current_complete_physical_evidence_replaces_retained_guest(old_vm_label
     refreshed = build(RawData(hosts={"srv": {"name": "srv"}}), enrichment=current)
     host = next(iter(refreshed.hosts.values()))
     assert host.machine_type == ("physical" if complete else "virtual")
-    assert host.device_type == ("vm" if old_vm_label and not complete else "server")
+    # Equipment role is independent of retained virtualization classification.
+    assert host.device_type == "server"
     assert host.virtualization.role == "host"
     assert any(item.get("path") == "machine_type" for item in refreshed.inventory_report["conflicts"]) is not complete
 
