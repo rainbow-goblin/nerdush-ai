@@ -130,13 +130,15 @@ class _Request:
             if not isinstance(value, str) or not value:
                 raise LiveUnavailable(f"missing live argument binding {attribute}")
             arguments[name] = value
-        future = asyncio.run_coroutine_threadsafe(
-            self.reader.run(spec["query"], fresh=True, _read_id=read_id, **arguments), self.loop,
-        )
         with self.lock:
             if self.closed:
-                future.cancel()
                 raise LiveContextRequired("live request is closed")
+            # Submission can start the transport before this worker resumes.
+            # Closing must see that future atomically with its creation, so no
+            # submitted read escapes cancellation while registration is pending.
+            future = asyncio.run_coroutine_threadsafe(
+                self.reader.run(spec["query"], fresh=True, _read_id=read_id, **arguments), self.loop,
+            )
             self.pending.add(future)
         try:
             try:

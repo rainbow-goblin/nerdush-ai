@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -289,9 +290,24 @@ def test_live_timeout_is_raised_in_the_waiting_access(snapshot, reader, monkeypa
         asyncio.run(snapshot.request(reader, lambda graph: host(graph).state))
 
 
-def test_cancellation_kills_and_waits_for_the_live_socat_process(snapshot, reader, monkeypatch):
+@pytest.mark.parametrize("registration_delay", [0, 0.05])
+def test_cancellation_kills_and_waits_for_the_live_socat_process(snapshot, reader, monkeypatch, registration_delay):
     started = asyncio.Event()
+    finished = asyncio.Event()
     stopped = []
+    submitted = []
+    submit = asyncio.run_coroutine_threadsafe
+
+    def delayed_submit(coroutine, loop):
+        """Let the transport start before its submitting worker can register it."""
+        future = submit(coroutine, loop)
+        submitted.append(future)
+        if registration_delay:
+            # This runs in the synchronous property worker, not the event loop.
+            time.sleep(registration_delay)
+        return future
+
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", delayed_submit)
 
     class Process:
         returncode = None
@@ -306,6 +322,7 @@ def test_cancellation_kills_and_waits_for_the_live_socat_process(snapshot, reade
 
         async def wait(self):
             stopped.append("waited")
+            finished.set()
             return self.returncode
 
     async def spawn(*args, **kwargs):
@@ -319,11 +336,11 @@ def test_cancellation_kills_and_waits_for_the_live_socat_process(snapshot, reade
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        # Let cancellation run through reader.run() and the transport cleanup.
-        for _ in range(100):
-            if stopped == ["killed", "waited"]:
-                break
-            await asyncio.sleep(0)
+        # Request closure must own every already-submitted read. Transport
+        # cleanup is asynchronous, so await its actual completion, not a count
+        # of scheduling turns which cannot synchronize a worker thread.
+        assert submitted and all(future.cancelled() for future in submitted)
+        await asyncio.wait_for(finished.wait(), timeout=1)
         assert stopped == ["killed", "waited"]
 
     asyncio.run(exercise())
