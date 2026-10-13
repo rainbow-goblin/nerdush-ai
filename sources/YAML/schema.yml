@@ -255,6 +255,23 @@ normalization:
             - op: regex_group
               pattern: '^(?P<vendor>NVIDIA(?: Corporation)?|Intel(?: Corporation)?|Advanced Micro Devices(?: \[AMD(?:/ATI)?\])?|AMD|ATI)(?:\s+.*)?$'
               group: vendor
+    ansible.gpu:
+      kinds: [Gpu]
+      key: {from: [pci_address], steps: [{op: pci_address}]}
+      fields:
+        pci_address: {from: [pci_address], steps: [{op: pci_address}]}
+        inventory_reported: {from: [inventory_reported]}
+        model: {from: [model], reject_placeholder: true}
+        vendor: {from: [vendor], reject_placeholder: true}
+        class_name: {from: [class_name]}
+        class_id: {from: [class_id]}
+        vendor_id: {from: [vendor_id]}
+        device_id: {from: [device_id]}
+        subsystem_vendor: {from: [subsystem_vendor]}
+        subsystem_vendor_id: {from: [subsystem_vendor_id]}
+        subsystem_model: {from: [subsystem_model]}
+        subsystem_device_id: {from: [subsystem_device_id]}
+        revision: {from: [revision]}
     checkmk.disk:
       kinds: [Disk]
       key: {from: [fsnode], steps: [{op: basename}]}
@@ -736,6 +753,7 @@ inventory_extensions:
     - sys_object_id
     - system_name
   identity_fields:
+  - pci_address
   - serial
   - serial_number
   - uuid
@@ -1481,6 +1499,15 @@ kinds:
       serial:
         description: "Source-reported serial identity; uniqueness must not be assumed without resolving all candidates."
         type: str
+      class_name: {type: str, description: "PCI display controller class name reported by pciutils."}
+      class_id: {type: str, description: "Four-digit hexadecimal PCI class/subclass ID."}
+      vendor_id: {type: str, description: "Four-digit hexadecimal PCI vendor ID."}
+      device_id: {type: str, description: "Four-digit hexadecimal PCI device ID."}
+      subsystem_vendor: {type: str, description: "Source-reported PCI subsystem manufacturer."}
+      subsystem_vendor_id: {type: str, description: "Four-digit hexadecimal PCI subsystem vendor ID."}
+      subsystem_model: {type: str, description: "Source-reported PCI subsystem product name."}
+      subsystem_device_id: {type: str, description: "Four-digit hexadecimal PCI subsystem device ID."}
+      revision: {type: str, description: "Two-digit hexadecimal PCI device revision."}
     construction:
       behavior: component_live
 

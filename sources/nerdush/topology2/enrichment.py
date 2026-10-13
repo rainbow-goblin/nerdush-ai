@@ -162,7 +162,9 @@ class EnrichmentPass:
                    if isinstance(payload.get(field), str) and payload.get(field).strip()}
         self.aliases.setdefault(name, set()).update(aliases)
         self.source_aliases[(name, source)] = aliases
-        self.source_states[(name, source)] = {"state": "ok" if complete else "partial", "observed_at": observed_at,
+        source_complete = (complete and all(payload.get("_branch_complete", {}).values())
+                           and not any(payload.get("_branch_issues", {}).values()))
+        self.source_states[(name, source)] = {"state": "ok" if source_complete else "partial", "observed_at": observed_at,
                                               "attempted_at": observed_at}
         digest_path = self.standard["sources"][source].get("content_hash_path")
         if digest_path and get_path(payload, digest_path):

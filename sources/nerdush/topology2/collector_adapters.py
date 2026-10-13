@@ -43,13 +43,25 @@ class SetupAdapter(Adapter):
 
     @classmethod
     def validate(cls, spec):
-        """Keep setup playbooks limited to the existing read-only setup module."""
+        """Allow setup and the single fixed PCI read, never arbitrary commands."""
         super().validate(spec)
         playbook = spec.get("playbook", [])
-        if len(playbook) != 1 or not playbook[0].get("tasks") or any(
-                set(task) - {"name", "ansible.builtin.setup"} or "ansible.builtin.setup" not in task
-                for task in playbook[0]["tasks"]):
-            raise ValueError("graph facts playbook only allows ansible.builtin.setup")
+        if len(playbook) != 1 or not playbook[0].get("tasks"):
+            raise ValueError("graph facts playbook requires setup tasks")
+        tasks = playbook[0]["tasks"]
+        pci_read = {
+            "ansible.builtin.command": {"argv": ["lspci", "-D", "-nn", "-vmm"]},
+            "register": "lspci_gpu", "check_mode": False,
+            "changed_when": False, "failed_when": False,
+            "environment": {"LC_ALL": "C"},
+            "when": "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) == 'Linux'",
+        }
+        if (set(tasks[0]) - {"name", "ansible.builtin.setup"}
+                or "ansible.builtin.setup" not in tasks[0]
+                or len(tasks) > 2
+                or any({key: value for key, value in task.items() if key != "name"} != pci_read
+                       for task in tasks[1:])):
+            raise ValueError("graph facts playbook only allows setup and the fixed PCI display read")
 
     async def acquire(self, targets, settings, standard):
         """Return per-target capture times through the retained setup transport."""

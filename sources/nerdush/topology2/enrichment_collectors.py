@@ -20,6 +20,7 @@ import yaml
 
 from nerdush.discovery import netconf_openssh as netconf
 from nerdush.discovery import snmp_tools as snmp
+from nerdush.discovery.pci import gpu_inventory
 
 from .connection_inventory import ConnectionTarget
 from .class_factory import factory_for
@@ -91,11 +92,15 @@ def resolve_inventory(settings) -> dict:
 
 
 def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, source="ansible_facts") -> dict[str, tuple[dict, str, bool]]:
-    """Collect fixed setup facts, retaining per-host failure and capture times."""
+    """Collect setup and PCI display evidence in one existing Ansible session."""
     import ansible_runner  # type: ignore
 
     answers = {}
+    pci_answers = {}
     by_locator = {target.inventory_name: target.name for target in selected}
+    playbook = deepcopy(standard["sources"][source]["playbook"])
+    pci_tasks = {task["name"] for task in playbook[0]["tasks"]
+                 if "ansible.builtin.command" in task}
 
     def event_handler(event: dict) -> bool:
         """Keep useful partial facts while withholding arbitrary event output."""
@@ -103,15 +108,26 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
         name = by_locator.get(data.get("host"))
         if name:
             result = data.get("res", {})
+            if not isinstance(result, dict):
+                return True
+            if data.get("task") in pci_tasks:
+                if (event.get("event") == "runner_on_ok" and type(result.get("rc")) is int
+                        and result["rc"] == 0 and not result.get("skipped")
+                        and isinstance(result.get("stdout"), str)):
+                    inventory = gpu_inventory(result["stdout"])
+                    pci_answers[name] = (inventory.rows, list(inventory.issues), now())
+                else:
+                    pci_answers[name] = ([], ["PCI display inventory read failed or was skipped"], now())
+                return True
             facts = result.get("ansible_facts")
             if isinstance(facts, dict):
                 # Runner backends may omit the ansible_ namespace inside facts.
                 facts = {key if key.startswith("ansible_") else "ansible_" + key: value
                          for key, value in facts.items()}
-                answers[name] = (facts, now(), event.get("event") == "runner_on_ok")
+                previous = answers.get(name, ({}, None, True))[0]
+                answers[name] = ({**previous, **facts}, now(), event.get("event") == "runner_on_ok")
         return True
 
-    playbook = deepcopy(standard["sources"][source]["playbook"])
     playbook[0]["tasks"][0]["ansible.builtin.setup"]["gather_subset"] = settings.ansible_gather_subset
     if settings.ansible_vault_vars_path:
         playbook[0]["vars_files"] = [settings.ansible_vault_vars_path]
@@ -133,6 +149,14 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
                            cmdline=shlex.join(cmdline), event_handler=event_handler, envvars=envvars,
                            quiet=True, json_mode=True, suppress_ansible_output=True,
                            timeout=settings.ansible_facts_timeout_seconds)
+    for name, (facts, captured, complete) in list(answers.items()):
+        if name in pci_answers or (pci_tasks and facts.get("ansible_system") == "Linux"):
+            rows, issues, captured = pci_answers.get(name, (
+                [], ["PCI display inventory read did not return a result"], captured))
+            facts["ansible_gpus"] = rows
+            facts.setdefault("_branch_complete", {})["hardware.gpus"] = not issues
+            facts.setdefault("_branch_issues", {})["hardware.gpus"] = issues
+            answers[name] = (facts, captured, complete)
     return answers
 
 

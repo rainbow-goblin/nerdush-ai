@@ -85,6 +85,8 @@ def capture(source, payload, declaration, observed_at, *, complete=True, standar
     sensitive = re.compile(policy["sensitive_field_pattern"], re.IGNORECASE)
     safe_fact = re.compile(policy["safe_fact_pattern"])
     declared_selection = source_spec.get("raw_selection") == "declared"
+    branch_complete = payload.get("_branch_complete", {}) if isinstance(payload, dict) else {}
+    branch_issues = payload.get("_branch_issues", {}) if isinstance(payload, dict) else {}
     objects, issues = {}, []
     def add(path, value):
         """Attach the complete supported source object without numeric quotas."""
@@ -93,10 +95,18 @@ def capture(source, payload, declaration, observed_at, *, complete=True, standar
         if sensitive.search(path):
             issues.append(f"sensitive object excluded: {path}")
             return
+        paths = [destination for destination, projection in source_spec.get("projections", {}).items()
+                 if projection.get("from", "").split(".")[0] == path]
+        object_complete = (complete and all(branch_complete.get(name, True) for name in paths)
+                           and not any(branch_issues.get(name, []) for name in paths))
+        if not object_complete and value in ({}, []):
+            # A failed branch has no fresh empty-inventory evidence. Keep the
+            # prior safe capture independently of successful sibling reads.
+            return
         # Capture exact safe source evidence before reconciliation. Equality to
         # a source projection does not prove the final canonical winner keeps it.
         record = _object(path, value, None if source_format == "checkmk" else observed_at, policy=policy)
-        record["complete"] = record["complete"] and complete
+        record["complete"] = record["complete"] and object_complete
         if len(record["fields"]) > 1 or record["issues"] or not isinstance(value, dict) or not value:
             objects[path] = record
     if not isinstance(payload, dict):
@@ -141,7 +151,8 @@ def capture(source, payload, declaration, observed_at, *, complete=True, standar
             else:
                 if not declared_selection:
                     issues.append(f"unsupported inventory root: {name}")
-    capture_complete = complete
+    capture_complete = complete and all(branch_complete.values()) and not any(branch_issues.values())
+    complete = capture_complete
     complete = complete and not issues and all(obj["complete"] for obj in objects.values())
     return {"source": source, "observed_at": None if source_format == "checkmk" else observed_at, "attempted_at": observed_at,
             "state": "ok" if complete else "partial", "complete": complete, "capture_complete": capture_complete,

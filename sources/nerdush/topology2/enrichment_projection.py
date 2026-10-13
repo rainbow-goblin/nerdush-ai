@@ -198,7 +198,8 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
                 branches[root] = {**branches.get(root, {}), **selected}
     result = excluded
     for path, value in branches.items():
-        issues = list(dict.fromkeys(branch_issues.get(path, [])))
+        issues = list(dict.fromkeys([*branch_issues.get(path, []),
+                                    *payload.get("_branch_issues", {}).get(path, [])]))
         covered = payload.get("_branch_complete", {}).get(path, complete)
         result.append(BranchObservation(source, path, value, observed_at, observed_at,
             covered and not issues, issues, "partial" if issues or not covered else "ok"))

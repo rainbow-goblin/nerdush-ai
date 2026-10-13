@@ -56,6 +56,15 @@ sources:
         tasks:
           - name: Gather fixed read-only facts
             ansible.builtin.setup: {}
+          - name: Read PCI display controllers
+            ansible.builtin.command:
+              argv: [lspci, -D, -nn, -vmm]
+            register: lspci_gpu
+            check_mode: false
+            changed_when: false
+            failed_when: false
+            environment: {LC_ALL: C}
+            when: "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) == 'Linux'"
     projections:
       virtualization: {kind: Virtualization, profile: ansible.virtualization}
       hardware.server: {kind: Server, profile: ansible.server}
@@ -63,6 +72,7 @@ sources:
       hardware.server.bios: {kind: Bios, profile: ansible.bios}
       hardware.cpu: {kind: Cpu, profile: ansible.cpu}
       hardware.memory: {kind: Memory, profile: ansible.memory}
+      hardware.gpus: {kind: Gpu, profile: ansible.gpu, mode: rows, from: ansible_gpus, key: pci_address}
       os: {kind: Os, profile: ansible.os}
       hardware.disks: {kind: Disk, profile: ansible.disk, mode: map, from: ansible_devices}
       network.interfaces: {kind: Interface, profile: ansible.interface, mode: interfaces}

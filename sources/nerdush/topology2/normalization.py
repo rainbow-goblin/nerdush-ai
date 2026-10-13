@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
+from nerdush.discovery.pci import pci_address
+
 if TYPE_CHECKING:
     from .schema import Declaration
 
@@ -245,10 +247,7 @@ def _operation(value: Any, spec: dict, row: dict, rules: dict) -> Any:
             raise ValueError("date does not match declared calendar formats")
         return text
     if operation == "pci_address":
-        match = re.fullmatch(r"(?:(?P<domain>[0-9a-fA-F]{4}|[0-9a-fA-F]{8}):)?(?P<bus>[0-9a-fA-F]{2}):(?P<device>[0-9a-fA-F]{2})\.(?P<function>[0-7])", clean(value))
-        if not match:
-            raise ValueError("invalid PCI address")
-        return f"{int(match['domain'] or '0', 16):08x}:{match['bus'].lower()}:{match['device'].lower()}.{match['function']}"
+        return pci_address(clean(value))
     if operation == "regex_group":
         match = re.fullmatch(spec["pattern"], clean(value))
         if match is None:
