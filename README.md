@@ -1,6 +1,6 @@
 # Nerdush AI
 
-Version **1.0.103** reads infrastructure inventory directly from the resident
+Version **1.0.104** reads infrastructure inventory directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
@@ -15,7 +15,7 @@ The existing Ansible inventory pass also reads PCI display controllers with
 `lspci -D -nn -vmm`. GPU models, vendors, PCI IDs and revision populate the shared
 `hardware.gpus` records with source evidence and capture times. PCI identities
 join the existing Checkmk inventory and monitoring bindings. See
-[release 1.0.103](sources/docs/releases/1.0.103.md).
+[release 1.0.104](sources/docs/releases/1.0.104.md).
 
 ## Queries and results
 

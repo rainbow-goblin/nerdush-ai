@@ -98,6 +98,7 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
     answers = {}
     pci_answers = {}
     by_locator = {target.inventory_name: target.name for target in selected}
+    platform_by_name = {target.name: target.platform for target in selected}
     playbook = deepcopy(standard["sources"][source]["playbook"])
     pci_tasks = {task["name"] for task in playbook[0]["tasks"]
                  if "ansible.builtin.command" in task}
@@ -150,7 +151,9 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
                            quiet=True, json_mode=True, suppress_ansible_output=True,
                            timeout=settings.ansible_facts_timeout_seconds)
     for name, (facts, captured, complete) in list(answers.items()):
-        if name in pci_answers or (pci_tasks and facts.get("ansible_system") == "Linux"):
+        linux = (facts.get("ansible_system") == "Linux"
+                 or "ansible_system" not in facts and platform_by_name.get(name) == "linux")
+        if pci_tasks and linux:
             rows, issues, captured = pci_answers.get(name, (
                 [], ["PCI display inventory read did not return a result"], captured))
             facts["ansible_gpus"] = rows

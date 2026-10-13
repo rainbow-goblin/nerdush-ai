@@ -159,6 +159,9 @@ def test_unreturned_command_is_partial_but_freebsd_does_not_assert_gpu_absence(m
     assert linux["_branch_complete"]["hardware.gpus"] is False
     bsd, _, _ = collect(monkeypatch, standard, settings, include_pci=False, system="FreeBSD")
     assert "ansible_gpus" not in bsd
+    skipped, _, complete = collect(monkeypatch, standard, settings, system="FreeBSD",
+                                   pci_result={"skipped": True}, pci_event="runner_on_skipped")
+    assert complete and "ansible_gpus" not in skipped and "_branch_issues" not in skipped
 
 
 def snapshot(standard, settings, payload, *, previous=None, services=False, observed_at=CAPTURED):
