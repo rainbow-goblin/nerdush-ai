@@ -117,6 +117,7 @@ sessions, semantic cache, checkpoints and persistence remain.
 
 ## Documentation
 
+- [Three-tier context management (L1/L2/L3)](other/Three-tier-context-management.md)
 - [Runtime architecture](sources/docs/architecture.md)
 - [Release 1.0.83](sources/docs/releases/1.0.83.md)
 - [Collector declarations and source graph](sources/docs/topology-sources.md)
