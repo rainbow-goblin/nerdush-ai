@@ -19,10 +19,10 @@ def operational_failure_answer(user_text: str, error: str) -> str:
     text = str(user_text)
     if detail == "model_input_budget_exceeded":
         if re.search(r"[\u0400-\u04ff]", text):
-            return "Запрос превысил доступный бюджет контекста. История сохранена; отказ модели-провайдера не зафиксирован."
+            return "Запрос превысил доступный бюджет контекста. История сохранена."
         if re.search(r"[\u0590-\u05ff]", text):
-            return "הבקשה חרגה מתקציב ההקשר. ההיסטוריה נשמרה; לא נרשם כשל אצל ספק המודל."
-        return "The request exceeded the available context budget. Conversation history is preserved; no model-provider failure was recorded."
+            return "הבקשה חרגה מתקציב ההקשר. ההיסטוריה נשמרה."
+        return "The request exceeded the available context budget. Conversation history is preserved."
     identity_problem = detail in {
         "host_identity_ambiguous",
         "host_identity_not_found",

@@ -1,9 +1,9 @@
 # Three-tier context management (L1 / L2 / L3)
 
-**Implementation reference:** Nerdush AI **1.1.01**, tag **v1.1.01**, commit
-`d2cb77171c4a233851534bff8942b9e14356a56c`.
+**Implementation reference:** Nerdush AI **1.1.02**, tag **v1.1.02**.
 **Reviewed:** 2026-10-14.
-**Status:** specification of the released code and checked-in configuration.
+**Status:** specification of the 1.1.02 code and checked-in configuration;
+publication requires the complete release workflow to pass.
 Production deployment, cache efficiency and response quality after this release
 have not been verified by this document's code audit.
 
@@ -135,6 +135,14 @@ loop again. Capsule, retrieval, runtime context and dialogue consume the input
 budget together. Token counts are estimates based on `chars_per_token` plus
 message/schema overhead, not an exact provider tokenizer count.
 
+Since 1.1.02, the same middleware removes acquisition tools when the remaining
+input room falls below the configured tool-result reserve, keeping the final
+answer schema. If the loop exhausts its budget, the existing answer-contract
+path can deliver a retained infrastructure selection only after it passes the
+ordinary target, field and display checks. Otherwise it returns a distinct
+budget failure. This does not mark incomplete archival extraction as READY,
+authorize a window switch, or discard conversation source.
+
 The checked-in context cap is **65,536 tokens for a model call**, before reserves;
 this is not a 65,536-token allocation solely for L1. The cap existed before
 1.1.01. There is no fixed 80k–100k L1 allocation or 15,000-token freeze trigger.
@@ -264,6 +272,16 @@ CAS protect retries and restarts. Search projection work is retryable separately
 from canonical archive persistence. Exhausted work goes to the existing dead
 stream; incomplete extraction does not justify deleting the raw working tail.
 
+Since 1.1.02, delayed one-shot archive and static-topology polls execute with
+`misfire_grace_time=None`; event-loop lateness cannot silently retire the polling
+chain. The existing session janitor restores a missing archive poll only when
+the existing worker is idle. One pending poll and an exclusive `run_once` protect
+same-process recovery; the existing Redis leases protect duplicate deliveries
+across processes. No second worker, watchdog store or archive ledger is added.
+Restarting the updated application resumes pending stream work without a reset.
+Exhausted dead-stream jobs still require the recovery procedure in the continuity
+contract; restarting alone does not re-enqueue those jobs.
+
 There is no blanket removal of timestamps or PIDs from tool content for cache
 stability. Secret redaction is a separate operation. Once source text is stored,
 immutability provides stability; diagnostic values should not be silently removed
@@ -290,14 +308,17 @@ validated migration must be specified explicitly; it is not a shipped feature.
 
 `/chat_status` exposes continuity state, segment number, revision, watermarks,
 extraction lag and retrieval/source-page counts alongside actual provider cache
-usage. Scoped reset is supplied as a dry-run-first operational script; publishing
+usage. In 1.1.02 it also exposes worker activity, last poll age and errors, and
+failed request usage is recorded through the existing session metadata and
+request-timing registry. Archive preparation, model input budget and provider
+failures have distinct diagnostic paths. Scoped reset is supplied as a dry-run-first operational script; publishing
 a release or this document does not execute it. Reset procedure and recovery
 details are in the linked conversation-continuity contract below.
 
 ## 9. Checked-in configuration
 
 These are effective values from `sources/config.yml` and settings-schema defaults
-at v1.1.01, not a claim about live production overrides. Unless otherwise qualified, paths are relative to
+at v1.1.02, not a claim about live production overrides. Unless otherwise qualified, paths are relative to
 `agent.conversation_segments`.
 
 | Setting | Checked-in value |
@@ -334,6 +355,12 @@ raw-message pagination and model-visible history operations. These establish
 tested behavior; they do not establish that the new implementation is faster or
 cheaper in production than its predecessor.
 
+The 1.1.02 regressions also cover execution of overdue polls, exclusive worker
+recovery and verified retained-selection delivery after input-budget exhaustion.
+Live topology100 and inventory42 acceptance requires two complete long
+conversations on the deployed 1.1.02 revision, with a captured graph generation
+and archive progress; publishing the release does not establish those results.
+
 Future changes should preserve these architectural criteria:
 
 1. Stable chronological L1 and a source journal from which history can be read.
@@ -357,22 +384,23 @@ These items are planned evaluation/design requirements, not implemented claims.
 
 ## 11. Authoritative references
 
-- [Release 1.1.01](https://github.com/rainbow-goblin/nerdush-ai/releases/tag/v1.1.01)
-- [Canonical source journal and transactions](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/nerdush/memory/sessions.py)
-- [Passport contracts, extraction, reducer and search storage](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/nerdush/memory/conversation_segments.py)
-- [Window lifecycle, automatic retrieval and finalization](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/nerdush/memory/segment_manager.py)
-- [Prompt assembly and canonical checkpoint repair](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/nerdush/agent/e0_core.py)
-- [Provider prefix construction](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/nerdush/agent/service.py)
-- [History tools](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/nerdush/agent/segment_tools.py)
-- [Tool-loop compaction and per-candidate input checks](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/nerdush/agent/model_pipeline.py)
-- [Input-budget calculation](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/nerdush/context_budget.py)
-- [Persistence worker and leases](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/nerdush/memory/outbox.py)
-- [Current topology identity resolution](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/nerdush/topology2/repository.py)
-- [Provider token/cache accounting](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/nerdush/observability/llm_logging.py)
-- [Checked-in configuration](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/config.yml) and [settings schemas](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/nerdush/config.py)
-- [Detailed continuity/recovery contract](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/docs/conversation-segment-memory.md)
-- [Audited implementation plan](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.01/sources/docs/plans/1.1.01.md)
+- [Release 1.1.02](https://github.com/rainbow-goblin/nerdush-ai/releases/tag/v1.1.02)
+- [Canonical source journal and transactions](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/nerdush/memory/sessions.py)
+- [Passport contracts, extraction, reducer and search storage](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/nerdush/memory/conversation_segments.py)
+- [Window lifecycle, automatic retrieval and finalization](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/nerdush/memory/segment_manager.py)
+- [Prompt assembly and canonical checkpoint repair](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/nerdush/agent/e0_core.py)
+- [Provider prefix construction](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/nerdush/agent/service.py)
+- [History tools](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/nerdush/agent/segment_tools.py)
+- [Tool-loop compaction and per-candidate input checks](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/nerdush/agent/model_pipeline.py)
+- [Input-budget calculation](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/nerdush/context_budget.py)
+- [Persistence worker and leases](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/nerdush/memory/outbox.py)
+- [Current topology identity resolution](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/nerdush/topology2/repository.py)
+- [Provider token/cache accounting](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/nerdush/observability/llm_logging.py)
+- [Checked-in configuration](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/config.yml) and [settings schemas](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/nerdush/config.py)
+- [Detailed continuity/recovery contract](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/docs/conversation-segment-memory.md)
+- [Audited implementation plan](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/docs/plans/1.1.01.md)
 
 The maintained specification is `other/Three-tier-context-management.md` in
 the repository. `Three-tier-context-management-updated.md` is a compatibility
 pointer to this document, rather than a second specification to update separately.
+- [1.1.02 recovery and semantic acceptance plan](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.02/sources/docs/plans/1.1.02.md)

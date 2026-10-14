@@ -1,4 +1,4 @@
-# Conversation continuity v2 (1.1.01)
+# Conversation continuity v2 (1.1.02)
 
 ## Ownership
 
@@ -74,6 +74,15 @@ markers guard duplicate deliveries. Source hashes, session epochs and cursor CAS
 guard publication. Search projection failures retry as separate existing outbox
 jobs and do not make canonical archive reads unavailable.
 
+The existing Telegram JobQueue schedules archive and static-refresh polls with
+unlimited misfire grace so event-loop lateness cannot discard the callback that
+schedules its successor. The existing janitor restores a missing archive poll
+only while PersistenceWorker is idle. Pending-poll deduplication and an exclusive
+worker invocation protect local recovery; renewable Redis job leases retain
+cross-process protection. Worker health reports last poll/completion, active job,
+last error and last batch statistics. Restart resumes pending stream jobs without
+resetting history; dead-stream jobs need the explicit recovery described below.
+
 Close atomically seals the source watermark and clears the active pointer. A
 session finalizer waits for a frozen prefix, extracts the sealed tail and reduces
 it. Optional narrative failure does not invalidate an already complete ledger.
@@ -126,6 +135,10 @@ Provider context, static prompt, tool schemas, output reserve, tool reserve and
 safety margin still govern the effective model input. Status reports segment
 state/number, active revision, archived/window/freeze/switch watermarks, extraction
 lag, retrieval counts and existing actual prompt-cache usage.
+It also reports worker progress and includes failed model-call usage in the
+existing accounting. Input-budget exhaustion has a separate diagnostic and can
+finish from an already-retained infrastructure selection only if the ordinary
+answer contract validates it. It never authorizes an incomplete archive switch.
 
 ## v1 boundary and scoped reset
 
@@ -153,5 +166,6 @@ topology, semantic caches, confirmed incidents and content-free receipts remain.
 Checkpoint deletion happens first so a failure leaves the source catalogue for retry.
 This command is supplied with the release; publication does not execute a reset.
 
-See [the audited implementation plan](plans/1.1.01.md) and
-[release notes](releases/1.1.01.md).
+See [the v2 ownership and lifecycle plan](plans/1.1.01.md),
+[the 1.1.02 recovery and semantics plan](plans/1.1.02.md) and
+[release notes](releases/1.1.02.md).
