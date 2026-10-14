@@ -280,8 +280,10 @@ def test_telegram_wide_table_pages_preserve_complete_identifiers() -> None:
 
     assert len(pages) == 2
     assert "**node2 — ZFS datasets**" in pages[0]
-    assert "> **Dataset:" in pages[0] and "> **Dataset:" in pages[1]
-    assert "```" not in pages[0]
+    assert "Rows 1–2 of 3" in pages[0] and "Rows 3–3 of 3" in pages[1]
+    assert "```text" in pages[0] and "```text" in pages[1]
+    grids = [page.partition("```text\n")[2].partition("\n```")[0] for page in pages]
+    assert all(len(line) <= 64 for grid in grids for line in grid.splitlines())
     assert "dpool16/cpbclouds/agplenus/workarea" in pages[0]
     assert "dpool16/cpbclouds/finallyfoods/workarea" in pages[1]
 
@@ -830,5 +832,6 @@ def test_handle_message_draft_precedes_answer_and_never_reappears_after_delivery
     assert events[-1][0] == "answer"
     # Fast model events may be coalesced; delivery must still precede the answer.
     assert any(kind == "draft" and "📨" in text for kind, text in events)
+
 
 

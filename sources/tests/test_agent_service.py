@@ -240,7 +240,7 @@ async def test_invalid_model_contract_does_not_escape_as_markup(runtime):
     model.malformed = True
     answer = await agent.respond("telegram:1:2:s", "hello")
     assert "not the requested contract" not in answer
-    assert len(model._seen) == 2  # bounded repair, then explicit failure
+    assert len(model._seen) == 3  # two bounded repairs, then explicit failure
     sessions.append_turn.assert_awaited_once()
 
 
@@ -355,7 +355,7 @@ async def test_conversation_does_not_accept_broken_json_as_plain_text(runtime):
     model.plain_reply = '{"content":'
     answer = await agent.respond("telegram:1:2:broken", "Who are you?")
     assert model.plain_reply not in answer
-    assert len(model._seen) == 2
+    assert len(model._seen) == 3
 
 
 async def test_plain_infrastructure_answer_still_requires_evidence_contract(runtime):
@@ -364,7 +364,7 @@ async def test_plain_infrastructure_answer_still_requires_evidence_contract(runt
     model.unstructured_reply = True
     answer = await agent.respond("telegram:1:2:infra", "Server status")
     assert model.plain_reply not in answer
-    assert len(model._seen) == 2
+    assert len(model._seen) == 3
 
 
 async def test_unavailable_result_preserves_explanation_with_explicit_gap(runtime):
@@ -373,7 +373,7 @@ async def test_unavailable_result_preserves_explanation_with_explicit_gap(runtim
         presentation=Presentation(result_refs=["unknown-result"])).model_dump_json()
     answer = await agent.respond("telegram:1:2:bad-reference", "Who are you?")
     assert "Intro" not in answer and "unknown-result" not in answer
-    assert len(model._seen) == 2
+    assert len(model._seen) == 3
 
 
 async def test_plain_markdown_link_does_not_trigger_json_repair(runtime):
@@ -391,7 +391,7 @@ async def test_model_table_without_references_is_rejected_without_attaching_inte
     assert model.plain_reply not in answer and not answer.tables
     assert "beta" not in answer and "gamma" not in answer
     assert any(isinstance(item, ToolMessage) for call in model._seen for item in call)
-    assert len(model._seen) == 3
+    assert len(model._seen) == 4
 
 
 async def test_queried_data_cannot_be_replaced_by_unreferenced_prose(runtime):
@@ -402,7 +402,7 @@ async def test_queried_data_cannot_be_replaced_by_unreferenced_prose(runtime):
     answer = await agent.respond("t", "Summarize hosts")
     assert "Three hosts were examined." not in answer and not answer.tables
     assert any(isinstance(item, ToolMessage) for call in model._seen for item in call)
-    assert len(model._seen) == 3
+    assert len(model._seen) == 4
 
 
 
@@ -412,7 +412,7 @@ async def test_unknown_answer_form_is_repaired_or_fails_explicitly(runtime):
     model.answer_presentation = {"kind": "unsupported_form"}
     answer = await agent.respond("t", "RAM inventory")
     assert "SQL values." not in answer
-    assert len(model._seen) == 3
+    assert len(model._seen) == 4
 
 
 async def test_presentation_only_reads_retained_results(runtime):
@@ -525,4 +525,5 @@ async def test_problem_report_preserves_partial_source_errors(runtime):
         language="en", presentation=agent.settings.action_catalog.document["commands"]["live_crit"]["presentation"])
     assert "alpha" in rendered and "hot" in rendered
     assert "Socket read deadline for hosts" in rendered
+
 

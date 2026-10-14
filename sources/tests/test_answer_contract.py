@@ -77,7 +77,7 @@ async def test_repair_exhaustion_is_a_contract_failure_without_a_false_success(r
     assert summary["failed"] == 0  # Turn persistence succeeded; assembly did not.
     assert summary["contract_failed"] == 1
     assert summary["last_answer_contract"]["completion_status"] == "failed"
-    assert len(model._seen) == 3
+    assert len(model._seen) == 4
 
 
 async def test_unknown_columns_and_fact_paths_are_checked_before_rendering(runtime):
@@ -125,3 +125,4 @@ async def test_real_openai_binding_sends_and_consumes_the_shared_terminal_schema
         answer = await agent.respond("adapter:contract", "Show hosts in a table", request_id="adapter-contract")
     assert len(captured) == 2 and all(name in answer for name in ("alpha", "beta", "gamma"))
     assert agent.request_timings.thread_summary("adapter:contract")["last_answer_contract"]["completion_status"] == "valid"
+

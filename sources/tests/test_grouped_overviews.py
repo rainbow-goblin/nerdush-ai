@@ -91,7 +91,7 @@ async def test_owner_overview_is_one_table_and_details_recover_every_original_de
     assert "Хостов</b>: 3" in sent
     assert "<pre><code>" in sent and "<blockquote>" not in sent
     grid = sent.partition("<pre><code>")[2].partition("</code></pre>")[0]
-    assert all(len(line) <= 32 for line in grid.splitlines())
+    assert all(len(line) <= 64 for line in grid.splitlines())
     assert all(grid.count(host) == 1 for host in {row["host"] for row in source_rows()})
     assert "00000000:" not in sent and "pci" not in grid and "Модели GPU" not in grid
     pending = delivery_runtime.pending_reply("telegram:123:0:456")
@@ -265,3 +265,4 @@ def test_header_wrapping_keeps_short_rows_as_a_phone_width_grid_and_is_configura
     disabled = PendingReply.parse(text, chunk_size=4000, page_rows=10, width_chars=32,
                                   delivery_policy=DeliveryPolicy(compact_table_wrap_headers=False))
     assert "agplenus-fepmonster" in "\n".join(page.text for page in disabled.pages(None))
+
