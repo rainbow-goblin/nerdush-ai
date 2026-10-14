@@ -110,14 +110,18 @@ def test_status_command_reports_active_session_without_routing_fields() -> None:
     )
     message = SimpleNamespace(message_thread_id=None, reply_text=AsyncMock())
     update = _update(message)
-    timings = SimpleNamespace(thread_summary=lambda _: {"observed": 4, "failed": 1})
-    context = _context(SimpleNamespace(sessions=sessions, request_timings=timings))
+    timings = SimpleNamespace(thread_summary=lambda _: {"observed": 4, "failed": 1},
+                              thread_usage=lambda _: {"calls": 5, "total_tokens": 1400})
+    worker = SimpleNamespace(health=lambda: {"last_poll_at": now-2, "running": False,
+                                            "active_job": "", "last_error": ""})
+    context = _context(SimpleNamespace(sessions=sessions, request_timings=timings, persistence_worker=worker))
 
     asyncio.run(status_command(update, context))
 
     response = message.reply_text.await_args.args[0]
     assert "Nerdush AI · chat status" in response
     assert "Session: session-123" in response
+    assert "including failures: 5 LLM calls, 1400 tokens" in response
     assert "Started:" in response
     assert "Last activity:" in response
     assert "Turns: 4" in response

@@ -28,6 +28,7 @@ from nerdush.prompts import prompt_component
 from nerdush.observability.llm_logging import prompt_component_context
 
 from .answer_contract import failed_execution_notices, selection_catalog, validate_answer
+from .budget_middleware import ModelInputBudgetExceeded
 from .context import ConversationContext
 from .model_pipeline import AnswerStructureError, selected_model_candidate
 from .progress import progress_operation
@@ -413,6 +414,15 @@ class E0Nodes:
                         raise ValueError(";".join(errors))
                 completion_status = "repaired" if repair else "valid"
                 break
+            except ModelInputBudgetExceeded:
+                # Finish from exact retained selections, never from a lossy
+                # preview or unvalidated intermediate. All ordinary contracts
+                # still apply, including requested target and measurement.
+                candidate = self._retained_answer(state)
+                if candidate is None:
+                    raise
+                draft, completion_status = candidate, "repaired"
+                break
             except (ValueError, TypeError, StructuredOutputError) as exc:
                 if isinstance(exc, AnswerStructureError):
                     messages = exc.messages
@@ -429,6 +439,10 @@ class E0Nodes:
                     current_request_id(), repair + 1, type(exc).__name__, error,
                 )
                 if repair == self.settings.e0.max_draft_repairs:
+                    retained = self._retained_answer(state)
+                    if retained is not None:
+                        draft, completion_status = retained, "repaired"
+                        break
                     draft = standard.normalize_answer({"content": {"caveats": [
                         self.settings.e0.presentation.message_formats.label(
                             "observations.answer_unavailable", state.get("detected_language", "en")
@@ -451,6 +465,29 @@ class E0Nodes:
                 "answer_repairs": repair,
             },
         }
+
+    def _retained_answer(self, state):
+        """Reuse complete results and the current answer contract without a model."""
+        from nerdush.presentation.intent import request_matches
+        policy = self.settings.e0.presentation.message_formats.table_rendering
+        requirements = self.query_service.request_requirements.get(graph_scope(), {})
+        if not (request_matches(state["user_text"], [*policy.require_rows_patterns, *policy.preserve_columns_patterns])
+                or requirements.get("metrics") or requirements.get("requested_fields")):
+            return None
+        catalog = selection_catalog(self.query_service, graph_scope())
+        references = [item["result_ref"] for item in catalog if item.get("rows", 0) >= 0
+                      and item.get("execution_status") != "failed"]
+        for reference in reversed(references):
+            result = self.query_service.result(reference, scope=graph_scope())
+            if result.get("catalog") or not result.get("source_backed", True):
+                continue
+            candidate = self.settings.e0_declaration.standard.normalize_answer({
+                "content": {}, "presentation": {"kind": "table", "result_refs": [reference]}})
+            if not validate_answer(candidate, self.query_service, scope=graph_scope(),
+                                   user_text=state["user_text"], formats=self.settings.e0.presentation.message_formats,
+                                   presentation_settings=self.settings.e0.presentation):
+                return candidate
+        return None
 
     async def _execute_action_node(self, state: dict) -> dict:
         """Execute compiled routes through the model's shared query service."""

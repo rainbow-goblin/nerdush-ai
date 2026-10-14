@@ -223,6 +223,12 @@ class PersistenceWorker:
         self.reclaim_idle_ms = reclaim_idle_seconds * 1000
         self.max_attempts = max_attempts
         self.consumer = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        self.running = False
+        self.last_poll_at = 0.0
+        self.last_completed_at = 0.0
+        self.active_job = ""
+        self.last_error = ""
+        self.last_stats: dict[str, int] = {}
 
     # Initialize the requested value.
     async def initialize(self) -> None:
@@ -230,6 +236,31 @@ class PersistenceWorker:
 
     # Run once.
     async def run_once(self) -> dict[str, int]:
+        """Poll exclusively; expose recovery health on the existing worker."""
+        if self.running:
+            return {"claimed": 0, "completed": 0, "retried": 0, "dead": 0}
+        self.running = True
+        self.last_poll_at = time.time()
+        try:
+            self.last_stats = await self._run_once()
+            self.last_error = "dead_letter" if self.last_stats["dead"] else ""
+            return self.last_stats
+        except Exception as exc:
+            self.last_error = type(exc).__name__
+            raise
+        finally:
+            self.last_completed_at = time.time()
+            self.active_job = ""
+            self.running = False
+
+    def health(self) -> dict[str, object]:
+        """Return content-free scheduler/queue progress without another store."""
+        return {"running": self.running, "last_poll_at": self.last_poll_at,
+                "last_completed_at": self.last_completed_at, "active_job": self.active_job,
+                "last_error": self.last_error, "last_stats": dict(self.last_stats)}
+
+    async def _run_once(self) -> dict[str, int]:
+        """Claim new or abandoned stream jobs using the existing leases."""
         rows = await self.outbox.claim(
             self.consumer,
             count=self.batch_size,
@@ -242,6 +273,7 @@ class PersistenceWorker:
             leased = False
             try:
                 job = self.outbox.decode(stream_id, fields)
+                self.active_job = job.kind
                 if await self.outbox.already_completed(job.job_id):
                     await self.outbox.complete(stream_id, job.job_id)
                     stats["completed"] += 1

@@ -141,7 +141,9 @@ def _compact_grid(headers, rows, width_chars):
     widths = list(natural)
     if sum(widths) > budget:
         fixed = [all(numeric.fullmatch(row[i]) or row[i] in {"", "—"} for row in rows)
-                 or i == 0 for i in range(len(headers))]
+                 or i == 0
+                 or bool(re.search(r"model|serial|uuid|address|ip(?:v[46])?|cpu|модель|серий|адрес|מודל|כתובת", headers[i], re.I))
+                 for i in range(len(headers))]
         widths = [natural[i] if fixed[i] else min(natural[i], 3) for i in range(len(headers))]
         for minimum in (2, 1):
             if sum(widths) <= budget:

@@ -1,5 +1,5 @@
 schema: nerdush-semantic-fields/v1
-catalog_version: 5
+catalog_version: 6
 request_context:
   followup_patterns:
   - '\b(?:same|again|instead|those|these|printing?|printin|one\s+per\s+line|all\s+(?:three|of\s+them))\b'
@@ -9,7 +9,7 @@ request_context:
 fields:
   host.cpu.logical_count:
     description: Number of logical processors visible to the host.
-    aliases: [vcpu, vcpus, cpu, cpu_count, cpu_cores, logical_cpu_count, logical_cpus, processor_vcpus, core_count]
+    aliases: [vcpu, vcpus, cpu, cpu_count, logical_cpu_count, logical_cpus, processor_vcpus, reported_logical_cpus]
     value_type: integer
     unit: count
     information_kinds: [hardware, current_state]
@@ -20,6 +20,19 @@ fields:
         data_paths: [hardware.live]
     coverage:
       accepted_keys: [processor_vcpus, vcpu, vcpus, logical_cpu_count, logical_cpus]
+  host.cpu.physical_cores:
+    description: Physical CPU cores derived only when socket and per-socket core counts are known.
+    aliases: [physical_cores, cpu_cores, core_count]
+    value_type: integer
+    unit: count
+    information_kinds: [hardware]
+    bindings:
+      ssh:
+        data_paths: [hardware.live]
+      snmp_netconf:
+        data_paths: [hardware.live, hardware.snmp]
+    coverage:
+      accepted_keys: [physical_cores]
   host.memory.total:
     description: Total installed or assigned memory capacity.
     aliases: [ram, memory, memory_size, memory_total, total_memory, memory_mb, memtotal, memtotal_mb, ram_size]

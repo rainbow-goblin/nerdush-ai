@@ -68,15 +68,15 @@ async def test_missing_table_is_repaired_using_all_78_retained_rows(runtime, pre
     assert not service.results
 
 
-async def test_repair_exhaustion_is_a_contract_failure_without_a_false_success(runtime):
+async def test_repair_exhaustion_delivers_valid_retained_selection_without_false_prose(runtime):
     agent, model, _ = fleet(runtime)
     model.plain_reply = "Готово — все хосты здоровы."
     answer = await agent.respond("regression:failed", "Покажи таблицу хостов", request_id="failed-answer")
-    assert "Готово" not in answer and not answer.tables
+    assert "Готово" not in answer and sum(table.rows for table in answer.tables) == 78
     summary = agent.request_timings.thread_summary("regression:failed")
     assert summary["failed"] == 0  # Turn persistence succeeded; assembly did not.
-    assert summary["contract_failed"] == 1
-    assert summary["last_answer_contract"]["completion_status"] == "failed"
+    assert summary["contract_failed"] == 0
+    assert summary["last_answer_contract"]["completion_status"] == "repaired"
     assert len(model._seen) == 4
 
 

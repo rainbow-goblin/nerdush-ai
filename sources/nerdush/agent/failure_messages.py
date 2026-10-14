@@ -6,10 +6,10 @@ import re
 def continuity_failure_answer(user_text: str) -> str:
     """Explain a preserved but temporarily unavailable conversation window."""
     if re.search(r"[\u0400-\u04ff]", user_text):
-        return "История сохранена, но её обработка ещё не завершена или запрос слишком велик. Повторите запрос чуть позже; большой текст отправьте частями."
+        return "История сохранена. Подготовка контекста разговора ещё не завершена; состояние архивирования доступно через /chat_status."
     if re.search(r"[\u0590-\u05ff]", user_text):
-        return "ההיסטוריה נשמרה, אך העיבוד טרם הושלם או שהבקשה גדולה מדי. נסו שוב מאוחר יותר; שלחו טקסט ארוך בחלקים."
-    return "Conversation history is preserved, but processing is unfinished or this request is too large. Retry shortly; send large text in smaller parts."
+        return "ההיסטוריה נשמרה. הכנת ההקשר טרם הושלמה; מצב הארכיון זמין דרך /chat_status."
+    return "Conversation history is preserved. Context preparation is unfinished; archive status is available through /chat_status."
 
 
 def operational_failure_answer(user_text: str, error: str) -> str:
@@ -17,6 +17,12 @@ def operational_failure_answer(user_text: str, error: str) -> str:
 
     detail = str(error or "request_cannot_be_completed")
     text = str(user_text)
+    if detail == "model_input_budget_exceeded":
+        if re.search(r"[\u0400-\u04ff]", text):
+            return "Запрос превысил доступный бюджет контекста. История сохранена; отказ модели-провайдера не зафиксирован."
+        if re.search(r"[\u0590-\u05ff]", text):
+            return "הבקשה חרגה מתקציב ההקשר. ההיסטוריה נשמרה; לא נרשם כשל אצל ספק המודל."
+        return "The request exceeded the available context budget. Conversation history is preserved; no model-provider failure was recorded."
     identity_problem = detail in {
         "host_identity_ambiguous",
         "host_identity_not_found",

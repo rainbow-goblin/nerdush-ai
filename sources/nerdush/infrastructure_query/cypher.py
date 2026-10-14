@@ -7,6 +7,7 @@ their private adapter projections use the existing native transport compiler.
 from __future__ import annotations
 
 import asyncio
+from dataclasses import fields, is_dataclass, replace
 import re
 from copy import deepcopy
 from types import SimpleNamespace
@@ -99,10 +100,74 @@ class CypherRequest:
         except Topology2Unavailable:
             self.resident = None
         snapshot = self.resident.snapshot if self.resident else {}
+        self.query = self.bind_identities(self.query, snapshot)
         self.view = GraphView(snapshot, self.schema, self.budget)
         self.inputs, self.prepared, self.descriptors = [], {}, {}
         self.catalog_result = None
         self.stage = "plan"
+
+    def bind_identities(self, query, snapshot):
+        """Bind exact Host locators through the resident index, preserving query scope.
+
+        Only identity comparisons are transformed. Arbitrary string literals,
+        MonitoringTarget selections and shared input parameters remain untouched.
+        """
+        from nerdush.topology2.cypher_parser import Expr, NodePattern, Query
+        from nerdush.topology2.cypher_graph import SEMANTIC_LABEL_FIELDS
+        identity_labels = {"Host", *SEMANTIC_LABEL_FIELDS}
+        identity_fields = {"name", "host", "asset", "local_host", "remote_host", "guest", "hypervisor", "root", "dependent"}
+        labels = {}
+        for clause in clauses(query):
+            if clause.kind in {"match", "optional"}:
+                for pattern in clause.data[0]:
+                    for node in pattern.nodes:
+                        labels[node.name] = set(node.labels)
+
+        def locator(expression, field):
+            if expression.op == "parameter":
+                value = self.parameters.get(expression.value)
+            elif expression.op == "literal":
+                value = expression.value
+            elif expression.op == "list":
+                return replace(expression, args=tuple(locator(item, field) for item in expression.args))
+            else:
+                return expression
+            if isinstance(value, list):
+                return Expr("list", tuple(locator(Expr("literal", value=item), field) for item in value))
+            if not isinstance(value, str):
+                return expression
+            assets = getattr(snapshot, "by_reference", {}).get(value.casefold(), ())
+            if len(assets) > 1:
+                raise QueryError("host_identity_ambiguous")
+            if len(assets) != 1:
+                return expression
+            asset = next(iter(assets))
+            host = snapshot.hosts.get(asset)
+            return Expr("literal", value=asset if field == "asset" else host.name) if host else expression
+
+        def transform(value):
+            if isinstance(value, Query) and value is not query:
+                return self.bind_identities(value, snapshot)
+            if isinstance(value, Expr) and value.op == "binary" and value.value in {"=", "IN"}:
+                left, right = value.args
+                for field_expr, literal_expr, reverse in ((left, right, False), (right, left, True)):
+                    if field_expr.op == "property" and field_expr.value in identity_fields:
+                        base = field_expr.args[0]
+                        if (base.op == "variable" and labels.get(base.value, set()).intersection(identity_labels)
+                                and (field_expr.value != "name" or "Host" in labels.get(base.value, set()))):
+                            bound = locator(literal_expr, field_expr.value)
+                            return replace(value, args=(bound, field_expr) if reverse else (field_expr, bound))
+            if isinstance(value, NodePattern) and set(value.labels).intersection(identity_labels):
+                return replace(value, properties=tuple((key, locator(expr, key) if key in identity_fields
+                                                        and (key != "name" or "Host" in value.labels) else expr)
+                                                      for key, expr in value.properties))
+            if is_dataclass(value):
+                return replace(value, **{field.name: transform(getattr(value, field.name)) for field in fields(value)})
+            if isinstance(value, tuple):
+                return tuple(transform(item) for item in value)
+            return value
+
+        return transform(query)
 
     def arguments(self, expressions):
         """Acquisition arguments are constant or parameter-based, never per-row I/O."""

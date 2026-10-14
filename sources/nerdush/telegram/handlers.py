@@ -3,6 +3,7 @@
 # long output, and conversation identity.
 
 from __future__ import annotations
+import time
 
 import asyncio
 import hashlib
@@ -590,6 +591,10 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     else:
         prompt_volume = formats.render("commands.prompt_unmeasured")
     recent_attempts = container.request_timings.thread_summary(thread_id)
+    # The persisted session counters describe committed turns. Existing local
+    # request telemetry also includes attempts which failed before persistence.
+    worker_usage = container.request_timings.thread_usage(thread_id)
+    persistence_health = container.persistence_worker.health()
 
     request_lines = [formats.render("commands.active_none")]
     if active_requests:
@@ -616,7 +621,11 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         answer_contract=formats.render("commands.answer_contract", failed=recent_attempts.get("contract_failed", 0),
             status=recent_attempts.get("last_answer_contract", {}).get("completion_status", "n/a"),
             repairs=recent_attempts.get("last_answer_contract", {}).get("answer_repairs", 0),
-            rows=recent_attempts.get("last_answer_contract", {}).get("rendered_rows", 0)),
+            rows=recent_attempts.get("last_answer_contract", {}).get("rendered_rows", 0))
+            + "\n" + formats.render("commands.worker_health", poll_age=max(0, time.time()-persistence_health["last_poll_at"])
+                if persistence_health["last_poll_at"] else -1, running=persistence_health["running"],
+                active_job=persistence_health["active_job"] or "—", error=persistence_health["last_error"] or "—",
+                calls=worker_usage.get("calls", 0), tokens=worker_usage.get("total_tokens", 0)),
         last_model=last_model,
         last_total=last_total, last_prompt=last_prompt, last_cached=last_cached,
         last_ratio=last_ratio, last_completion=last_completion, active_requests=formats.separators['line'].join(request_lines)), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)

@@ -338,14 +338,19 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
             # switch to a model with an unrelated context window.
             budget.check_messages(messages)
             tool_state = current_tool_state()
+            remaining = budget.remaining_tokens(messages)
             if tool_state is not None:
                 tool_state.model_input_available_tokens = min(
                     self.budget_settings.max_model_tool_result_tokens,
-                    max(0, budget.remaining_tokens(messages) - 256),
+                    max(0, remaining - budget.settings.per_message_overhead_tokens),
                 )
+            final_only = remaining < self.budget_settings.tool_result_reserve_tokens
+            if final_only and self.answer_schema is None:
+                raise ModelInputBudgetExceeded("no reserved input space remains for another tool exchange")
             candidate_request = request.override(
                 model=candidate.model,
                 messages=messages,
+                **({"tools": []} if final_only else {}),
             )
             logger.info(
                 "MODEL_SELECTED %s",

@@ -809,6 +809,16 @@ kinds:
       canonical_vendor: {type: str}
       canonical_os: {type: str}
       os_release: {type: str}
+      os_major: {type: int, description: "Major release derived from the canonical OS release; unknown if not numeric."}
+      hardware_model: {type: str, description: "Reported server or chassis model; preserve the exact source string."}
+      hardware_serial: {type: str, description: "Reported server or chassis serial; includes network equipment."}
+      cpu_model: {type: str}
+      canonical_cpu_model: {type: str, description: "Reported model with trademark/frequency spelling normalized; original cpu_model remains available."}
+      cpu_family: {type: str, description: "Recognized processor product family; empty for unrecognized models. Does not imply topology or capacities."}
+      reported_logical_cpus: {type: int, description: "Reported hardware.cpu.vcpus, independent of physical topology."}
+      physical_cores: {type: int, description: "Derived physical cores; missing factors remain unknown."}
+      logical_threads: {type: int, description: "Derived threads; missing factors remain unknown."}
+      hypervisor: {type: bool, required: true, default: false, description: "Evidence-backed hypervisor role; technology capability alone is insufficient."}
       installed_memory_bytes: {type: int, unit: byte}
       usable_memory_bytes: {type: int, unit: byte}
       compute_gpus: {type: int, required: true, default: 0}
@@ -882,12 +892,13 @@ kinds:
       evidence: {type: 'list[str]', required: true}
 
   SemanticSubnetAttachment:
-    description: "A monitoring address associated with the most specific containing declared subnet."
+    description: "A management-address declared subnet or observed interface address/prefix, even without network_id."
     fields:
       host: {type: str, required: true, constructor_required: true}
       address: {type: str, required: true, constructor_required: true}
       cidr: {type: str, required: true, constructor_required: true}
       source: {type: str, required: true, constructor_required: true}
+      interface: {type: str, description: "Interface name for observed address-prefix evidence; empty for management address."}
 
   Host:
     description: "An asset with validated hardware evidence; keyed by a generation-unique hash, distinct from monitoring-only targets."

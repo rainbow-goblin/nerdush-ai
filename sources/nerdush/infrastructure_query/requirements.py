@@ -11,7 +11,7 @@ import re
 from functools import lru_cache
 
 from nerdush.presentation.records import projected_semantics, record_view
-from nerdush.semantic_catalog import SemanticFieldCatalog
+from nerdush.semantic_catalog import SemanticFieldCatalog, normalize_semantic_name
 
 
 @lru_cache(maxsize=1)
@@ -37,6 +37,14 @@ def infer_requirements(text, repository, previous=None):
     """Resolve exact named targets and metric families, with conservative follow-ups."""
     previous = previous or {}
     definitions = metric_definitions()
+    # Reuse the field catalogue for explicit inventory field requests too.
+    # Broad words such as CPU, memory, storage and model do not alone select a
+    # precise quantity; their meaning still belongs to request understanding.
+    generic = {"cpu", "memory", "ram", "storage", "model", "status", "state", "platform", "address", "ip", "vendor"}
+    requested_fields = [key for key, definition in metric_catalog().document.fields.items()
+                        if definition.performance is None and any(
+                            normalize_semantic_name(alias) not in generic and mentions(text, alias)
+                            for alias in definition.aliases)]
     families = {definition.performance.family for definition in definitions.values()
                 if any(mentions(text, alias) for alias in definition.performance.family_aliases)}
     named_metrics = {key for key, definition in definitions.items()
@@ -51,7 +59,7 @@ def infer_requirements(text, repository, previous=None):
         families = {definitions[key].performance.family for key in previous["metrics"] if key in definitions}
     metrics = [key for key, definition in definitions.items() if definition.performance.family in families
                and (not explicit_metrics or key in explicit_metrics)]
-    targets, ambiguous = [], []
+    targets, ambiguous, target_assets = [], [], {}
     if repository is not None and repository.ready:
         snapshot = repository.capture().snapshot
         candidates = {name: [name] for name in snapshot.monitoring_targets}
@@ -62,9 +70,13 @@ def infer_requirements(text, repository, previous=None):
             # Plain words can name software or a domain. Require a locator-like
             # token, an explicit host marker or quoting before treating one as ID.
             explicit = bool(len(named) > 1 or re.search(r"[\d./:@-]", alias) or re.search(
-                r"(?:\bhosts?\b|\bхост\w*\b|\bfor\b|\bof\b|\bfind\b|\bresolve\b|для|\bу|[\"'`])\s*" + re.escape(alias) + r"(?![\w-]|\.\w)", text, re.I))
+                r"(?:\bhosts?\b|\bservers?\b|\bхост\w*\b|\bfor\b|\bof\b|\bon\b|\bonly\b|\bwho\s+is\b|\bfind\b|\bresolve\b|для|\bу|[\"'`])\s*" + re.escape(alias) + r"(?![\w-]|\.\w)", text, re.I)
+                or re.search(re.escape(alias) + r"[’']s\b", text, re.I))
             if explicit and mentions(text, alias):
                 candidates[alias] = [snapshot.hosts[asset].name for asset in assets if asset in snapshot.hosts]
+                for asset in assets:
+                    if asset in snapshot.hosts:
+                        target_assets[snapshot.hosts[asset].name] = asset
         for alias, names in candidates.items():
             if not mentions(text, alias):
                 continue
@@ -80,6 +92,9 @@ def infer_requirements(text, repository, previous=None):
     canonical = bool(re.search(r"\bcanonical\b|каноническ|\bmissing\b.*\b(?:required|mandatory)\b.*\binventory\b|отсутств.*обязательн.*инвентар", text, re.I))
     provenance = canonical and bool(re.search(r"\bsource\b|provenance|источник|происхожд", text, re.I))
     return {"targets": sorted(set(targets)), "metrics": metrics, "ambiguous_targets": ambiguous,
+            "requested_fields": requested_fields,
+            "exact_targets": bool(targets and re.search(r"\bonly\b|только", text, re.I)),
+            "target_assets": {name: target_assets[name] for name in targets if name in target_assets},
             "canonical_view": canonical, "field_provenance": provenance,
             "requires_records": bool(targets or fleet)}
 
@@ -96,6 +111,24 @@ def previous_requirements(graph, scope):
 def requirement_errors(requirements, selections, presentation):
     """Require numeric, provenance-backed coverage for each requested measurement."""
     structural_errors = []
+    observed_targets = {host for result in selections.values() for host in result.get("target_coverage", [])}
+    if requirements.get("exact_targets"):
+        structural_errors.extend("unexpected_target:" + host for host in sorted(observed_targets-set(requirements["targets"])))
+    targets_present = set(requirements.get("targets", [])).issubset(observed_targets)
+    for field in requirements.get("requested_fields", []) if targets_present else ():
+        definition = metric_catalog().document.fields[field]
+        accepted = {normalize_semantic_name(name) for name in [*definition.aliases, *definition.coverage.accepted_keys]}
+        keys = {normalize_semantic_name(name) for result in selections.values()
+                for key, spec in projected_semantics(result).items() for name in (key, spec.get("field", ""))}
+        if not keys.intersection(accepted) and not any(
+                normalize_semantic_name(key) in accepted for result in selections.values()
+                for row in record_view(result.get("rows", []), result.get("column_semantics", {}))[0] for key in row):
+            structural_errors.append("missing_requested_field:" + field)
+    if requirements.get("target_assets"):
+        owners = {kind for result in selections.values() for spec in projected_semantics(result).values()
+                  for kind in [*spec.get("owner_kinds", []), spec.get("kind", "")]}
+        if "MonitoringTarget" in owners and not owners.intersection({"Host", "SemanticHost"}):
+            structural_errors.append("resolved_host_requires_host_selection")
     if requirements.get("canonical_view"):
         owners = {kind for result in selections.values() for item in projected_semantics(result).values()
                   for kind in item.get("owner_kinds", [])}

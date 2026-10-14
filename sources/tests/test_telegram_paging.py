@@ -642,7 +642,8 @@ def test_namespace_compaction_is_general_lossless_and_configurable():
                                        compact_table_common_prefix_min_chars=0))
     assert disabled.has_details
     full = "\n".join(page.text for page in disabled.pages(None))
-    assert "```text" in full and "common prefix" not in full
+    assert "/inventory/devices/aa" in full and "/inventory/devices/bb" in full
+    assert "common prefix" not in full
     assert disabled.units[0].row[-2:] == ["/inventory/devices/aa", "—"]
     disabled.expand_details()
     expanded = "\n".join(page.text for page in disabled.pages(None))

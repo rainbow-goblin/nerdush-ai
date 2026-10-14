@@ -35,6 +35,16 @@ from .runtime import TelegramRuntime
 logger = logging.getLogger(__name__)
 
 
+def schedule_poll(application, callback, *, when: float, name: str) -> bool:
+    """Keep one pending poll; event-loop lateness must never retire a chain."""
+    queue = application.job_queue
+    if queue is None or queue.get_jobs_by_name(name):
+        return False
+    queue.run_once(callback, when=when, name=name,
+                   job_kwargs={"misfire_grace_time": None})
+    return True
+
+
 # Create the Telegram application and attach its commands and message handlers.
 # Concurrency, access checks, and update handling are configured here before polling
 # begins.
@@ -70,7 +80,7 @@ def build_telegram_application(container: Container) -> Application:
                 refresh.refresh_min_delay_seconds,
                 refresh.static_ttl_seconds * refresh.refresh_ahead_ratio,
             )
-            application.job_queue.run_once(
+            schedule_poll(application,
                 topology2_static_refresh_job,
                 when=interval,
                 name="topology2-static-refresh",
@@ -88,7 +98,7 @@ def build_telegram_application(container: Container) -> Application:
             # The worker may spend several seconds summarizing a large closed
             # session. Schedule the next poll after completion instead of using
             # a fixed one-second interval that emits max_instances warnings.
-            application.job_queue.run_once(
+            schedule_poll(application,
                 persistence_worker_job,
                 when=persistence.worker_first_run_seconds,
                 name="persistence-outbox",
@@ -184,7 +194,7 @@ def build_telegram_application(container: Container) -> Application:
             )
             job_queue = context.application.job_queue
             if context.application.running and job_queue is not None:
-                job_queue.run_once(
+                schedule_poll(context.application,
                     topology2_static_refresh_job,
                     when=delay,
                     name="topology2-static-refresh",
@@ -265,6 +275,11 @@ def build_telegram_application(container: Container) -> Application:
 
     # Produce session janitor job for Telegram presentation and delivery.
     async def session_janitor_job(context) -> None:
+        # Recover a vanished schedule through the existing janitor, never start
+        # a second active worker. Stream leases protect multi-process recovery.
+        if container.settings.agent.persistence.enabled and not container.persistence_worker.running:
+            if schedule_poll(context.application, persistence_worker_job, when=0, name="persistence-outbox"):
+                logger.warning("PERSISTENCE_POLL_RECOVERED")
         try:
             inactivity = await container.segment_manager.close_inactive_sessions()
             stats = await container.sessions.run_janitor()
@@ -287,7 +302,7 @@ def build_telegram_application(container: Container) -> Application:
         finally:
             job_queue = context.application.job_queue
             if context.application.running and job_queue is not None:
-                job_queue.run_once(
+                schedule_poll(context.application,
                     persistence_worker_job,
                     when=(
                         container.settings.agent.persistence.worker_interval_seconds

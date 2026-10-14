@@ -15,6 +15,7 @@ class RequestTiming:
     total_seconds: float | None = None
     success: bool | None = None
     answer_contract: dict[str, object] = field(default_factory=dict)
+    usage: dict[str, object] = field(default_factory=dict)
 
     # Add the requested value.
     def add(self, phase: str, seconds: float) -> None:
@@ -47,13 +48,14 @@ class RequestTimingRegistry:
                 item.add(phase, seconds)
 
     # Finish the requested value.
-    def finish(self, request_id: str, *, success: bool) -> RequestTiming | None:
+    def finish(self, request_id: str, *, success: bool, usage=None) -> RequestTiming | None:
         with self._lock:
             item = self._active.pop(request_id, None)
             if item is None:
                 return None
             item.total_seconds = max(0.0, time.perf_counter() - item.started_monotonic)
             item.success = success
+            item.usage = dict(usage or {})
             self._completed.append(item)
             return item
 
@@ -86,3 +88,11 @@ class RequestTimingRegistry:
                     "",
                 ),
             }
+
+    def thread_usage(self, thread_id: str) -> dict[str, int]:
+        """Account for successful and failed requests in the same diagnostics."""
+        with self._lock:
+            items = [item for item in self._completed if item.thread_id == thread_id]
+            keys = {key for item in items for key, value in item.usage.items()
+                    if isinstance(value, int) and not isinstance(value, bool)}
+            return {key: sum(int(item.usage.get(key, 0)) for item in items) for key in keys}

@@ -283,9 +283,15 @@ class GraphView:
         if bundle is not None and label in SEMANTIC_LABEL_FIELDS and bundle.semantic is not None:
             field = SEMANTIC_LABEL_FIELDS[label]
             records = getattr(bundle.semantic.view, field)
+            def owner(record):
+                """Keep derived facts tied to their canonical host and target scope."""
+                name = next((getattr(record, key, "") for key in ("host", "local_host", "guest", "root")
+                             if getattr(record, key, "")), "")
+                assets = bundle.references.get("by_name", {}).get(name.casefold(), ())
+                return self.snapshot.hosts.get(next(iter(assets))) if len(assets) == 1 else None
             nodes = [self.node(label, record,
                                ("semantic", bundle.build_id, field, str(key)), key,
-                               f"semantic.{field}.{key}")
+                               f"semantic.{field}.{key}", host=owner(record))
                      for key, record in records.items()]
             self.metrics["label_access"][label] = "semantic_index"
             self.labels[label] = nodes

@@ -58,6 +58,7 @@ from .e0_core import (
     content_text as _content_text,
 )
 from .failure_messages import operational_failure_answer, continuity_failure_answer
+from .budget_middleware import ModelInputBudgetExceeded
 from nerdush.memory.segment_manager import ConversationContinuityUnavailable
 from .model_pipeline import ModelCallCandidate, ModelCallPipelineMiddleware
 from .progress import (
@@ -788,6 +789,12 @@ class AgentService(E0Nodes):
                     ),
                 )
                 return answer
+            except ModelInputBudgetExceeded:
+                failure_type = "model_input_budget_exceeded"
+                self._publish_progress(progress_callback, ProgressEvent.create(
+                    request_id=request_id, phase="completed", status="failed", detail=failure_type))
+                logger.warning("MODEL_INPUT_BUDGET_EXCEEDED request_id=%s", request_id)
+                return operational_failure_answer(user_text, failure_type)
             except ConversationContinuityUnavailable:
                 failure_type = "conversation_continuity_unavailable"
                 self._publish_progress(progress_callback, ProgressEvent.create(
@@ -895,7 +902,16 @@ class AgentService(E0Nodes):
                 logger.exception("Agent request failed request_id=%s", request_id)
                 raise
             finally:
-                timing = self.request_timings.finish(request_id, success=success)
+                usage = current_llm_usage()
+                # Committed turns already account for usage in their transaction.
+                # A failed attempt uses the same session metadata counters.
+                if not success and usage.get("calls"):
+                    try:
+                        if await self.sessions.completed_turn(thread_id, request_id, user_text) is None:
+                            await self.sessions.record_llm_usage(thread_id, usage)
+                    except Exception:
+                        logger.exception("FAILED_REQUEST_USAGE_PERSIST_FAILED request_id=%s", request_id)
+                timing = self.request_timings.finish(request_id, success=success, usage=usage)
                 emit_orchestration_baseline(
                     timing=timing,
                     usage=current_llm_usage(),

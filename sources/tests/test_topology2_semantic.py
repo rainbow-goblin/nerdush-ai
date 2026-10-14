@@ -134,3 +134,4 @@ def test_cypher_label_scan_consumes_the_generation_semantic_index():
         ("node3", "zfs", "unknown"), ("pve1", "mdraid", "md0"), ("pve1", "zfs", "rpool"),
     }
     assert view.metrics["label_access"]["SemanticStorageFact"] == "semantic_index"
+    assert all(row.host is graph.hosts[row.host.asset] for row in rows)

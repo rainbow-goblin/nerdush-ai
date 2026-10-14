@@ -60,7 +60,7 @@ def selection_catalog(service, scope: str) -> list[dict]:
             for ref, result in results.items()]
 
 
-def unsupported_numeric_claims(draft, selections, settings=None):
+def unsupported_numeric_claims(draft, selections, settings=None, *, user_text=""):
     """Reject ungrounded numerical prose against complete retained projections.
 
     Identifiers, IPs, dates and command syntax are not interpreted as quantities.
@@ -68,28 +68,32 @@ def unsupported_numeric_claims(draft, selections, settings=None):
     may only use the renderer's declared byte factors and rounding precision.
     """
     allowed = set()
+    bindings = []
+    from nerdush.infrastructure_query.requirements import metric_catalog, mentions
+    catalog = metric_catalog()
     defaults = PresentationSettings.model_fields
     minimum_precision = settings.quantity_decimal_places if settings is not None else defaults["quantity_decimal_places"].default
     maximum_precision = settings.quantity_max_decimal_places if settings is not None else defaults["quantity_max_decimal_places"].default
     pattern = re.compile(r"(?<![\w./:@-])[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?![\w/:@-]|\.\w)")
 
-    def add(value):
+    def add(value, pool=None):
+        pool = allowed if pool is None else pool
         if isinstance(value, dict):
             if set(value) == {"decimal"}:
-                add(Decimal(value["decimal"]))
+                add(Decimal(value["decimal"]), pool)
             else:
                 for item in value.values():
-                    add(item)
+                    add(item, pool)
         elif isinstance(value, (list, tuple)):
             for item in value:
-                add(item)
+                add(item, pool)
         elif isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
             number = Decimal(str(value))
             if number.is_finite():
-                allowed.add(number)
+                pool.add(number)
                 for digits in range(minimum_precision, max(minimum_precision, maximum_precision) + 1):
                     try:
-                        allowed.add(number.quantize(Decimal(10) ** -digits))
+                        pool.add(number.quantize(Decimal(10) ** -digits))
                     except InvalidOperation:
                         # A very large exact integer does not need display rounding.
                         pass
@@ -97,37 +101,89 @@ def unsupported_numeric_claims(draft, selections, settings=None):
             # Source strings such as OS versions can be cited exactly, but
             # numbers embedded in hostnames/model identifiers are not counts.
             for match in pattern.finditer(value):
-                allowed.add(Decimal(match[0].replace(",", "")))
+                pool.add(Decimal(match[0].replace(",", "")))
+
+    def bind(key, value, spec, host="", row=None):
+        """Associate quantities with published field meanings and row identity."""
+        pool = set()
+        add(value, pool)
+        names = {str(key).replace("_", " "), str(spec.get("field", "")).replace("_", " ")}
+        for name in tuple(names):
+            names.update(token for token in re.findall(r"[a-zA-Z]+", name) if len(token) > 2)
+        resolved = catalog.resolve(spec.get("field", key))
+        if resolved:
+            names.update(alias.replace("_", " ") for alias in resolved[1].aliases)
+        byte_value = spec.get("unit") in {"byte", "bytes"} or spec.get("measurement", {}).get("unit") in {"byte", "bytes"} or str(key).endswith("_bytes")
+        if byte_value:
+            try:
+                number = Decimal(str(value.get("decimal") if isinstance(value, dict) else value))
+                for unit, factor in BYTE_FACTORS.items():
+                    add(number / Decimal(str(factor)), pool)
+                    names.add(unit)
+            except (InvalidOperation, TypeError, ValueError):
+                pass
+        if re.search(r"os|version|release", str(key), re.I) and isinstance(value, str):
+            for match in pattern.finditer(value):
+                pool.add(Decimal(match[0].split(".")[0]))
+            if row:
+                names.update(str(row[name]) for name in ("os", "canonical_os", "product") if row.get(name))
+        allowed.update(pool)
+        bindings.append((str(host or ""), {name for name in names if name}, pool))
 
     for result in selections.values():
         add(result.get("rows", []))
         add(result.get("facts", {}))
+        add(result.get("coverage", {}))
         semantics = projected_semantics(result)
         view, _ = record_view(result.get("rows", []), result.get("column_semantics", {}))
-        byte_columns = {key for key, spec in semantics.items()
-                        if spec.get("unit") in {"byte", "bytes"}
-                        or spec.get("measurement", {}).get("unit") in {"byte", "bytes"}}
         for row in view:
             for key, value in row.items():
-                if key not in byte_columns and not key.endswith("_bytes"):
+                if value is None or isinstance(value, (dict, list)) and not (isinstance(value, dict) and set(value) == {"decimal"}):
                     continue
-                try:
-                    number = Decimal(str(value.get("decimal") if isinstance(value, dict) else value))
-                except (InvalidOperation, TypeError, ValueError):
-                    continue
-                if not number.is_finite():
-                    continue
-                for factor in BYTE_FACTORS.values():
-                    converted = number / Decimal(str(factor))
-                    allowed.add(converted)
-                    for digits in range(minimum_precision, max(minimum_precision, maximum_precision) + 1):
-                        allowed.add(converted.quantize(Decimal(10) ** -digits))
+                bind(key, value, semantics.get(key, {}), row.get("host", row.get("name", "")), row)
+        # Category counts are derived from this retained selection, so an
+        # unrelated CPU or OS number cannot confirm a device-role count.
+        for key in {key for row in view for key in row}:
+            spec = semantics.get(key, {})
+            if spec.get("type") != "enum" and spec.get("field", key) not in {"device_type", "machine_type", "object_role"}:
+                continue
+            categories = {row.get(key) for row in view if isinstance(row.get(key), str)}
+            for category in categories:
+                count = sum(1 for row in view if row.get(key) == category)
+                pool = {Decimal(count)} if result.get("query_complete", True) else set()
+                allowed.update(pool)
+                bindings.append(("", {category}, pool))
+        # Coverage counts belong to diagnostics, not to arbitrary data cells.
+        for key, value in result.get("coverage", {}).items():
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                bind(key, value, {})
     errors = []
-    for paragraph in draft.content.paragraphs:
+    prose = [*draft.content.paragraphs, *getattr(draft.content, "caveats", [])]
+    for block in getattr(draft.content, "blocks", []):
+        if block.kind != "code":
+            prose.extend([block.text, *block.items])
+    for paragraph in prose:
         text = re.sub(r"`[^`]*`|https?://\S+", "", paragraph)
         for match in pattern.finditer(text):
             number = Decimal(match[0].replace(",", ""))
-            if number not in allowed:
+            sentence_start = max(text.rfind(";", 0, match.start()), text.rfind("\n", 0, match.start())) + 1
+            sentence_end = min([position for marker in (";", "\n") if (position := text.find(marker, match.end())) >= 0] or [len(text)])
+            sentence = text[sentence_start:sentence_end]
+            threshold = bool(re.search(r"(?:more than|less than|above|below|at least|at most|exceeds?|более|меньше|выше|ниже|не менее|не более)\s*$",
+                                       text[max(sentence_start, match.start()-30):match.start()], re.I))
+            if threshold and any(Decimal(item[0].replace(",", "")) == number for item in pattern.finditer(user_text)):
+                continue
+            hosts = {host for host, _, _ in bindings if host and mentions(sentence, host)}
+            candidates = []
+            for host, names, pool in bindings:
+                if hosts and host and host not in hosts:
+                    continue
+                for name in names:
+                    for cue in re.finditer(r"(?<!\w)" + re.escape(name) + r"(?:s|es)?(?!\w)", sentence, re.I):
+                        distance = min(abs(cue.end() + sentence_start-match.start()), abs(cue.start() + sentence_start-match.end()))
+                        candidates.append((distance, pool))
+            compatible = set().union(*(pool for distance, pool in candidates if distance == min(item[0] for item in candidates))) if candidates else allowed
+            if number not in compatible:
                 errors.append("unsupported_numeric_claim:" + match[0])
     return list(dict.fromkeys(errors))
 
@@ -170,7 +226,7 @@ def validate_answer(draft, service, *, scope: str, user_text: str, formats, pres
         except (QueryError, KeyError, IndexError, TypeError, ValueError):
             errors.append("invalid_fact_path:" + fact.key)
     if selections:
-        errors.extend(unsupported_numeric_claims(draft, selections, presentation_settings))
+        errors.extend(unsupported_numeric_claims(draft, selections, presentation_settings, user_text=user_text))
     table_policy = formats.table_rendering
     if not references and any(
         owner == scope and not result.get("catalog")

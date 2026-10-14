@@ -79,6 +79,16 @@ def canonical_os(record: Any) -> tuple[str, str]:
     return canonical, match.group(1) if match else version
 
 
+def canonical_cpu(value: Any) -> tuple[str, str]:
+    """Normalize product spelling; family never implies core/socket quantities."""
+    model = re.sub(r"\((?:R|TM)\)", "", _text(value), flags=re.I)
+    model = re.sub(r"\s*@\s*[\d.]+\s*[GM]Hz.*$", "", model, flags=re.I)
+    model = re.sub(r"\s+", " ", model).strip()
+    match = re.search(r"\b(Xeon(?:\s+(?:CPU|Processor))?\s+(?:Gold|Silver|Bronze|Platinum|[EW][357](?=-|\s))|Xeon|EPYC|Ryzen|Core\s+i[3579])\b", model, re.I)
+    family = re.sub(r"\s+(?:CPU|Processor)\b", "", match[0], flags=re.I) if match else ""
+    return model, family.casefold()
+
+
 def parse_nfs_source(source: Any, source_path: Any = None) -> tuple[str, str, str]:
     """Split an NFS source exactly; never confuse ``stor`` with ``store``."""
     text = _text(source)
@@ -133,6 +143,16 @@ class SemanticHost:
     canonical_vendor: str = ""
     canonical_os: str = ""
     os_release: str = ""
+    os_major: int | None = None
+    hardware_model: str = ""
+    hardware_serial: str = ""
+    cpu_model: str = ""
+    canonical_cpu_model: str = ""
+    cpu_family: str = ""
+    reported_logical_cpus: int | None = None
+    physical_cores: int | None = None
+    logical_threads: int | None = None
+    hypervisor: bool = False
     installed_memory_bytes: int | None = None
     usable_memory_bytes: int | None = None
     compute_gpus: int = 0
@@ -212,6 +232,7 @@ class SemanticSubnetAttachment:
     address: str
     cidr: str
     source: str
+    interface: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,13 +280,13 @@ class SemanticIndexes:
 
 def _host_names(snapshot: Any) -> tuple[dict[str, Any], dict[str, str]]:
     hosts = {str(asset): host for asset, host in _items(_get(snapshot, "hosts", {}))}
-    names: dict[str, str] = {}
+    candidates: dict[str, set[str]] = {}
     for host in hosts.values():
         canonical = _text(_get(host, "name"))
         for value in (canonical, *_values(_get(host, "aliases", ()))):
             if _text(value):
-                names.setdefault(_text(value).casefold(), canonical)
-    return hosts, names
+                candidates.setdefault(_text(value).casefold(), set()).add(canonical)
+    return hosts, {key: next(iter(values)) for key, values in candidates.items() if len(values) == 1}
 
 
 def _service_name(key: Any, service: Any) -> str:
@@ -285,8 +306,7 @@ def _is_hypervisor(host: Any) -> bool:
     groups = {_text(value).casefold() for value in _values(_get(host, "checkmk_groups", ())) }
     virtualization = _get(host, "virtualization")
     role = _text(_get(virtualization, "role")).casefold()
-    technologies = tuple(_values(_get(virtualization, "host_technologies", ())))
-    return "kvm_servers" in groups or role == "host" or bool(technologies)
+    return "kvm_servers" in groups or role == "host"
 
 
 def _neighbors(port: Any):
@@ -354,6 +374,8 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
         hardware = _get(host, "hardware")
         server = _get(hardware, "server")
         chassis = _get(hardware, "chassis")
+        cpu = _get(hardware, "cpu")
+        cpu_model, cpu_family = canonical_cpu(_get(cpu, "model"))
         vendor = canonical_vendor(_get(server, "vendor") or _get(chassis, "vendor"))
         os_name, os_release = canonical_os(_get(host, "os"))
         memory = _get(hardware, "memory")
@@ -380,6 +402,13 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             checkmk_address=_text(_get(host, "checkmk_address")), checkmk_groups=groups,
             checkmk_parents=parents, criticality=_text(_get(host, "criticality")),
             canonical_vendor=vendor, canonical_os=os_name, os_release=os_release,
+            os_major=int(os_release.split(".")[0]) if os_release.split(".")[0].isdigit() else None,
+            hardware_model=_text(_get(server, "model") or _get(chassis, "model")),
+            hardware_serial=_text(_get(server, "serial") or _get(chassis, "serial")),
+            cpu_model=_text(_get(cpu, "model")), reported_logical_cpus=_get(cpu, "vcpus"),
+            canonical_cpu_model=cpu_model, cpu_family=cpu_family,
+            physical_cores=_get(cpu, "physical_cores"), logical_threads=_get(cpu, "logical_threads"),
+            hypervisor=_is_hypervisor(host),
             installed_memory_bytes=installed, usable_memory_bytes=_get(memory, "usable_bytes"),
             compute_gpus=counts["compute_gpu"], integrated_gpus=counts["integrated_gpu"],
             bmc_displays=counts["bmc_display"], virtual_displays=counts["virtual_display"],
@@ -393,6 +422,23 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             parent_name = canonical_names.get(_text(parent).casefold(), _text(parent))
             if parent_name:
                 direct_children.setdefault(parent_name, set()).add(name)
+
+        # Observed interface prefixes are evidence even without a declared
+        # network_id. Keep them separate from management-address attachment.
+        network = _get(host, "network")
+        for interface_key, interface in _items(_get(network, "interfaces", {})):
+            interface_name = _text(_get(interface, "name")) or _text(interface_key)
+            for address, properties in _items(_get(interface, "addresses", {})):
+                prefix = _get(properties, "prefix")
+                if type(prefix) is not int:
+                    continue
+                try:
+                    cidr = str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
+                except ValueError:
+                    continue
+                key = f"{name}|{interface_name}|{address}"
+                subnet_attachments[key] = SemanticSubnetAttachment(name, _text(address), cidr,
+                    "interface_address_prefix", interface_name)
 
         hosted = _get(host, "hosted_on")
         if hosted is not None:
