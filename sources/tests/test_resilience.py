@@ -227,6 +227,7 @@ def test_resilience_defaults_are_bounded_and_allow_listed() -> None:
 # Regression case: deadline wait is controlled and thread locks are reclaimed.
 def test_deadline_wait_is_controlled_and_thread_locks_are_reclaimed() -> None:
     service = AgentService.__new__(AgentService)
+    service.segment_manager = None
     service.resilience = SimpleNamespace(
         deadlines=SimpleNamespace(
             enabled=True,
@@ -251,14 +252,16 @@ def test_deadline_wait_is_controlled_and_thread_locks_are_reclaimed() -> None:
                 await release.wait()
 
         task = asyncio.create_task(holder())
-        await entered.wait()
-        answer = await service.respond(
-            "thread-1",
-            "Проверь node3",
-            request_id="request-timeout",
-        )
-        release.set()
-        await task
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            answer = await service.respond(
+                "thread-1",
+                "Проверь node3",
+                request_id="request-timeout",
+            )
+        finally:
+            release.set()
+            await asyncio.wait_for(task, 3)
         return answer
 
     answer = asyncio.run(exercise())
