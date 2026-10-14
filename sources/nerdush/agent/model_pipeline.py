@@ -96,6 +96,8 @@ def _fit_tool_messages(messages: list, budget: ModelInputBudgetMiddleware) -> li
     if state is None:
         return messages
     result = list(messages)
+    newest_exchange = max((index for index, message in enumerate(result)
+                           if isinstance(message, AIMessage) and message.tool_calls), default=-1)
     for index, message in enumerate(result):
         if budget.remaining_tokens(result) >= target:
             break
@@ -123,6 +125,10 @@ def _fit_tool_messages(messages: list, budget: ModelInputBudgetMiddleware) -> li
             decoded = None
         if isinstance(decoded, dict):
             if tool_name in {"search_conversation_segments", "get_conversation_segment"}:
+                if index > newest_exchange:
+                    # The model has not read this batch yet. Older pages may be
+                    # references; the newest source must remain visible at least once.
+                    continue
                 # The transcript remains canonical. Retain enough navigation to
                 # read the same page again or continue, with the same tool call ID.
                 call = next((call for previous in reversed(result[:index])

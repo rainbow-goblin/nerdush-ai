@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -369,3 +370,23 @@ def test_older_tool_message_moves_to_retrievable_reference_when_window_fills() -
         assert entry.evidence_ref in compacted[2].content
         assert compacted[3].content == "new evidence"
         assert budget.remaining_tokens(compacted) >= 512
+
+
+def test_history_compaction_preserves_newest_source_page_until_model_reads_it():
+    settings = ConversationSegmentSettings(context_length=8192, max_output_tokens=1024,
+        tool_result_reserve_tokens=4096, safety_margin_tokens=1500)
+    budget = ModelInputBudgetMiddleware(settings, [])
+    page = json.dumps({"messages": [{"content": "source " * 850}], "next_cursor": "next", "complete": False})
+    messages = [HumanMessage(content="Find the exact earlier command"),
+        AIMessage(content="", tool_calls=[{"name": "get_conversation_segment", "id": "old-page",
+            "args": {"chunk_id": "s:0001"}}]),
+        ToolMessage(content=page, tool_call_id="old-page", name="get_conversation_segment"),
+        AIMessage(content="", tool_calls=[{"name": "get_conversation_segment", "id": "new-page",
+            "args": {"chunk_id": "s:0001", "cursor": "next"}}]),
+        ToolMessage(content=page, tool_call_id="new-page", name="get_conversation_segment")]
+    with tool_request_scope("history-pages"):
+        compacted = _fit_tool_messages(messages, budget)
+    assert "conversation-history-reference/v2" in compacted[2].content
+    assert compacted[4].content == page
+    assert compacted[4].tool_call_id == "new-page"
+    budget.check_messages(compacted)

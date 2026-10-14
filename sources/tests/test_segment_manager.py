@@ -440,12 +440,15 @@ async def test_worker_renews_long_handler_and_rejects_duplicate_delivery():
         max_attempts=3,
     )
     task = asyncio.create_task(first.run_once())
-    await entered.wait()
-    await asyncio.sleep(1.1)
-    stats = await other.run_once()
-    assert stats["completed"] == 0 and len(calls) == 1
-    release.set()
-    assert (await task)["completed"] == 1
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        await asyncio.sleep(1.1)
+        stats = await asyncio.wait_for(other.run_once(), 2)
+        assert stats["completed"] == 0 and len(calls) == 1
+    finally:
+        release.set()
+        completed = await asyncio.wait_for(task, 3)
+    assert completed["completed"] == 1
 
 
 async def test_lost_session_lease_cancels_writer():
@@ -560,3 +563,41 @@ async def test_large_merged_passport_still_returns_search_navigation():
     )
     assert response["results"][0]["chunk_id"] == job["chunk_id"]
     assert response["results"][0]["preview_omitted"]
+
+
+async def test_parallel_history_pages_share_existing_turn_result_budget():
+    from nerdush.tool_runtime import current_tool_state, tool_request_scope
+
+    s = await system()
+    await turn(s, 1, "large source " * 3000)
+    await turn(s, 2, "second source " * 3000)
+    job = await freeze(s)
+    await s.manager.process_segment_archive(job)
+    context = AgentRuntimeContext(
+        "telegram", "42", s.thread.rsplit(":", 1)[-1], s.thread
+    )
+    read = build_conversation_segment_tools(
+        s.store, s.sessions, s.passports, s.settings
+    )[1].coroutine
+    with tool_request_scope("parallel-history-pages"):
+        state = current_tool_state()
+        state.model_input_available_tokens = 4096
+        payloads = await asyncio.gather(
+            *[
+                read(
+                    chunk_id=job["chunk_id"],
+                    from_seq=seq,
+                    to_seq=seq,
+                    runtime=SimpleNamespace(context=context),
+                )
+                for seq in (1, 3)
+            ]
+        )
+        assert state.model_input_available_tokens >= 0
+    responses = [json.loads(payload) for payload in payloads]
+    assert sum("messages" in r for r in responses) == 1
+    assert (
+        sum(r.get("error") == "history_result_budget_unavailable" for r in responses)
+        == 1
+    )
+    assert sum(len(p) for p in payloads) <= 4096 * s.settings.chars_per_token

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import math
 from datetime import datetime
 from typing import Literal
 
@@ -51,6 +52,22 @@ def _budget(settings, requested=None):
 def _reserve(name, arguments):
     allowed, error = reserve_model_tool_call(name, arguments)
     return None if allowed else json.dumps({"error": error, "derived_context": True})
+
+
+def _deliver(encoded, settings):
+    """Claim the existing turn-wide result budget after asynchronous source reads."""
+    state = current_tool_state()
+    if state is not None and state.model_input_available_tokens is not None:
+        cost = (
+            math.ceil(len(encoded) / settings.chars_per_token)
+            + settings.per_message_overhead_tokens
+        )
+        if cost > max(0, state.model_input_available_tokens - 128):
+            return json.dumps(
+                {"error": "history_result_budget_unavailable", "derived_context": True}
+            )
+        state.model_input_available_tokens -= cost
+    return encoded
 
 
 def _event_page(item, cursor, max_tokens, chars_per_token):
@@ -205,16 +222,19 @@ def build_conversation_segment_tools(
             results.append(row)
             used += cost
         logger.info("SEGMENT_RETRIEVAL level=%s results=%s", level, len(results))
-        return json.dumps(
-            {
-                "schema": "conversation-search/v2",
-                "results": results,
-                "scope": scope,
-                "level": level,
-                "derived_context": True,
-                "complete": len(results) == len(items),
-            },
-            ensure_ascii=False,
+        return _deliver(
+            json.dumps(
+                {
+                    "schema": "conversation-search/v2",
+                    "results": results,
+                    "scope": scope,
+                    "level": level,
+                    "derived_context": True,
+                    "complete": len(results) == len(items),
+                },
+                ensure_ascii=False,
+            ),
+            settings,
         )
 
     @tool
@@ -330,7 +350,7 @@ def build_conversation_segment_tools(
                 raise ValueError(
                     "history_page_budget_too_small; choose messages or events view"
                 )
-            return encoded
+            return _deliver(encoded, settings)
         except (ValueError, RuntimeError) as exc:
             return json.dumps({"error": str(exc), "derived_context": True})
 
