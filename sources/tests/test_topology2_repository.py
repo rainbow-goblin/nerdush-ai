@@ -293,9 +293,10 @@ def test_actual_telegram_startup_awaits_resident_topology_before_agent_initializ
 
     path = Path(__file__).parents[1] / "nerdush/telegram/app.py"
     tree = ast.parse(path.read_text())
+    schedule = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "schedule_poll")
     app_builder = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_telegram_application")
     callback = next(n for n in app_builder.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "post_init")
-    module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), callback], type_ignores=[])
+    module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0), schedule, callback], type_ignores=[])
     disabled = SimpleNamespace(enabled=False)
     settings = SimpleNamespace(topology=SimpleNamespace(host_card_refresh_seconds=30, discovery_schedule_enabled=False),
                                agent=SimpleNamespace(persistence=disabled,
@@ -315,6 +316,9 @@ def test_actual_telegram_startup_awaits_resident_topology_before_agent_initializ
     jobs = []
 
     class JobQueue:
+        def get_jobs_by_name(self, name):
+            return [job for job in jobs if job[1]["name"] == name]
+
         def run_once(self, callback, **options):
             jobs.append((callback, options))
 
@@ -338,6 +342,7 @@ def test_actual_telegram_startup_awaits_resident_topology_before_agent_initializ
             "topology2-static-refresh",
         ]
         assert [options["when"] for _, options in jobs] == [720]
+        assert jobs[0][1]["job_kwargs"] == {"misfire_grace_time": None}
     assert len(calls) == 1
 
 
