@@ -514,16 +514,49 @@ async def test_scoped_reset_excludes_other_conversations_and_infrastructure():
 
 async def test_automatic_retrieval_includes_bounded_raw_page_for_precise_question():
     from nerdush.memory.segment_manager import session_identity
+
     s = await system()
     source = "large conversation data " * 3000
     await turn(s, 1, source)
     await s.manager.process_segment_archive(await freeze(s))
     s.settings.automatic_retrieval_k = 3
-    payload = await s.manager._automatic_retrieval(user_text="What did we say earlier?",
-        identity=session_identity(s.thread, await s.sessions.metadata(s.thread)))
+    payload = await s.manager._automatic_retrieval(
+        user_text="What did we say earlier?",
+        identity=session_identity(s.thread, await s.sessions.metadata(s.thread)),
+    )
     response = json.loads(payload)
     assert response["source_excerpts"]
-    assert response["source_excerpts"][0]["messages"][0]["content"] == source[:
-        response["source_excerpts"][0]["messages"][0]["end_char"]]
+    assert (
+        response["source_excerpts"][0]["messages"][0]["content"]
+        == source[: response["source_excerpts"][0]["messages"][0]["end_char"]]
+    )
     assert response["source_excerpts"][0]["next_cursor"]
-    assert len(payload) <= s.settings.continuity.max_raw_excerpt_tokens * s.settings.chars_per_token
+    assert (
+        len(payload)
+        <= s.settings.continuity.max_raw_excerpt_tokens * s.settings.chars_per_token
+    )
+
+
+async def test_large_merged_passport_still_returns_search_navigation():
+    s = await system()
+    await turn(s, 1)
+    s.summarizer.summarize.return_value = (
+        SummaryBase(title="Large archive", summary="derived " * 9000),
+        "test_llm",
+        "complete",
+    )
+    job = await freeze(s)
+    await s.manager.process_segment_archive(job)
+    context = AgentRuntimeContext(
+        "telegram", "42", s.thread.rsplit(":", 1)[-1], s.thread
+    )
+    tools = build_conversation_segment_tools(
+        s.store, s.sessions, s.passports, s.settings
+    )
+    response = json.loads(
+        await tools[0].coroutine(
+            query="archive", runtime=SimpleNamespace(context=context)
+        )
+    )
+    assert response["results"][0]["chunk_id"] == job["chunk_id"]
+    assert response["results"][0]["preview_omitted"]

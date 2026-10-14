@@ -183,7 +183,25 @@ def build_conversation_segment_tools(
             row = json.loads(item.compact_prompt())
             cost = len(json.dumps(row, ensure_ascii=False))
             if used + cost > maximum * settings.chars_per_token:
-                break
+                # A long merged narrative must not hide the source identifier.
+                row = {
+                    key: row[key]
+                    for key in (
+                        "chunk_id",
+                        "session_id",
+                        "message_refs",
+                        "content_hash",
+                        "archive_status",
+                        "revision",
+                    )
+                    if key in row
+                }
+                row.update(
+                    title=item.title[:80], preview_omitted=True, derived_context=True
+                )
+                cost = len(json.dumps(row, ensure_ascii=False))
+                if used + cost > maximum * settings.chars_per_token:
+                    break
             results.append(row)
             used += cost
         logger.info("SEGMENT_RETRIEVAL level=%s results=%s", level, len(results))
