@@ -57,7 +57,8 @@ from .e0_core import (
 from .e0_core import (
     content_text as _content_text,
 )
-from .failure_messages import operational_failure_answer
+from .failure_messages import operational_failure_answer, continuity_failure_answer
+from nerdush.memory.segment_manager import ConversationContinuityUnavailable
 from .model_pipeline import ModelCallCandidate, ModelCallPipelineMiddleware
 from .progress import (
     ProgressCallback,
@@ -107,7 +108,8 @@ class AgentService(E0Nodes):
         if ("query_infrastructure" not in tool_names
                 or len(tool_names) != len(set(tool_names))
                 or set(tool_names) - {"query_topology", "query_monitoring_problems", "query_livestatus",
-                                      "query_infrastructure", "search_web"}):
+                                      "query_infrastructure", "search_web",
+                                      "search_conversation_segments", "get_conversation_segment"}):
             raise ValueError("Executor requires query_infrastructure and distinct registered tools")
         self.settings, self.models, self.sessions, self.tools = (
             settings,
@@ -117,7 +119,8 @@ class AgentService(E0Nodes):
         )
         # Legacy registrations may remain for isolated compatibility consumers;
         # every active model and action uses the shared infrastructure boundary.
-        self.model_tools = [tool for tool in tools if tool.name in {"query_infrastructure", "search_web"}]
+        self.model_tools = [tool for tool in tools if tool.name in {
+            "query_infrastructure", "search_web", "search_conversation_segments", "get_conversation_segment"}]
         self._tools_by_name = {tool.name: tool for tool in self.tools}
         self.topology2, self.query_service = topology2, query_service
         self.infrastructure_service = infrastructure_service
@@ -320,7 +323,11 @@ class AgentService(E0Nodes):
                     deadlines.thread_lock_timeout_seconds if deadlines.enabled else None
                 ),
             ):
-                yield
+                if self.segment_manager:
+                    async with self.segment_manager.session_operation(thread_id):
+                        yield
+                else:
+                    yield
         finally:
             async with self._locks_guard:
                 remaining = self._lock_users.get(thread_id, 1) - 1
@@ -403,8 +410,10 @@ class AgentService(E0Nodes):
         metadata: dict[str, object],
         prepared_messages: list | None = None,
     ) -> list:
-        current_user = HumanMessage(content=state["user_text"])
-        final = AIMessage(content=answer, additional_kwargs=metadata)
+        from nerdush.memory.sessions import SessionRepository
+        ids = SessionRepository.message_ids(state["thread_id"], state["request_id"])
+        current_user = HumanMessage(content=state["user_text"], id=ids[0])
+        final = AIMessage(content=answer, id=ids[1], additional_kwargs=metadata)
         if state.get("segment_rolled_over"):
             frozen = prepared_messages or [current_user]
             return [
@@ -544,14 +553,6 @@ class AgentService(E0Nodes):
             )
         persisted_context = context.as_dict()
         outbox_jobs: list[OutboxJob] = []
-        if self.persistence_outbox is not None:
-            outbox_jobs.append(
-                OutboxJob(
-                    job_id=f"l2-profile:{state['request_id']}",
-                    kind="l2_profile_update",
-                    payload={"thread_id": state["thread_id"]},
-                )
-            )
         if hasattr(self.sessions, "persist_turn"):
             turn_receipt = None
             receipt_repository = getattr(self.sessions, "turn_receipts", None)
@@ -603,6 +604,9 @@ class AgentService(E0Nodes):
                 llm_usage=current_llm_usage(),
                 user_created_at=state["user_received_at"],
                 turn_receipt=turn_receipt,
+                request_id=state["request_id"],
+                lock_token=(self.segment_manager.lock_token(state["thread_id"])
+                            if self.segment_manager else None),
             )
         else:
             await asyncio.gather(
@@ -784,6 +788,12 @@ class AgentService(E0Nodes):
                     ),
                 )
                 return answer
+            except ConversationContinuityUnavailable:
+                failure_type = "conversation_continuity_unavailable"
+                self._publish_progress(progress_callback, ProgressEvent.create(
+                    request_id=request_id, phase="completed", status="failed", detail=failure_type))
+                logger.warning("CONVERSATION_CONTINUITY_UNAVAILABLE request_id=%s", request_id)
+                return continuity_failure_answer(user_text)
             except RequestDeadlineExceeded as exc:
                 failure_type = exc.code
                 answer = deadline_failure_answer(user_text)
@@ -904,6 +914,10 @@ class AgentService(E0Nodes):
         progress_callback: ProgressCallback | None,
         request_origin: Mapping[str, object] | None,
     ) -> str:
+        if hasattr(self.sessions, "completed_turn"):
+            committed = await self.sessions.completed_turn(thread_id, request_id, user_text)
+            if committed is not None:
+                return committed
         with tool_request_scope(
             request_id,
             user_text=user_text,

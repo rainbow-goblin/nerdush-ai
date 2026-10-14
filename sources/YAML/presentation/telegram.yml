@@ -86,6 +86,7 @@ templates:
     Started: {created_at}
     Last activity: {updated_at}
     Turns: {turn_count}
+    {continuity}
     Requests on this worker: {observed} observed; {failed} failed before turn persistence
     {answer_contract}
     LLM calls: {llm_calls}
@@ -96,6 +97,9 @@ templates:
     Last request: {last_total:,} total; {last_prompt:,} prompt; {last_cached:,} cached ({last_ratio:.1%}); {last_completion:,} completion
     {active_requests}
   commands.answer_contract: 'Answer contract on this worker: {failed} failed; last {status}; repairs {repairs}; rendered rows {rows}'
+  commands.continuity: |-
+    History: segment {segment_no} {segment_state}; revision {revision}; archived through message {archived_seq}; active from {window_start}
+    Freeze/switch: {freeze_seq}/{switch_seq}; pending {pending_seconds:.1f}s; retrieved {retrieved} segments, {excerpt_pages} source pages
   elapsed.seconds: '{seconds:.1f}s'
   elapsed.minutes: '{minutes}m {seconds}s'
   elapsed.hours: '{hours}h {minutes}m {seconds}s'

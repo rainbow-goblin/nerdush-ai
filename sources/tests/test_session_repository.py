@@ -267,8 +267,8 @@ def test_persist_turn_commits_transcript_context_usage_and_outbox_together() -> 
     )
     outbox = PersistenceOutbox(redis, done_ttl_seconds=3600)
     job = OutboxJob(
-        job_id="l2-profile:thread-atomic",
-        kind="l2_profile_update",
+        job_id="derived:thread-atomic",
+        kind="derived",
         payload={"thread_id": "thread-atomic"},
     )
 
@@ -294,7 +294,7 @@ def test_persist_turn_commits_transcript_context_usage_and_outbox_together() -> 
     assert json.loads(meta["conversation_state"]) == {"topic": "stage-7"}
     assert meta["llm_calls"] == "1"
     assert meta["llm_prompt_tokens"] == "20"
-    assert queued["job_id"] == "l2-profile:thread-atomic"
+    assert queued["job_id"] == "derived:thread-atomic"
     assert "question" not in queued["payload"]
     assert "answer" not in queued["payload"]
 
@@ -432,41 +432,21 @@ def test_turn_receipt_delivery_binding_is_idempotent_and_addressable() -> None:
 
 # Regression case: queue segment archive freezes exact range without raw transcript.
 def test_queue_segment_archive_freezes_exact_range_without_raw_transcript() -> None:
-    redis = _MessageRedis()
-    repository = SessionRepository(
-        redis,
-        ttl_seconds=3600,
-        lifecycle=SimpleNamespace(),
-    )
-    thread_id = "telegram:1:0:42:sess"
-    redis.hashes[repository._meta_key(thread_id)] = {
-        "session_id": "sess",
-        "archived_seq_to": "0",
-        "next_chunk_no": "1",
-    }
-    redis.lists[repository._key(thread_id)] = ["secret user", "secret answer"]
-    outbox = PersistenceOutbox(redis, done_ttl_seconds=3600)
+    from fakeredis.aioredis import FakeRedis
 
-    payload = asyncio.run(
-        repository.queue_segment_archive(
-            thread_id,
-            reason="context_budget",
-            outbox=outbox,
-        )
-    )
-
-    meta = redis.hashes[repository._meta_key(thread_id)]
-    queued = redis.streams[PersistenceOutbox.STREAM_KEY][0][1]
-    assert payload == {
-        "thread_id": thread_id,
-        "message_seq_from": 1,
-        "message_seq_to": 2,
-        "chunk_no": 1,
-        "chunk_id": "sess:0001",
-        "reason": "context_budget",
-    }
-    assert meta["archived_seq_to"] == "2"
-    assert meta["next_chunk_no"] == "2"
-    assert meta["archive_status"] == "queued"
-    assert "secret user" not in queued["payload"]
-    assert "secret answer" not in queued["payload"]
+    async def scenario():
+        redis = FakeRedis(decode_responses=True)
+        repository = SessionRepository(redis, ttl_seconds=3600, lifecycle=SimpleNamespace(retention_cleanup_enabled=False))
+        thread_id = "telegram:1:0:42:sess"
+        await redis.hset(repository._meta_key(thread_id), mapping={"session_id":"sess", "epoch":"e", "archived_seq_to":"0", "next_chunk_no":"1"})
+        await redis.rpush(repository._key(thread_id), "secret user", "secret answer")
+        outbox = PersistenceOutbox(redis, done_ttl_seconds=3600)
+        payload = await repository.queue_segment_archive(thread_id, reason="context_budget", outbox=outbox)
+        meta = await repository.metadata(thread_id)
+        queued = (await redis.xrange(outbox.STREAM_KEY))[0][1]
+        assert payload["message_seq_from"] == 1 and payload["message_seq_to"] == 2
+        assert payload["schema_version"] == "v2" and payload["epoch"] == "e"
+        assert meta["archived_seq_to"] == "0" and meta["next_chunk_no"] == "1"
+        assert meta["segment_state"] == "FREEZING"
+        assert "secret user" not in queued["payload"] and "secret answer" not in queued["payload"]
+    asyncio.run(scenario())

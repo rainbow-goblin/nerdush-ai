@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
+from contextlib import suppress
 import json
 import logging
 import os
 import socket
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
@@ -22,6 +25,45 @@ class OutboxJob:
 
 
 class PersistenceOutbox:
+    async def acquire_job_lease(self, job_id: str, token: str, *, seconds: int) -> bool:
+        """Serialize duplicate deliveries, not merely already-completed jobs."""
+        return bool(
+            await self.redis.set(
+                self._done_key(job_id) + ":lease", token, nx=True, ex=seconds
+            )
+        )
+
+    async def renew_job_lease(
+        self, job_id: str, token: str, *, seconds: int, stream_id: str, consumer: str
+    ) -> bool:
+        key = self._done_key(job_id) + ":lease"
+        script = """
+        if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
+        redis.call('expire', KEYS[1], ARGV[2])
+        redis.call('xclaim', KEYS[2], ARGV[3], ARGV[4], 0, ARGV[5], 'JUSTID')
+        return 1
+        """
+        return bool(
+            await self.redis.eval(
+                script,
+                2,
+                key,
+                self.STREAM_KEY,
+                token,
+                seconds,
+                self.GROUP,
+                consumer,
+                stream_id,
+            )
+        )
+
+    async def release_job_lease(self, job_id: str, token: str) -> None:
+        script = """
+        if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end
+        return 0
+        """
+        await self.redis.eval(script, 1, self._done_key(job_id) + ":lease", token)
+
     """Durable Redis Stream for derived memory work.
 
     The canonical transcript and an outbox entry can be committed in the same
@@ -38,6 +80,7 @@ class PersistenceOutbox:
     def __init__(self, redis: Redis, *, done_ttl_seconds: int) -> None:
         self.redis = redis
         self.done_ttl_seconds = done_ttl_seconds
+        self._claim_cursor = "0-0"
 
     # Build the done key from job_id.
     @staticmethod
@@ -130,10 +173,11 @@ class PersistenceOutbox:
             self.GROUP,
             consumer,
             min_idle_time=reclaim_idle_ms,
-            start_id="0-0",
+            start_id=self._claim_cursor,
             count=count,
         )
         messages = list(reclaimed[1]) if len(reclaimed) > 1 else []
+        self._claim_cursor = reclaimed[0]
         if messages:
             return messages
         streams = await self.redis.xreadgroup(
@@ -178,7 +222,7 @@ class PersistenceWorker:
         self.batch_size = batch_size
         self.reclaim_idle_ms = reclaim_idle_seconds * 1000
         self.max_attempts = max_attempts
-        self.consumer = f"{socket.gethostname()}-{os.getpid()}"
+        self.consumer = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
 
     # Initialize the requested value.
     async def initialize(self) -> None:
@@ -194,16 +238,31 @@ class PersistenceWorker:
         stats = {"claimed": len(rows), "completed": 0, "retried": 0, "dead": 0}
         for stream_id, fields in rows:
             job: OutboxJob | None = None
+            lease_token = uuid.uuid4().hex
+            leased = False
             try:
                 job = self.outbox.decode(stream_id, fields)
                 if await self.outbox.already_completed(job.job_id):
                     await self.outbox.complete(stream_id, job.job_id)
                     stats["completed"] += 1
                     continue
+                if job.kind == "l2_profile_update":
+                    logger.info("LEGACY_L2_PROFILE_JOB_RETIRED")
+                    await self.outbox.complete(stream_id, job.job_id)
+                    stats["completed"] += 1
+                    continue
+                lease_seconds = max(1, self.reclaim_idle_ms // 1000)
+                leased = await self.outbox.acquire_job_lease(
+                    job.job_id, lease_token, seconds=lease_seconds
+                )
+                if not leased:
+                    continue
                 handler = self.handlers.get(job.kind)
                 if handler is None:
                     raise ValueError(f"unsupported persistence job kind: {job.kind}")
-                await handler(job.payload)
+                await self._run_with_lease(
+                    handler, job, stream_id, lease_token, lease_seconds
+                )
                 await self.outbox.complete(stream_id, job.job_id)
                 stats["completed"] += 1
             except Exception as exc:
@@ -225,4 +284,48 @@ class PersistenceWorker:
                     max_attempts=self.max_attempts,
                 )
                 stats["dead" if attempts >= self.max_attempts else "retried"] += 1
+            finally:
+                if leased and job:
+                    await self.outbox.release_job_lease(job.job_id, lease_token)
         return stats
+
+    async def _run_with_lease(self, handler, job, stream_id, token, seconds):
+        """Renew stream idle time while a long extraction is actually running."""
+        work = asyncio.create_task(handler(job.payload))
+        stop, lost = asyncio.Event(), asyncio.Event()
+
+        async def renew():
+            while not stop.is_set():
+                try:
+                    await asyncio.wait_for(stop.wait(), seconds / 3)
+                except TimeoutError:
+                    try:
+                        valid = await self.outbox.renew_job_lease(
+                            job.job_id,
+                            token,
+                            seconds=seconds,
+                            stream_id=stream_id,
+                            consumer=self.consumer,
+                        )
+                    except Exception:
+                        valid = False
+                    if not valid:
+                        lost.set()
+                        work.cancel()
+                        return
+
+        heartbeat = asyncio.create_task(renew())
+        try:
+            try:
+                await work
+            except asyncio.CancelledError:
+                if lost.is_set():
+                    raise RuntimeError("persistence_job_lease_lost") from None
+                raise
+        finally:
+            stop.set()
+            if not work.done():
+                work.cancel()
+            with suppress(asyncio.CancelledError):
+                await work
+            await heartbeat

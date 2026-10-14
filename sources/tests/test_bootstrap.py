@@ -17,8 +17,8 @@ def test_only_current_graph_is_wired(container):
     assert container.agent.topology2 is container.topology2
     assert container.agent.query_service is container.query_service
     assert container.agent.nlp_router is container.nlp_router
-    assert [t.name for t in container.agent.model_tools] == ["search_web", "query_infrastructure"]
-    assert [t.name for t in container.agent.tools] == ["search_web", "query_infrastructure"]
+    assert [t.name for t in container.agent.model_tools] == ["search_conversation_segments", "get_conversation_segment", "search_web", "query_infrastructure"]
+    assert [t.name for t in container.agent.tools] == ["search_conversation_segments", "get_conversation_segment", "search_web", "query_infrastructure"]
     assert container.agent.standard is container.settings.agent.interface_standard
     assert container.agent.infrastructure_service.standard is container.agent.standard
     assert set(container.agent.enabled_collector_sources) <= (
@@ -51,6 +51,7 @@ async def test_bootstrap_tool_boundary_follows_web_configuration(monkeypatch, we
     built = build_container(settings)
     try:
         expected = {"query_infrastructure", "search_web"} if web_enabled else {"query_infrastructure"}
+        expected |= {"search_conversation_segments", "get_conversation_segment"}
         assert {tool.name for tool in built.agent.tools} == expected
         assert {tool.name for tool in built.agent.model_tools} == expected
         assert built.agent.infrastructure_service.graph is built.query_service
@@ -58,3 +59,11 @@ async def test_bootstrap_tool_boundary_follows_web_configuration(monkeypatch, we
         assert built.agent.settings.action_catalog is settings.agent.action_catalog
     finally:
         await built.redis.close()
+
+
+def test_memory_has_one_owner_for_each_role(container):
+    assert not hasattr(container, "l2_profiles")
+    assert container.conversation_segments.canonical is container.sessions.redis
+    assert container.session_passports.canonical is container.sessions.redis
+    assert container.segment_manager.store is container.conversation_segments
+    assert container.segment_manager.session_passport_store is container.session_passports

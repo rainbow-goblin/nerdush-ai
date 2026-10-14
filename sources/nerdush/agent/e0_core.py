@@ -51,7 +51,7 @@ def canonical_transcript(messages: list) -> list:
     return [
         m
         for m in messages
-        if isinstance(m, HumanMessage)
+        if isinstance(m, HumanMessage) and not m.additional_kwargs.get("derived_context")
         or (
             isinstance(m, AIMessage)
             and content_text(m.content).strip()
@@ -71,11 +71,13 @@ class E0Nodes:
 
     async def _load_context(self, state: dict) -> dict:
         current = list(state.get("messages", []))
-        history = current or await (
+        history = await (
             self.segment_manager.working_messages(state["thread_id"])
             if self.segment_manager
             else self.sessions.load(state["thread_id"])
         )
+        if not self.segment_manager and current:
+            history = current
         context = ConversationContext.from_dict(
             await self.sessions.load_context(state["thread_id"])
         )
@@ -96,7 +98,7 @@ class E0Nodes:
             "answer": "",
             "segment_rolled_over": False,
         }
-        if not current or current != canonical_transcript(current):
+        if current != canonical_transcript(history):
             update["messages"] = [
                 RemoveMessage(id=REMOVE_ALL_MESSAGES),
                 *canonical_transcript(history),
@@ -146,6 +148,7 @@ class E0Nodes:
             user_id=identity.user_id,
             session_id=identity.session_id,
             thread_id=thread_id,
+            allow_cross_session_memory=self.conversation_segments.continuity.allow_previous_sessions,
         )
 
 
@@ -324,10 +327,16 @@ class E0Nodes:
                     prepared.rolled_over,
                 )
                 measured["messages"] = len(messages)
+        from nerdush.memory.sessions import SessionRepository
+        if messages and isinstance(messages[-1], HumanMessage):
+            messages[-1] = messages[-1].model_copy(update={
+                "id": SessionRepository.message_ids(state["thread_id"], state["request_id"])[0]})
         prepared_messages = [
-            *([SystemMessage(content=catalog)] if catalog else []),
+            *([HumanMessage(content=catalog, additional_kwargs={
+                "derived_context": True, "nerdush_context": "continuity_capsule"})] if catalog else []),
             *messages,
-            *([SystemMessage(content=retrieval)] if retrieval else []),
+            *([HumanMessage(content=retrieval, additional_kwargs={
+                "derived_context": True, "nerdush_context": "archive_retrieval"})] if retrieval else []),
             SystemMessage(content=dynamic),
         ]
         components.extend(

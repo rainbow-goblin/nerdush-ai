@@ -17,6 +17,9 @@ def test_worker_completes_claimed_job_once() -> None:
         decode=lambda stream_id, row: OutboxJob(
             job_id=row["job_id"], kind=row["kind"], payload={"value": 7}
         ),
+        acquire_job_lease=AsyncMock(return_value=True),
+        renew_job_lease=AsyncMock(return_value=True),
+        release_job_lease=AsyncMock(),
         already_completed=AsyncMock(return_value=False),
         complete=AsyncMock(),
         fail=AsyncMock(),
@@ -44,6 +47,9 @@ def test_worker_leaves_transient_failure_for_reclaim() -> None:
     outbox = SimpleNamespace(
         claim=AsyncMock(return_value=[("2-0", {})]),
         decode=lambda _stream_id, _row: job,
+        acquire_job_lease=AsyncMock(return_value=True),
+        renew_job_lease=AsyncMock(return_value=True),
+        release_job_lease=AsyncMock(),
         already_completed=AsyncMock(return_value=False),
         complete=AsyncMock(),
         fail=AsyncMock(return_value=1),
@@ -74,6 +80,9 @@ def test_worker_acknowledges_duplicate_without_repeating_handler() -> None:
     outbox = SimpleNamespace(
         claim=AsyncMock(return_value=[("3-0", {})]),
         decode=lambda _stream_id, _row: job,
+        acquire_job_lease=AsyncMock(return_value=True),
+        renew_job_lease=AsyncMock(return_value=True),
+        release_job_lease=AsyncMock(),
         already_completed=AsyncMock(return_value=True),
         complete=AsyncMock(),
         fail=AsyncMock(),

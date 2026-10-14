@@ -3,6 +3,15 @@
 import re
 
 
+def continuity_failure_answer(user_text: str) -> str:
+    """Explain a preserved but temporarily unavailable conversation window."""
+    if re.search(r"[\u0400-\u04ff]", user_text):
+        return "История сохранена, но её обработка ещё не завершена или запрос слишком велик. Повторите запрос чуть позже; большой текст отправьте частями."
+    if re.search(r"[\u0590-\u05ff]", user_text):
+        return "ההיסטוריה נשמרה, אך העיבוד טרם הושלם או שהבקשה גדולה מדי. נסו שוב מאוחר יותר; שלחו טקסט ארוך בחלקים."
+    return "Conversation history is preserved, but processing is unfinished or this request is too large. Retry shortly; send large text in smaller parts."
+
+
 def operational_failure_answer(user_text: str, error: str) -> str:
     """Explain an infrastructure constraint without exposing internal codes."""
 

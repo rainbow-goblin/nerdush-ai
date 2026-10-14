@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import time
 import uuid
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from redis.asyncio import Redis
+from redis.exceptions import WatchError
 
 from nerdush.config import SessionLifecycleSettings
+from nerdush.observability.llm_logging import redact_log_content
 
 from .outbox import OutboxJob, PersistenceOutbox
 from .session_records import SessionMessageRecord
@@ -22,6 +26,381 @@ from .turn_receipts import (
 
 
 class SessionRepository:
+    @staticmethod
+    def _request_digest(thread_id: str, request_id: str) -> str:
+        return hashlib.sha256((thread_id + "\0" + request_id).encode()).hexdigest()
+
+    @classmethod
+    def message_ids(cls, thread_id: str, request_id: str) -> tuple[str, str]:
+        digest = cls._request_digest(thread_id, request_id)
+        return f"msg-{digest}-user", f"msg-{digest}-assistant"
+
+    @classmethod
+    def _request_key(cls, thread_id: str, request_id: str) -> str:
+        return "nerdush:session-request:v2:" + cls._request_digest(
+            thread_id, request_id
+        )
+
+    async def completed_turn(self, thread_id: str, request_id: str, user_text: str):
+        """A retry reuses the committed answer without another model/tool execution."""
+        raw = await self.redis.get(self._request_key(thread_id, request_id))
+        if not raw:
+            return None
+        marker = json.loads(raw)
+        if (
+            marker["input_hash"]
+            != hashlib.sha256(redact_log_content(user_text, None).encode()).hexdigest()
+        ):
+            raise ValueError("request_id_reused_with_other_input")
+        rows = await self.load_records(
+            thread_id, marker["from_seq"] - 1, marker["to_seq"] - 1
+        )
+        if len(rows) != 2:
+            raise RuntimeError("committed_turn_source_unavailable")
+        return rows[-1].content
+
+    async def freeze_segment(
+        self,
+        thread_id: str,
+        *,
+        reason: str,
+        outbox: PersistenceOutbox,
+        lock_token: str | None = None,
+    ):
+        """Freeze and enqueue atomically; the archive and working cursors stay put."""
+        meta_key, messages_key = self._meta_key(thread_id), self._key(thread_id)
+        for _ in range(4):
+            try:
+                async with self.redis.pipeline(transaction=True) as pipe:
+                    keys = [meta_key, messages_key]
+                    if lock_token:
+                        keys.append(self._lifecycle_lock_key(thread_id))
+                    await pipe.watch(*keys)
+                    meta = await pipe.hgetall(meta_key)
+                    if (
+                        lock_token
+                        and await pipe.get(self._lifecycle_lock_key(thread_id))
+                        != lock_token
+                    ):
+                        raise RuntimeError("session_lifecycle_lease_lost")
+                    if meta.get("segment_state") in {"FREEZING", "READY"}:
+                        return json.loads(meta["freeze_job"])
+                    archived_to = int(meta.get("archived_seq_to", "0"))
+                    seq_to = int(await pipe.llen(messages_key))
+                    if seq_to <= archived_to:
+                        return None
+                    chunk_no = int(meta.get("next_chunk_no", "1"))
+                    session_id = meta.get("session_id") or thread_id.rsplit(":", 1)[-1]
+                    payload = {
+                        "schema_version": "v2",
+                        "epoch": meta.get("epoch", ""),
+                        "thread_id": thread_id,
+                        "chunk_no": chunk_no,
+                        "chunk_id": f"{session_id}:{chunk_no:04d}",
+                        "message_seq_from": archived_to + 1,
+                        "message_seq_to": seq_to,
+                        "reason": reason,
+                    }
+                    pipe.multi()
+                    pipe.hset(
+                        meta_key,
+                        mapping={
+                            "segment_state": "FREEZING",
+                            "freeze_seq_to": str(seq_to),
+                            "freeze_started_at": str(time.time()),
+                            "freeze_job": json.dumps(payload, sort_keys=True),
+                            "archive_status": "queued",
+                        },
+                    )
+                    self._pipeline_touch(pipe, meta_key)
+                    outbox.enqueue(
+                        pipe,
+                        OutboxJob(
+                            job_id="segment-archive:" + payload["chunk_id"],
+                            kind="segment_archive",
+                            payload=payload,
+                        ),
+                    )
+                    await pipe.execute()
+                return payload
+            except WatchError:
+                continue
+        raise RuntimeError("segment_freeze_concurrency_limit")
+
+    async def ready_segment(
+        self, thread_id: str, *, chunk_id: str, capsule: str, revision: int, epoch: str
+    ) -> bool:
+        """Publish a verified replacement before any working-window reduction."""
+        key = self._meta_key(thread_id)
+        for _ in range(4):
+            try:
+                async with self.redis.pipeline(transaction=True) as pipe:
+                    await pipe.watch(key)
+                    meta = await pipe.hgetall(key)
+                    job = json.loads(meta.get("freeze_job", "{}"))
+                    if (
+                        meta.get("epoch", "") != epoch
+                        or job.get("chunk_id") != chunk_id
+                        or int(meta.get("archived_seq_to", "0"))
+                        < job.get("message_seq_to", 0)
+                    ):
+                        return False
+                    pipe.multi()
+                    pipe.hset(
+                        key,
+                        mapping={
+                            "segment_state": "READY",
+                            "passport_ready_at": str(time.time()),
+                            "pending_capsule": capsule,
+                            "pending_capsule_hash": hashlib.sha256(
+                                capsule.encode()
+                            ).hexdigest(),
+                            "pending_capsule_revision": str(revision),
+                        },
+                    )
+                    await pipe.execute()
+                return True
+            except WatchError:
+                continue
+        raise RuntimeError("segment_ready_concurrency_limit")
+
+    async def switch_segment(
+        self, thread_id: str, *, overlap_turns: int, lock_token: str | None = None
+    ) -> bool:
+        """Commit the new window and fixed capsule together; post-freeze turns remain."""
+        key = self._meta_key(thread_id)
+        for _ in range(4):
+            try:
+                async with self.redis.pipeline(transaction=True) as pipe:
+                    keys = [key, self._key(thread_id)]
+                    if lock_token:
+                        keys.append(self._lifecycle_lock_key(thread_id))
+                    await pipe.watch(*keys)
+                    meta = await pipe.hgetall(key)
+                    if meta.get("segment_state") != "READY":
+                        return False
+                    if (
+                        lock_token
+                        and await pipe.get(self._lifecycle_lock_key(thread_id))
+                        != lock_token
+                    ):
+                        raise RuntimeError("session_lifecycle_lease_lost")
+                    capsule = meta.get("pending_capsule", "")
+                    if not capsule or hashlib.sha256(
+                        capsule.encode()
+                    ).hexdigest() != meta.get("pending_capsule_hash"):
+                        raise RuntimeError("continuity_capsule_integrity_failed")
+                    job = json.loads(meta["freeze_job"])
+                    seq_to = int(job["message_seq_to"])
+                    switch_to = int(await pipe.llen(self._key(thread_id)))
+                    pipe.multi()
+                    pipe.hset(
+                        key,
+                        mapping={
+                            "segment_state": "OPEN",
+                            "active_capsule": capsule,
+                            "active_capsule_hash": meta["pending_capsule_hash"],
+                            "active_capsule_revision": meta["pending_capsule_revision"],
+                            "window_start_seq": str(
+                                max(1, seq_to - 2 * overlap_turns + 1)
+                            ),
+                            "active_segment_no": str(int(job["chunk_no"]) + 1),
+                            "last_switch_seq": str(switch_to),
+                            "last_freeze_seq": str(seq_to),
+                            "last_rollover_reason": job["reason"],
+                            "last_rollover_at": str(time.time()),
+                            "rollover_cached_tokens_before": meta.get(
+                                "llm_last_cached_prompt_tokens", "0"
+                            ),
+                            "rollover_prompt_tokens_before": meta.get(
+                                "llm_last_prompt_tokens", "0"
+                            ),
+                        },
+                    )
+                    pipe.hdel(
+                        key,
+                        "pending_capsule",
+                        "pending_capsule_hash",
+                        "pending_capsule_revision",
+                        "freeze_job",
+                    )
+                    await pipe.execute()
+                return True
+            except WatchError:
+                continue
+        raise RuntimeError("segment_switch_concurrency_limit")
+
+    async def seal_session(
+        self,
+        conversation_id: str,
+        thread_id: str,
+        *,
+        reason: str,
+        outbox: PersistenceOutbox | None,
+        lock_token: str | None = None,
+    ):
+        """Close the source range quickly; background synthesis never blocks /chat_new."""
+        active, key = self._active_key(conversation_id), self._meta_key(thread_id)
+        for _ in range(4):
+            try:
+                async with self.redis.pipeline(transaction=True) as pipe:
+                    keys = [active, key, self._key(thread_id)]
+                    if lock_token:
+                        keys.append(self._lifecycle_lock_key(thread_id))
+                    await pipe.watch(*keys)
+                    if await pipe.get(active) != thread_id:
+                        return False
+                    if (
+                        lock_token
+                        and await pipe.get(self._lifecycle_lock_key(thread_id))
+                        != lock_token
+                    ):
+                        raise RuntimeError("session_lifecycle_lease_lost")
+                    meta = await pipe.hgetall(key)
+                    seq_to = int(await pipe.llen(self._key(thread_id)))
+                    payload = {
+                        "schema_version": "v2",
+                        "epoch": meta.get("epoch", ""),
+                        "thread_id": thread_id,
+                        "message_seq_to": seq_to,
+                        "reason": reason,
+                    }
+                    pipe.multi()
+                    pipe.hset(
+                        key,
+                        mapping={
+                            "state": "ended",
+                            "close_reason": reason,
+                            "sealed_seq_to": str(seq_to),
+                            "updated_at": str(time.time()),
+                            "finalization_status": "retry_pending",
+                        },
+                    )
+                    pipe.delete(active)
+                    if outbox and seq_to:
+                        outbox.enqueue(
+                            pipe,
+                            OutboxJob(
+                                job_id="session-finalize:"
+                                + self._request_digest(thread_id, str(seq_to)),
+                                kind="session_finalize",
+                                payload=payload,
+                            ),
+                        )
+                    await pipe.execute()
+                return True
+            except WatchError:
+                continue
+        raise RuntimeError("session_seal_concurrency_limit")
+
+    async def read_message_page(
+        self,
+        thread_id: str,
+        *,
+        from_seq: int,
+        to_seq: int,
+        cursor: str | None = None,
+        max_tokens: int = 4096,
+        chars_per_token: float = 3.0,
+        source_hash: str = "",
+    ) -> dict:
+        """Read a fixed range, including intra-message continuation and progress."""
+        if from_seq < 1 or to_seq < from_seq or max_tokens < 256:
+            raise ValueError("invalid_message_page_range_or_budget")
+        bound = {
+            "v": 2,
+            "t": hashlib.sha256(thread_id.encode()).hexdigest(),
+            "f": from_seq,
+            "z": to_seq,
+            "h": source_hash,
+        }
+        seq, offset = from_seq, 0
+        if cursor:
+            try:
+                value = json.loads(
+                    base64.b64decode(
+                        cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
+                    )
+                )
+                if any(value.get(k) != v for k, v in bound.items()):
+                    raise ValueError("cursor_scope_or_range_mismatch")
+                seq, offset = int(value["s"]), int(value["o"])
+                if not from_seq <= seq <= to_seq or offset < 0:
+                    raise ValueError("cursor_position_outside_range")
+            except (
+                KeyError,
+                TypeError,
+                json.JSONDecodeError,
+                UnicodeDecodeError,
+            ) as exc:
+                raise ValueError("invalid_message_cursor") from exc
+        page = {
+            "schema": "conversation-message-page/v2",
+            "messages": [],
+            "next_cursor": None,
+            "complete": False,
+            "message_range": [from_seq, to_seq],
+            "content_hash": source_hash,
+            "derived_context": True,
+        }
+        max_chars = int(max_tokens * chars_per_token)
+        # Reserve the serialized continuation envelope, not merely source characters.
+        available = max_chars - len(json.dumps(page, ensure_ascii=False)) - 512
+        if available <= 0:
+            raise ValueError("message_page_budget_too_small")
+        while seq <= to_seq:
+            records = await self.load_records(thread_id, seq - 1, seq - 1)
+            if len(records) != 1:
+                raise RuntimeError("message_page_source_range_incomplete")
+            record = records[0]
+            if offset > len(record.content):
+                raise ValueError("cursor_offset_outside_message")
+            row = record.model_dump(mode="json")
+            row.update(
+                start_char=offset,
+                end_char=offset,
+                message_complete=False,
+                content_hash="sha256:"
+                + hashlib.sha256(record.content.encode()).hexdigest(),
+            )
+            remainder = record.content[offset:]
+            low, high = 0, len(remainder)
+            while low < high:
+                mid = (low + high + 1) // 2
+                row.update(content=remainder[:mid], end_char=offset + mid)
+                if len(json.dumps(row, ensure_ascii=False)) <= available:
+                    low = mid
+                else:
+                    high = mid - 1
+            if remainder and not low:
+                if page["messages"]:
+                    break
+                raise ValueError("message_page_cannot_make_progress")
+            row.update(
+                content=remainder[:low],
+                end_char=offset + low,
+                message_complete=offset + low == len(record.content),
+            )
+            page["messages"].append(row)
+            available -= len(json.dumps(row, ensure_ascii=False)) + 1
+            offset += low
+            if offset == len(record.content):
+                seq, offset = seq + 1, 0
+            if available < 256:
+                break
+        page["complete"] = seq > to_seq
+        if not page["complete"]:
+            page["next_cursor"] = (
+                base64.urlsafe_b64encode(
+                    json.dumps(
+                        {**bound, "s": seq, "o": offset}, separators=(",", ":")
+                    ).encode()
+                )
+                .decode()
+                .rstrip("=")
+            )
+        return page
+
     JANITOR_LOCK_KEY = "nerdush:maintenance:session-janitor:lock"
 
     # Bind the Redis session store and its namespace and retention policy.
@@ -71,14 +450,24 @@ class SessionRepository:
 
     async def persona_preferences(self, conversation_id: str) -> dict[str, str]:
         """Read conversation-scoped choices independently of session rollover."""
-        values = await self.redis.hgetall(f"nerdush:conversation:{conversation_id}:persona")
-        return {(k.decode() if isinstance(k, bytes) else str(k)):
-                (v.decode() if isinstance(v, bytes) else str(v)) for k, v in values.items()}
+        values = await self.redis.hgetall(
+            f"nerdush:conversation:{conversation_id}:persona"
+        )
+        return {
+            (k.decode() if isinstance(k, bytes) else str(k)): (
+                v.decode() if isinstance(v, bytes) else str(v)
+            )
+            for k, v in values.items()
+        }
 
-    async def set_persona_preferences(self, conversation_id: str, **choices: str) -> None:
+    async def set_persona_preferences(
+        self, conversation_id: str, **choices: str
+    ) -> None:
         """Atomically update only the selected axes; callers validate catalogue IDs."""
         if choices:
-            await self.redis.hset(f"nerdush:conversation:{conversation_id}:persona", mapping=choices)
+            await self.redis.hset(
+                f"nerdush:conversation:{conversation_id}:persona", mapping=choices
+            )
 
     # Build the lifecycle lock key from thread_id.
     @staticmethod
@@ -139,47 +528,14 @@ class SessionRepository:
         *,
         user_created_at: float | None = None,
     ) -> None:
-        key = self._key(thread_id)
-        now = time.time()
-        user_at = user_created_at or now
-        turn_id = f"turn-{uuid.uuid4()}"
-        payloads = [
-            json.dumps(
-                {
-                    "id": f"msg-{uuid.uuid4()}",
-                    "role": "user",
-                    "content": user_text,
-                    "created_at": user_at,
-                    "turn_id": turn_id,
-                },
-                ensure_ascii=False,
-            ),
-            json.dumps(
-                {
-                    "id": f"msg-{uuid.uuid4()}",
-                    "role": "assistant",
-                    "content": assistant_text,
-                    "created_at": now,
-                    "turn_id": turn_id,
-                },
-                ensure_ascii=False,
-            ),
-        ]
-        async with self.redis.pipeline(transaction=True) as pipeline:
-            pipeline.rpush(key, *payloads)
-            self._pipeline_touch(pipeline, key)
-            pipeline.hset(
-                self._meta_key(thread_id),
-                mapping={
-                    "updated_at": str(now),
-                    "last_user_at": str(user_at),
-                    "last_user_text": user_text[:500],
-                    "state": "active",
-                },
-            )
-            pipeline.hincrby(self._meta_key(thread_id), "turn_count", 1)
-            self._pipeline_touch(pipeline, self._meta_key(thread_id))
-            await pipeline.execute()
+        # The convenience entry point shares the canonical transaction writer.
+        await self.persist_turn(
+            thread_id,
+            user_text,
+            assistant_text,
+            context_state=await self.load_context(thread_id),
+            user_created_at=user_created_at,
+        )
 
     async def persist_turn(
         self,
@@ -193,6 +549,8 @@ class SessionRepository:
         llm_usage: dict[str, object] | None = None,
         user_created_at: float | None = None,
         turn_receipt: TurnReceiptDraft | None = None,
+        request_id: str | None = None,
+        lock_token: str | None = None,
     ) -> TurnReceipt | None:
         """Atomically append the canonical turn, context and derived-work jobs."""
 
@@ -200,9 +558,18 @@ class SessionRepository:
         meta_key = self._meta_key(thread_id)
         now = time.time()
         user_at = user_created_at or now
-        turn_id = f"turn-{uuid.uuid4()}"
-        user_message_record_id = f"msg-{uuid.uuid4()}"
-        assistant_message_record_id = f"msg-{uuid.uuid4()}"
+        user_text = redact_log_content(user_text, None)
+        assistant_text = redact_log_content(str(assistant_text), None)
+        turn_id = (
+            "turn-" + self._request_digest(thread_id, request_id)
+            if request_id
+            else f"turn-{uuid.uuid4()}"
+        )
+        user_message_record_id, assistant_message_record_id = (
+            self.message_ids(thread_id, request_id)
+            if request_id
+            else (f"msg-{uuid.uuid4()}", f"msg-{uuid.uuid4()}")
+        )
         payloads = [
             json.dumps(
                 {
@@ -212,7 +579,12 @@ class SessionRepository:
                     "created_at": user_at,
                     "turn_id": turn_id,
                     "request_id": (
-                        turn_receipt.request_id if turn_receipt is not None else None
+                        request_id
+                        or (
+                            turn_receipt.request_id
+                            if turn_receipt is not None
+                            else None
+                        )
                     ),
                 },
                 ensure_ascii=False,
@@ -225,7 +597,12 @@ class SessionRepository:
                     "created_at": now,
                     "turn_id": turn_id,
                     "request_id": (
-                        turn_receipt.request_id if turn_receipt is not None else None
+                        request_id
+                        or (
+                            turn_receipt.request_id
+                            if turn_receipt is not None
+                            else None
+                        )
                     ),
                 },
                 ensure_ascii=False,
@@ -246,36 +623,85 @@ class SessionRepository:
                 ttl_seconds=self.turn_receipts.ttl_seconds,
                 created_at=now,
             )
-        async with self.redis.pipeline(transaction=True) as pipeline:
-            pipeline.rpush(key, *payloads)
-            self._pipeline_touch(pipeline, key)
-            pipeline.hset(
-                meta_key,
-                mapping={
-                    "updated_at": str(now),
-                    "last_user_at": str(user_at),
-                    "last_user_text": user_text[:500],
-                    "state": "active",
-                    "conversation_state": json.dumps(
-                        context_state,
-                        ensure_ascii=False,
-                    ),
-                },
-            )
-            pipeline.hincrby(meta_key, "turn_count", 1)
-            self._pipeline_record_llm_usage(
-                pipeline,
-                meta_key,
-                llm_usage or {},
-                updated_at=now,
-            )
-            self._pipeline_touch(pipeline, meta_key)
-            for job in outbox_jobs:
-                outbox.enqueue(pipeline, job)
-            if receipt is not None:
-                self.turn_receipts.enqueue_create(pipeline, receipt)
-            await pipeline.execute()
-        return receipt
+        marker = self._request_key(thread_id, request_id) if request_id else None
+        for _ in range(4):
+            try:
+                async with self.redis.pipeline(transaction=True) as pipeline:
+                    seq_to = 0
+                    if marker:
+                        watch_keys = [marker, key]
+                        if lock_token:
+                            watch_keys.append(self._lifecycle_lock_key(thread_id))
+                        await pipeline.watch(*watch_keys)
+                        raw = await pipeline.get(marker)
+                        if raw:
+                            value = json.loads(raw)
+                            if (
+                                value["input_hash"]
+                                != hashlib.sha256(user_text.encode()).hexdigest()
+                            ):
+                                raise ValueError("request_id_reused_with_other_input")
+                            return (
+                                await self.turn_receipts.get(value["receipt_id"])
+                                if (self.turn_receipts and value.get("receipt_id"))
+                                else None
+                            )
+                        if (
+                            lock_token
+                            and await pipeline.get(self._lifecycle_lock_key(thread_id))
+                            != lock_token
+                        ):
+                            raise RuntimeError("session_lifecycle_lease_lost")
+                        seq_to = int(await pipeline.llen(key)) + 2
+                        pipeline.multi()
+                    pipeline.rpush(key, *payloads)
+                    self._pipeline_touch(pipeline, key)
+                    pipeline.hset(
+                        meta_key,
+                        mapping={
+                            "updated_at": str(now),
+                            "last_user_at": str(user_at),
+                            "last_user_text": user_text[:500],
+                            "state": "active",
+                            "conversation_state": json.dumps(
+                                context_state,
+                                ensure_ascii=False,
+                            ),
+                        },
+                    )
+                    pipeline.hincrby(meta_key, "turn_count", 1)
+                    self._pipeline_record_llm_usage(
+                        pipeline,
+                        meta_key,
+                        llm_usage or {},
+                        updated_at=now,
+                    )
+                    self._pipeline_touch(pipeline, meta_key)
+                    for job in outbox_jobs:
+                        outbox.enqueue(pipeline, job)
+                    if receipt is not None:
+                        self.turn_receipts.enqueue_create(pipeline, receipt)
+                    if marker:
+                        pipeline.set(
+                            marker,
+                            json.dumps(
+                                {
+                                    "input_hash": hashlib.sha256(
+                                        user_text.encode()
+                                    ).hexdigest(),
+                                    "from_seq": seq_to - 1,
+                                    "to_seq": seq_to,
+                                    "receipt_id": receipt.receipt_id if receipt else "",
+                                },
+                                sort_keys=True,
+                            ),
+                        )
+                        self._pipeline_touch(pipeline, marker)
+                    await pipeline.execute()
+                return receipt
+            except WatchError:
+                continue
+        raise RuntimeError("turn_commit_concurrency_limit")
 
     async def queue_segment_archive(
         self,
@@ -283,68 +709,14 @@ class SessionRepository:
         *,
         reason: str,
         outbox: PersistenceOutbox,
-    ) -> dict[str, object] | None:
-        """Freeze the current transcript range and durably enqueue its archive."""
-
-        meta_key = self._meta_key(thread_id)
-        meta = await self.redis.hgetall(meta_key)
-        archived_to = int(meta.get("archived_seq_to", "0") or 0)
-        message_seq_to = int(await self.redis.llen(self._key(thread_id)))
-        if message_seq_to <= archived_to:
-            return None
-        chunk_no = int(meta.get("next_chunk_no", "1") or 1)
-        session_id = str(meta.get("session_id") or thread_id.rsplit(":", 1)[-1])
-        chunk_id = f"{session_id}:{chunk_no:04d}"
-        payload: dict[str, object] = {
-            "thread_id": thread_id,
-            "message_seq_from": archived_to + 1,
-            "message_seq_to": message_seq_to,
-            "chunk_no": chunk_no,
-            "chunk_id": chunk_id,
-            "reason": reason,
-        }
-        job = OutboxJob(
-            job_id=f"segment-archive:{chunk_id}",
-            kind="segment_archive",
-            payload=payload,
+        lock_token: str | None = None,
+    ):
+        """The existing public entry point now performs a safe v2 freeze."""
+        return await self.freeze_segment(
+            thread_id, reason=reason, outbox=outbox, lock_token=lock_token
         )
-        async with self.redis.pipeline(transaction=True) as pipeline:
-            pipeline.hset(
-                meta_key,
-                mapping={
-                    "archived_seq_to": str(message_seq_to),
-                    "last_archived_chunk_id": chunk_id,
-                    "next_chunk_no": str(chunk_no + 1),
-                    "archive_status": "queued",
-                },
-            )
-            self._pipeline_touch(pipeline, meta_key)
-            outbox.enqueue(pipeline, job)
-            await pipeline.execute()
-        return payload
 
     # Mark segment archive completed.
-    async def mark_segment_archive_completed(
-        self, thread_id: str, *, chunk_id: str
-    ) -> None:
-        script = """
-        if redis.call('hget', KEYS[1], 'last_archived_chunk_id') == ARGV[1] then
-            redis.call('hset', KEYS[1], 'archive_status', 'committed')
-            if ARGV[2] ~= '0' then redis.call('expire', KEYS[1], ARGV[2]) end
-            return 1
-        end
-        return 0
-        """
-        await self.redis.eval(
-            script,
-            1,
-            self._meta_key(thread_id),
-            chunk_id,
-            self.ttl_seconds
-            if getattr(self.lifecycle, "retention_cleanup_enabled", True)
-            else 0,
-        )
-
     # Produce current thread for conversation persistence.
     async def current_thread(self, conversation_id: str) -> str | None:
         thread_id = await self.redis.get(self._active_key(conversation_id))
@@ -387,6 +759,11 @@ class SessionRepository:
                     "conversation_id": conversation_id,
                     "next_chunk_no": "1",
                     "archived_seq_to": "0",
+                    "schema_version": "v2",
+                    "epoch": uuid.uuid4().hex,
+                    "segment_state": "OPEN",
+                    "active_segment_no": "1",
+                    "window_start_seq": "1",
                 },
             )
             self._pipeline_touch(pipeline, self._meta_key(thread_id))
@@ -515,10 +892,14 @@ class SessionRepository:
         message_seq_to: int,
         chunk_no: int,
         chunk_id: str,
+        epoch: str | None = None,
     ) -> bool:
         """CAS the archive cursor after the immutable archive record is durable."""
 
         script = """
+        if ARGV[6] ~= '' and redis.call('hget', KEYS[1], 'epoch') ~= ARGV[6] then
+            return 0
+        end
         local current = tonumber(redis.call('hget', KEYS[1], 'archived_seq_to') or '0')
         if current ~= tonumber(ARGV[1]) then
             return 0
@@ -543,6 +924,7 @@ class SessionRepository:
                 self.ttl_seconds
                 if getattr(self.lifecycle, "retention_cleanup_enabled", True)
                 else 0,
+                epoch or "",
             )
         )
 

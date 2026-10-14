@@ -168,9 +168,44 @@ class Topology2Repository:
                 "platform_family": host.platform, "asset_id": host.asset,
                 "identity": {"aliases": list(host.aliases),
                              "product_uuid": host.hardware.server.product_uuid if host.hardware.server else "",
+                             "serial": host.hardware.server.serial if host.hardware.server else "",
                              "ipv4": sorted(ip for ip in addresses if ":" not in ip)},
                 "locators": locators,
                 "generation": resident.generation}
+
+    async def resolve_history_reference(self, reference: dict[str, Any]) -> dict[str, Any]:
+        """Re-resolve historical identity against the current graph, without replaying observations."""
+        if not self.ready:
+            return {"status": "unavailable", "error": "topology2_unavailable"}
+        resident = self.capture()
+        locators = reference.get("locators", {})
+        if reference.get("entity_kind") == "monitoring_target":
+            name = locators.get("name", reference.get("reference", ""))
+            targets = [t for t in resident.snapshot.monitoring_targets.values()
+                       if t.name.casefold() == str(name).casefold()]
+            if len(targets) == 1:
+                return {"status": "verified", "canonical_name": targets[0].name,
+                        "generation": resident.generation, "historical": True}
+            return {"status": "not_found", "generation": resident.generation}
+        # Strong hardware identities survive a graph rebuild or a rename. A name
+        # alone must not silently bind an old physical host to replacement hardware.
+        strong = [str(locators[key]) for key in ("product_uuid", "serial") if locators.get(key)]
+        candidates = None
+        for value in strong:
+            matches = set(self.resolve_reference(value))
+            candidates = matches if candidates is None else candidates & matches
+        if not strong:
+            if reference.get("graph_generation") != resident.generation:
+                return {"status": "unverified", "error": "historical_identity_requires_confirmation",
+                        "generation": resident.generation}
+            asset = reference.get("asset_id")
+            candidates = {asset} if asset in resident.snapshot.hosts else set()
+        if len(candidates or ()) != 1:
+            return {"status": "ambiguous" if candidates else "not_found",
+                    "generation": resident.generation}
+        result = await self.resolve_host_identity(next(iter(candidates)))
+        result["historical"] = True
+        return result
 
     async def is_known_host_reference(self, selector: str) -> bool:
         return self.ready and len(self.resolve_reference(selector)) == 1

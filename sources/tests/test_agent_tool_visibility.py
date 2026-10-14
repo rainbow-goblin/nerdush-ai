@@ -1,4 +1,4 @@
-"""The active executor exposes one data tool and optional public search."""
+"""The active executor exposes infrastructure, public search and scoped history."""
 from __future__ import annotations
 
 import os
@@ -18,13 +18,14 @@ def _container():
 
 def test_model_visible_tools_are_the_configured_query_tools():
     agent = _container().agent
-    assert [tool.name for tool in agent.model_tools] == ["search_web", "query_infrastructure"]
+    assert [tool.name for tool in agent.model_tools] == ["search_conversation_segments", "get_conversation_segment", "search_web", "query_infrastructure"]
 
 
 def test_no_hidden_collector_or_delegation_tools_are_wired_to_e0():
     agent = _container().agent
     assert set(agent._tools_by_name) == {
         "query_infrastructure", "search_web",
+        "search_conversation_segments", "get_conversation_segment",
     }
     assert not hasattr(agent, "topology_repository")
     assert not hasattr(agent, "collector_registry")
@@ -34,6 +35,7 @@ def test_cli_reports_the_same_active_tool_surface():
     catalog = describe_tools(_container().agent)
     assert {item["name"] for item in catalog if item["llm_visible"]} == {
         "query_infrastructure", "search_web",
+        "search_conversation_segments", "get_conversation_segment",
     }
     assert all(not item["llm_visible"] for item in catalog if item["name"] in {
         "query_topology", "query_monitoring_problems", "query_livestatus",

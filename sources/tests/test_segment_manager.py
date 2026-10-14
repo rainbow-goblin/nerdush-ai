@@ -1,114 +1,60 @@
+"""Real v2 transactions, lifecycle, reducer and history contracts (Redis Lua)."""
+
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from fakeredis.aioredis import FakeRedis
 
-from langchain_core.messages import AIMessage, HumanMessage
-
+from nerdush.agent.runtime_context import AgentRuntimeContext
+from nerdush.agent.segment_tools import build_conversation_segment_tools
 from nerdush.config import ConversationSegmentSettings, SessionLifecycleSettings
-from nerdush.context_budget import InputBudget
-from nerdush.memory.conversation_segments import SegmentSummary, build_passport
-from nerdush.memory.segment_manager import ConversationSegmentManager
+from nerdush.memory.conversation_segments import (
+    ConversationEventDraft,
+    ConversationSegmentStore,
+    SegmentConflictError,
+    SegmentSummary,
+    SessionPassportStore,
+    SummaryBase,
+    build_passport,
+    reduce_passports,
+)
+from nerdush.memory.outbox import PersistenceOutbox, PersistenceWorker, OutboxJob
+from nerdush.memory.segment_manager import (
+    ConversationSegmentManager,
+    SessionLifecycleRace,
+)
 from nerdush.memory.session_records import SessionMessageRecord
+from nerdush.memory.sessions import SessionRepository
+
+pytestmark = pytest.mark.asyncio
 
 
-# Set up the test scenario for records.
-def _records():
-    return [
-        SessionMessageRecord(id="m1", seq=1, role="user", content="hello", created_at=10),
-        SessionMessageRecord(id="m2", seq=2, role="assistant", content="hi", created_at=11),
-    ]
-
-
-# Regression case: retry after archive write does not resummarize.
-def test_retry_after_archive_write_does_not_resummarize() -> None:
-    records = _records()
-    passport = build_passport(
-        records=records,
-        tenant_id="telegram",
-        user_id="42",
-        session_id="sess",
-        thread_id="telegram:1:0:42:sess",
-        chunk_no=1,
-        close_reason="context_budget",
-        summary=SegmentSummary(title="Greeting", summary="A greeting."),
-        summary_origin="local_llm",
-        archive_status="complete",
-    )
-    sessions = SimpleNamespace(
-        acquire_lifecycle_lock=AsyncMock(return_value=True),
-        release_lifecycle_lock=AsyncMock(),
-        renew_lifecycle_lock=AsyncMock(return_value=True),
-        current_thread=AsyncMock(return_value="telegram:1:0:42:sess"),
-        metadata=AsyncMock(
-            return_value={
-                "conversation_id": "telegram:1:0:42",
-                "session_id": "sess",
-                "archived_seq_to": "0",
-                "next_chunk_no": "1",
-            }
-        ),
-        load_records=AsyncMock(return_value=records),
-        commit_segment_archive=AsyncMock(return_value=True),
-    )
-    store = SimpleNamespace(get=AsyncMock(return_value=passport))
-    summarizer = SimpleNamespace(summarize=AsyncMock())
-    manager = ConversationSegmentManager(
-        sessions=sessions,
-        store=store,
-        summarizer=summarizer,
-        settings=ConversationSegmentSettings(),
-        lifecycle=SessionLifecycleSettings(),
-    )
-
-    result = asyncio.run(
-        manager.archive_open_segment(
-            "telegram:1:0:42:sess", reason="context_budget"
+async def system():
+    raw, vectors = FakeRedis(decode_responses=True), FakeRedis()
+    settings = ConversationSegmentSettings(automatic_retrieval_k=0)
+    lifecycle = SessionLifecycleSettings(retention_cleanup_enabled=False)
+    sessions = SessionRepository(raw, ttl_seconds=3600, lifecycle=lifecycle)
+    embeddings = SimpleNamespace(
+        descriptor=lambda **_: SimpleNamespace(
+            index_suffix="test-embedding", identity="test", dimensions=2
         )
     )
-
-    assert result.chunk_id == "sess:0001"
-    summarizer.summarize.assert_not_awaited()
-    sessions.commit_segment_archive.assert_awaited_once()
-
-
-# Regression case: summarizer failure fallback can still be archived.
-def test_summarizer_failure_fallback_can_still_be_archived() -> None:
-    records = _records()
-    sessions = SimpleNamespace(
-        acquire_lifecycle_lock=AsyncMock(return_value=True),
-        release_lifecycle_lock=AsyncMock(),
-        renew_lifecycle_lock=AsyncMock(return_value=True),
-        current_thread=AsyncMock(return_value="telegram:1:0:42:sess"),
-        metadata=AsyncMock(
-            return_value={
-                "conversation_id": "telegram:1:0:42",
-                "session_id": "sess",
-                "archived_seq_to": "0",
-                "next_chunk_no": "1",
-            }
-        ),
-        load_records=AsyncMock(return_value=records),
-        commit_segment_archive=AsyncMock(return_value=True),
+    store = ConversationSegmentStore(
+        vectors, embeddings, settings, canonical_redis=raw, sessions=sessions
     )
-    stored = []
-
-    # Set up the test scenario for upsert.
-    async def upsert(passport, raw):
-        stored.append((passport, raw))
-        return passport
-
-    store = SimpleNamespace(get=AsyncMock(return_value=None), upsert=upsert)
+    passports = SessionPassportStore(vectors, embeddings, settings, canonical_redis=raw)
+    outbox = PersistenceOutbox(raw, done_ttl_seconds=3600)
     summarizer = SimpleNamespace(
         summarize=AsyncMock(
             return_value=(
                 SegmentSummary(
-                    title="hello",
-                    summary="Summary backend unavailable. Use raw transcript.",
+                    title="Conversation", summary="Referenced conversation."
                 ),
-                "deterministic_fallback",
-                "summary_unavailable",
+                "test_llm",
+                "complete",
             )
         )
     )
@@ -116,158 +62,468 @@ def test_summarizer_failure_fallback_can_still_be_archived() -> None:
         sessions=sessions,
         store=store,
         summarizer=summarizer,
-        settings=ConversationSegmentSettings(),
-        lifecycle=SessionLifecycleSettings(),
+        settings=settings,
+        lifecycle=lifecycle,
+        session_passport_store=passports,
+        outbox=outbox,
+    )
+    conversation = "telegram:1:0:42"
+    thread = await sessions.new_thread(conversation)
+    return SimpleNamespace(
+        raw=raw,
+        vectors=vectors,
+        settings=settings,
+        sessions=sessions,
+        store=store,
+        passports=passports,
+        outbox=outbox,
+        manager=manager,
+        summarizer=summarizer,
+        thread=thread,
+        conversation=conversation,
     )
 
-    result = asyncio.run(
-        manager.archive_open_segment(
-            "telegram:1:0:42:sess", reason="explicit_end"
+
+async def turn(s, number, user=None):
+    await s.sessions.persist_turn(
+        s.thread,
+        user or f"question {number}",
+        f"answer {number}",
+        context_state={},
+        request_id=f"request-{number}",
+    )
+
+
+async def freeze(s):
+    return await s.sessions.freeze_segment(
+        s.thread, reason="context_budget", outbox=s.outbox
+    )
+
+
+async def test_freeze_ready_switch_preserves_entire_tail_and_fixed_capsule():
+    s = await system()
+    for number in range(4):
+        await turn(s, number)
+    job = await freeze(s)
+    meta = await s.sessions.metadata(s.thread)
+    assert meta["archived_seq_to"] == "0" and meta["window_start_seq"] == "1"
+    assert meta["segment_state"] == "FREEZING"
+    assert await freeze(s) == job
+    assert await s.raw.xlen(s.outbox.STREAM_KEY) == 1
+    for number in range(4, 9):
+        await turn(s, number)
+    await s.manager.process_segment_archive(job)
+    assert (await s.sessions.metadata(s.thread))["segment_state"] == "READY"
+    assert len(await s.manager.working_messages(s.thread)) == 18
+    assert await s.sessions.switch_segment(s.thread, overlap_turns=1)
+    assert [m.content for m in await s.manager.working_messages(s.thread)] == [
+        text for n in range(3, 9) for text in (f"question {n}", f"answer {n}")
+    ]
+    switched = await s.sessions.metadata(s.thread)
+    assert switched["last_freeze_seq"] == "8" and switched["last_switch_seq"] == "18"
+    await turn(s, 9)
+    assert (await s.sessions.metadata(s.thread))["active_capsule"] == switched[
+        "active_capsule"
+    ]
+    assert len(await s.manager.working_messages(s.thread)) == 14
+    await s.manager.process_segment_archive(job)
+    assert (await s.sessions.metadata(s.thread))["segment_state"] == "OPEN"
+    assert s.summarizer.summarize.await_count == 1
+
+
+async def test_extraction_failure_keeps_raw_window_and_retries_same_range():
+    s = await system()
+    await turn(s, 1)
+    s.summarizer.summarize.return_value = (
+        SegmentSummary(title="Unavailable", summary="Use source"),
+        "deterministic_fallback",
+        "summary_unavailable",
+    )
+    job = await freeze(s)
+    with pytest.raises(RuntimeError, match="retry_pending"):
+        await s.manager.process_segment_archive(job)
+    assert (await s.sessions.metadata(s.thread))["segment_state"] == "FREEZING"
+    assert len(await s.manager.working_messages(s.thread)) == 2
+    assert (await s.store.get(job["chunk_id"])).archive_status == "summary_unavailable"
+    s.summarizer.summarize.return_value = (
+        SegmentSummary(title="Available", summary="hello"),
+        "test_llm",
+        "complete",
+    )
+    await s.manager.process_segment_archive(job)
+    assert (await s.sessions.metadata(s.thread))["segment_state"] == "READY"
+    assert (await s.store.get(job["chunk_id"])).revision == 2
+
+
+async def test_old_epoch_and_v1_jobs_cannot_publish_or_move_cursor():
+    s = await system()
+    await turn(s, 1)
+    job = await freeze(s)
+    await s.manager.process_segment_archive({**job, "epoch": "obsolete"})
+    await s.manager.process_segment_archive({**job, "schema_version": "v1"})
+    assert await s.store.get(job["chunk_id"]) is None
+    assert (await s.sessions.metadata(s.thread))["archived_seq_to"] == "0"
+    s.summarizer.summarize.assert_not_awaited()
+
+
+async def test_request_retry_is_atomic_and_lease_is_fenced():
+    s = await system()
+    await asyncio.gather(*(turn(s, 1) for _ in range(3)))
+    records = await s.sessions.load_records(s.thread)
+    assert len(records) == 2
+    assert tuple(r.id for r in records) == s.sessions.message_ids(s.thread, "request-1")
+    assert (
+        await s.sessions.completed_turn(s.thread, "request-1", "question 1")
+        == "answer 1"
+    )
+    with pytest.raises(ValueError, match="other_input"):
+        await turn(s, 1, "different")
+    with pytest.raises(RuntimeError, match="lease_lost"):
+        await s.sessions.persist_turn(
+            s.thread,
+            "another",
+            "answer",
+            context_state={},
+            request_id="lost",
+            lock_token="expired-token",
         )
+    assert len(await s.sessions.load_records(s.thread)) == 2
+
+
+async def test_huge_unicode_pages_reconstruct_exact_source_and_reject_cursor_scope():
+    s = await system()
+    source = 'Ошибка 😺 שלום \\"/dev/da7"\n' * 9000
+    await turn(s, 1, source)
+    cursor, pieces = None, []
+    while True:
+        page = await s.sessions.read_message_page(
+            s.thread,
+            from_seq=1,
+            to_seq=1,
+            cursor=cursor,
+            max_tokens=512,
+            chars_per_token=3,
+            source_hash="frozen-hash",
+        )
+        assert len(json.dumps(page, ensure_ascii=False)) <= 1536
+        pieces.extend(row["content"] for row in page["messages"])
+        if page["complete"]:
+            break
+        assert page["next_cursor"] and page["next_cursor"] != cursor
+        cursor = page["next_cursor"]
+    assert "".join(pieces) == source
+    with pytest.raises(ValueError, match="scope"):
+        await s.sessions.read_message_page(
+            "telegram:other:0:42:session",
+            from_seq=1,
+            to_seq=1,
+            cursor=cursor,
+            max_tokens=512,
+            source_hash="frozen-hash",
+        )
+    with pytest.raises(ValueError):
+        await s.sessions.read_message_page(
+            s.thread, from_seq=1, to_seq=1, cursor="invalid!", max_tokens=512
+        )
+
+
+async def test_canonical_archive_survives_embedding_failure_and_route_change():
+    s = await system()
+    await turn(s, 1, "Use /dev/da7 on 192.0.2.7")
+    job = await freeze(s)
+    await s.manager.process_segment_archive(job)
+    p = await s.store.get(job["chunk_id"])
+    assert not await s.store._project(p)
+    s.store.embeddings.descriptor = lambda **_: SimpleNamespace(
+        index_suffix="new-embedding", identity="new", dimensions=4
     )
+    assert (await s.store.get(job["chunk_id"])).content_hash == p.content_hash
+    results = await s.store.search(
+        "/dev/da7",
+        tenant_id="telegram",
+        user_id="42",
+        session_id=p.session_id,
+        conversation_id=s.conversation,
+    )
+    assert results[0].chunk_id == p.chunk_id
+    assert "transcript_json" not in await s.raw.hgetall(s.store._key(p.chunk_id))
+    changed = await s.sessions.load_records(s.thread)
+    changed[0].content = "changed source"
+    with pytest.raises(SegmentConflictError):
+        await s.store.upsert(p, changed)
 
-    assert result.archive_status == "summary_unavailable"
-    assert stored[0][1] == records
-    assert stored[0][0].resolution_state == "unknown"
 
-
-# Regression case: background archive uses frozen range and is idempotent.
-def test_background_archive_uses_frozen_range_and_is_idempotent() -> None:
-    records = _records()
-    thread_id = "telegram:1:0:42:sess"
-    passport = build_passport(
-        records=records,
+def passport(number, seq, draft, previous=None):
+    record = SessionMessageRecord(
+        id=f"m{seq}", seq=seq, role="user", content=draft.text, created_at=seq
+    )
+    return build_passport(
+        records=[record],
         tenant_id="telegram",
         user_id="42",
         session_id="sess",
-        thread_id=thread_id,
+        thread_id="telegram:1:0:42:sess",
+        chunk_no=number,
+        close_reason="context_budget",
+        summary=SummaryBase(title="State", summary="State", events=[draft]),
+        summary_origin="test",
+        archive_status="complete",
+        previous=previous,
+    )
+
+
+async def test_reducer_conflicts_corrections_provenance_and_revision():
+    a = passport(
+        1,
+        1,
+        ConversationEventDraft(
+            kind="constraint",
+            text="Use Python",
+            subject="language",
+            status="active",
+            message_seqs=[1],
+        ),
+    )
+    state = reduce_passports([a])
+    b = passport(
+        2,
+        2,
+        ConversationEventDraft(
+            kind="constraint",
+            text="Use Rust",
+            subject="language",
+            status="active",
+            message_seqs=[2],
+        ),
+        state,
+    )
+    conflicted = reduce_passports([a, b], state)
+    assert len(conflicted.conflicts) == 1
+    assert {e.status for e in conflicted.events} == {"conflicting"}
+    c = passport(
+        3,
+        3,
+        ConversationEventDraft(
+            kind="constraint",
+            text="Use Go instead",
+            subject="language",
+            status="active",
+            message_seqs=[3],
+            supersedes=[e.event_id for e in conflicted.events],
+        ),
+        conflicted,
+    )
+    corrected = reduce_passports([a, b, c], conflicted)
+    assert [e.status for e in corrected.events] == [
+        "superseded",
+        "superseded",
+        "active",
+    ]
+    assert corrected.conflicts == [] and corrected.revision == 3
+    assert reduce_passports([a, b, c], corrected).revision == 3
+    assert reduce_passports([a, b, c]).events == corrected.events
+    assert corrected.events[-1].message_refs[0].message_id == "m3"
+    with pytest.raises(ValueError, match="gap"):
+        reduce_passports([a, c])
+
+
+async def test_unknown_refs_and_assistant_proposals_are_not_confirmed():
+    row = SessionMessageRecord(
+        id="assistant", seq=1, role="assistant", content="I deployed it", created_at=1
+    )
+    p = build_passport(
+        records=[row],
+        tenant_id="t",
+        user_id="u",
+        session_id="s",
+        thread_id="t:1:u:s",
         chunk_no=1,
         close_reason="context_budget",
-        summary=SegmentSummary(title="Greeting", summary="A greeting."),
-        summary_origin="local_llm",
+        summary=SummaryBase(
+            title="t",
+            summary="s",
+            events=[
+                ConversationEventDraft(
+                    kind="action", text="Deployed", status="completed", message_seqs=[1]
+                ),
+                ConversationEventDraft(
+                    kind="decision",
+                    text="Use Rust",
+                    status="active",
+                    message_seqs=[999],
+                ),
+            ],
+        ),
+        summary_origin="test",
         archive_status="complete",
     )
-    sessions = SimpleNamespace(
-        load_records=AsyncMock(return_value=records),
-        metadata=AsyncMock(
-            return_value={
-                "conversation_id": "telegram:1:0:42",
-                "session_id": "sess",
-            }
+    assert p.events[0].status == "proposed" and p.archive_status == "partial"
+    assert p.extraction_errors == ["unknown_event_message_reference"]
+
+
+async def test_close_is_nonblocking_resume_validates_and_old_finalizer_cannot_close():
+    s = await system()
+    await turn(s, 1)
+    assert not await s.manager.resume_session(s.conversation, "unknown")
+    assert await s.sessions.current_thread(s.conversation) == s.thread
+    assert await s.manager.close_session(s.conversation) == s.thread
+    s.summarizer.summarize.assert_not_awaited()
+    assert await s.sessions.current_thread(s.conversation) is None
+    jobs = await s.raw.xrange(s.outbox.STREAM_KEY)
+    payload = json.loads(jobs[0][1]["payload"])
+    await s.manager.process_session_finalize(payload)
+    session_id = s.thread.rsplit(":", 1)[-1]
+    assert (await s.passports.get(session_id)).closed
+    assert await s.manager.resume_session(s.conversation, session_id)
+    await turn(s, 2)
+    await s.manager.process_session_finalize(payload)
+    assert not (await s.passports.get(session_id)).closed
+    assert (await s.sessions.metadata(s.thread))["state"] == "active"
+
+
+async def test_history_tools_enforce_chat_scope_before_read_and_return_exact_messages():
+    s = await system()
+    await turn(s, 1, "Exact command: zpool status -v")
+    job = await freeze(s)
+    await s.manager.process_segment_archive(job)
+    tools = build_conversation_segment_tools(
+        s.store, s.sessions, s.passports, s.settings
+    )
+    context = AgentRuntimeContext(
+        "telegram", "42", s.thread.rsplit(":", 1)[-1], s.thread
+    )
+    read = tools[1].coroutine
+    response = json.loads(
+        await read(chunk_id=job["chunk_id"], runtime=SimpleNamespace(context=context))
+    )
+    assert response["messages"][0]["content"] == "Exact command: zpool status -v"
+    denied = await read(
+        chunk_id=job["chunk_id"],
+        runtime=SimpleNamespace(
+            context=AgentRuntimeContext(
+                "telegram",
+                "42",
+                context.session_id,
+                "telegram:2:0:42:" + context.session_id,
+            )
         ),
-        mark_segment_archive_completed=AsyncMock(),
     )
-    store = SimpleNamespace(get=AsyncMock(return_value=passport), upsert=AsyncMock())
-    summarizer = SimpleNamespace(summarize=AsyncMock())
-    manager = ConversationSegmentManager(
-        sessions=sessions,
-        store=store,
-        summarizer=summarizer,
-        settings=ConversationSegmentSettings(),
-        lifecycle=SessionLifecycleSettings(),
-    )
-    payload = {
-        "thread_id": thread_id,
-        "message_seq_from": 1,
-        "message_seq_to": 2,
-        "chunk_no": 1,
-        "chunk_id": "sess:0001",
-        "reason": "context_budget",
-    }
-
-    asyncio.run(manager.process_segment_archive(payload))
-
-    sessions.load_records.assert_awaited_once_with(thread_id, 0, 1)
-    summarizer.summarize.assert_not_awaited()
-    store.upsert.assert_not_awaited()
-    sessions.mark_segment_archive_completed.assert_awaited_once_with(
-        thread_id,
-        chunk_id="sess:0001",
-    )
+    assert "not found" in denied
 
 
-# Regression case: rollover queues l3 archive without waiting for summary.
-def test_rollover_queues_l3_archive_without_waiting_for_summary() -> None:
-    thread_id = "telegram:1:0:42:sess"
-    sessions = SimpleNamespace(
-        metadata=AsyncMock(
-            return_value={
-                "conversation_id": "telegram:1:0:42",
-                "session_id": "sess",
-            }
-        ),
-        queue_segment_archive=AsyncMock(return_value={"chunk_id": "sess:0001"}),
-    )
-    store = SimpleNamespace(session_chunks=AsyncMock(return_value=[]))
-    summarizer = SimpleNamespace(summarize=AsyncMock())
-    outbox = SimpleNamespace()
-    settings = ConversationSegmentSettings(
-        automatic_retrieval_k=0,
-        rollover_utilization_ratio=0.5,
-        overlap_turns=1,
-        chars_per_token=1.0,
-    )
-    manager = ConversationSegmentManager(
-        sessions=sessions,
-        store=store,
-        summarizer=summarizer,
-        settings=settings,
-        lifecycle=SessionLifecycleSettings(),
-        outbox=outbox,
-    )
-    current = [
-        HumanMessage(content="x" * 80),
-        AIMessage(content="y" * 80),
-    ]
-    budget = InputBudget(
-        model_context_length=240,
-        system_prompt_tokens=0,
-        tool_schema_tokens=0,
-        max_output_tokens=0,
-        tool_result_reserve_tokens=0,
-        safety_margin_tokens=0,
-    )
+async def test_worker_renews_long_handler_and_rejects_duplicate_delivery():
+    s = await system()
+    await s.outbox.ensure_group()
+    async with s.raw.pipeline() as pipe:
+        s.outbox.enqueue(pipe, OutboxJob("long-job", "slow", {}))
+        s.outbox.enqueue(pipe, OutboxJob("long-job", "slow", {}))
+        await pipe.execute()
+    entered, release, calls = asyncio.Event(), asyncio.Event(), []
 
-    prepared = asyncio.run(
-        manager.prepare(
-            thread_id,
-            "next",
-            current_messages=current,
-            dynamic_context="",
-            budget=budget,
-        )
-    )
+    async def handler(_):
+        calls.append(True)
+        entered.set()
+        await release.wait()
 
-    assert prepared.rolled_over is True
-    sessions.queue_segment_archive.assert_awaited_once_with(
-        thread_id,
-        reason="context_budget",
-        outbox=outbox,
+    first = PersistenceWorker(
+        s.outbox,
+        {"slow": handler},
+        batch_size=1,
+        reclaim_idle_seconds=1,
+        max_attempts=3,
     )
-    summarizer.summarize.assert_not_awaited()
+    other = PersistenceWorker(
+        s.outbox,
+        {"slow": handler},
+        batch_size=1,
+        reclaim_idle_seconds=1,
+        max_attempts=3,
+    )
+    task = asyncio.create_task(first.run_once())
+    await entered.wait()
+    await asyncio.sleep(1.1)
+    stats = await other.run_once()
+    assert stats["completed"] == 0 and len(calls) == 1
+    release.set()
+    assert (await task)["completed"] == 1
 
 
-@pytest.mark.parametrize("has_archive", [False, True])
-def test_prepare_searches_only_when_session_archive_exists(has_archive):
-    """Empty sessions avoid embedding; archived sessions keep scoped retrieval."""
-    passport = build_passport(records=_records(), tenant_id="telegram", user_id="42",
-        session_id="sess", thread_id="telegram:1:0:42:sess", chunk_no=1,
-        close_reason="context_budget", summary=SegmentSummary(title="Greeting", summary="hello"),
-        summary_origin="local_llm", archive_status="complete")
-    sessions = SimpleNamespace(metadata=AsyncMock(return_value={"session_id": "sess"}))
-    store = SimpleNamespace(session_chunks=AsyncMock(return_value=[passport] if has_archive else []),
-        search=AsyncMock(return_value=[passport]))
-    manager = ConversationSegmentManager(sessions=sessions, store=store, summarizer=SimpleNamespace(),
-        settings=ConversationSegmentSettings(automatic_retrieval_k=3), lifecycle=SessionLifecycleSettings())
-    budget = InputBudget(model_context_length=196608, system_prompt_tokens=0, tool_schema_tokens=0,
-        max_output_tokens=0, tool_result_reserve_tokens=0, safety_margin_tokens=0)
-    prepared = asyncio.run(manager.prepare("telegram:1:0:42:sess", "hello",
-        current_messages=[], dynamic_context="", budget=budget))
-    assert prepared.messages[-1].content == "hello"
-    if has_archive:
-        store.search.assert_awaited_once_with("hello", tenant_id="telegram", user_id="42",
-            session_id="sess", limit=3)
-        assert "Greeting" in prepared.retrieval_context
-    else:
-        store.search.assert_not_awaited()
-        assert prepared.catalog_context == prepared.retrieval_context == ""
+async def test_lost_session_lease_cancels_writer():
+    s = await system()
+    s.manager.lifecycle = SimpleNamespace(session_lock_seconds=0.3)
+    s.sessions.acquire_lifecycle_lock = AsyncMock(return_value=True)
+    s.sessions.renew_lifecycle_lock = AsyncMock(return_value=False)
+    s.sessions.release_lifecycle_lock = AsyncMock()
+    with pytest.raises(SessionLifecycleRace, match="lease_lost"):
+        async with s.manager.session_operation(s.thread):
+            await asyncio.sleep(1)
+
+
+async def test_failed_job_lease_cancels_handler_without_ack():
+    s = await system()
+    await s.outbox.ensure_group()
+    async with s.raw.pipeline() as pipe:
+        s.outbox.enqueue(pipe, OutboxJob("lost-job", "slow", {}))
+        await pipe.execute()
+    s.outbox.renew_job_lease = AsyncMock(return_value=False)
+    cancelled = asyncio.Event()
+
+    async def handler(_):
+        try:
+            await asyncio.sleep(2)
+        finally:
+            cancelled.set()
+
+    worker = PersistenceWorker(
+        s.outbox,
+        {"slow": handler},
+        batch_size=1,
+        reclaim_idle_seconds=1,
+        max_attempts=3,
+    )
+    stats = await worker.run_once()
+    assert stats["retried"] == 1 and stats["completed"] == 0
+    assert cancelled.is_set() and not await s.outbox.already_completed("lost-job")
+
+
+async def test_scoped_reset_excludes_other_conversations_and_infrastructure():
+    from scripts.reset_conversation_memory import collect_reset_keys
+
+    s = await system()
+    await turn(s, 1)
+    await s.manager.process_segment_archive(await freeze(s))
+    other = await s.sessions.new_thread("telegram:2:0:42")
+    await s.raw.set("nerdush:semantic-cache:unrelated", "keep")
+    await s.vectors.set("nerdush:topology:unrelated", "keep")
+    memory = FakeRedis(decode_responses=True)
+    clients = SimpleNamespace(sessions=s.raw, vectors=s.vectors, memory=memory)
+    threads, plan = await collect_reset_keys(
+        clients,
+        SimpleNamespace(agent=SimpleNamespace(conversation_segments=s.settings)),
+        s.conversation,
+    )
+    assert threads == [s.thread]
+    for name, keys in plan.items():
+        if keys:
+            await getattr(clients, name).delete(*keys)
+    assert await s.raw.get("nerdush:semantic-cache:unrelated") == "keep"
+    assert await s.vectors.get("nerdush:topology:unrelated") == b"keep"
+    assert await s.sessions.current_thread("telegram:2:0:42") == other
+    assert not await s.raw.exists(s.sessions._key(s.thread))
+
+
+async def test_automatic_retrieval_includes_bounded_raw_page_for_precise_question():
+    from nerdush.memory.segment_manager import session_identity
+    s = await system()
+    source = "large conversation data " * 3000
+    await turn(s, 1, source)
+    await s.manager.process_segment_archive(await freeze(s))
+    s.settings.automatic_retrieval_k = 3
+    payload = await s.manager._automatic_retrieval(user_text="What did we say earlier?",
+        identity=session_identity(s.thread, await s.sessions.metadata(s.thread)))
+    response = json.loads(payload)
+    assert response["source_excerpts"]
+    assert response["source_excerpts"][0]["messages"][0]["content"] == source[:
+        response["source_excerpts"][0]["messages"][0]["end_char"]]
+    assert response["source_excerpts"][0]["next_cursor"]
+    assert len(payload) <= s.settings.continuity.max_raw_excerpt_tokens * s.settings.chars_per_token

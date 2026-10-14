@@ -1,6 +1,15 @@
 # Nerdush AI
 
-Version **1.0.105** reads infrastructure inventory directly from the resident
+Version **1.1.01** adds conversation continuity with a single raw transcript,
+source-linked segment events and one revisioned session projection. The existing
+history tools now participate in the model loop. Segment replacement waits for
+a verified capsule and preserves all messages written after the freeze.
+The unused L2 profile and investigation workspace have been removed.
+See [release 1.1.01](sources/docs/releases/1.1.01.md),
+[the revised plan](sources/docs/plans/1.1.01.md) and
+[memory ownership and recovery](sources/docs/conversation-segment-memory.md).
+
+Infrastructure inventory is read directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 

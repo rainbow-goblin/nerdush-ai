@@ -50,7 +50,6 @@ def build_telegram_application(container: Container) -> Application:
         await container.redis.ping()
         await container.topology2.initialize()
         await container.agent.initialize()
-        await container.conversation_segments.ensure_index()
         persistence = container.settings.agent.persistence
         if persistence.enabled:
             await container.persistence_worker.initialize()

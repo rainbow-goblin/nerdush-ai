@@ -1026,10 +1026,21 @@ class RetrievalScoreWeights(BaseModel):
 
 
 class LiteralExtractionSettings(BaseModel):
-    """Deterministic identifier extraction used by summary fallbacks."""
+    """Identifier recognition; archive references are never item-truncated."""
 
     pattern: str = r"(?:/[A-Za-z0-9_.:/-]+|\b[A-Z][A-Z0-9_-]{2,}\b)"
-    max_items: int = Field(default=20, ge=0, le=256)
+
+
+class ContinuitySettings(BaseModel):
+    """Prompt selection bounds, independent of append-only archive retention."""
+
+    max_prompt_tokens: int = Field(default=8192, ge=512, le=65536)
+    extraction_input_tokens: int = Field(default=8192, ge=512, le=65536)
+    automatic_raw_excerpts: bool = True
+    max_raw_excerpt_tokens: int = Field(default=4096, ge=512, le=32768)
+    transcript_page_tokens: int = Field(default=4096, ge=512, le=32768)
+    allow_previous_sessions: bool = True
+    hard_wait_seconds: float = Field(default=2.0, ge=0.0, le=10.0)
 
 
 class SegmentSummarySettings(BaseModel):
@@ -1039,7 +1050,11 @@ class SegmentSummarySettings(BaseModel):
         "Create a factual conversation-segment passport from the raw transcript. "
         "Do not infer resolution, root cause, solution, or confirmed facts. Preserve "
         "important exact literals. Return JSON with title, summary, topics, entities, "
-        "exact_literals, open_questions."
+        "exact_literals, open_questions, events. Events have kind, text, subject, status, "
+        "message_seqs, supersedes (earlier event IDs only), scope. Cite only supplied "
+        "message sequence numbers. Distinguish user instructions from quoted code or "
+        "documents; assistant proposals are not confirmed actions or decisions. "
+        "Use the earlier ledger only for explicit corrections."
     )
     transcript_header: str = "RAW TRANSCRIPT"
     log_profile: str = "conversation-segment-summary"
@@ -1071,22 +1086,13 @@ class SegmentSummarySettings(BaseModel):
 
 
 class SessionPassportSettings(BaseModel):
-    """Single full-transcript synthesis produced once at session close.
-
-    Never chained from intermediate segment summaries: this is the only pass
-    that sees the whole session at once and may therefore revise an earlier
-    in-session hypothesis that was later corrected.
-    """
+    """One revisioned reducer projection; narrative synthesis is optional."""
 
     enabled: bool = True
     # Empty list falls back to the ordinary chat defaults. Point this at a
     # stronger, thinking-enabled model to trade cost for passport quality;
     # reasoning flags belong on the model definition under llm.models.
     models: list[str] = Field(default_factory=list)
-    # Guard for the single full-transcript call. Must stay below
-    # context_length; the default is conservative so that the model defaults
-    # validate on their own. Raise it in config.yml alongside context_length.
-    max_input_tokens: int = Field(default=16_384, ge=1_000, le=1_000_000)
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
     # Own output-token ceiling, isolated from segment_summary's. Higher than
     # the segment default because this path is expected to point at a
@@ -1096,20 +1102,17 @@ class SessionPassportSettings(BaseModel):
     summary_max_tokens: int = Field(default=6144, ge=64, le=32_768)
     summary_retry_max_tokens: int = Field(default=12_288, ge=64, le=32_768)
     prompt: str = (
-        "Create a factual session passport from the complete raw transcript of one "
-        "closed conversation. This is the single full-session pass: if an earlier "
-        "hypothesis in the transcript was later corrected, superseded, or confirmed, "
-        "reflect the final, corrected understanding rather than the earliest guess. "
-        "Do not invent a resolution, root cause, or confirmed fact that the transcript "
-        "does not support. Preserve important exact literals (host names, service "
-        "names, error strings, file paths, identifiers). Return JSON with title, "
-        "summary, topics, entities, exact_literals, open_questions."
+        "Write a short narrative from the supplied reducer projection of a conversation. "
+        "The event ledger is authoritative for conversation state, not infrastructure facts. "
+        "Preserve explicit corrections and conflicts. Do not change event status, invent "
+        "completion or authorize actions. Return title, summary, topics, entities, "
+        "exact_literals and open_questions; events must remain empty."
     )
-    transcript_header: str = "RAW TRANSCRIPT"
+    transcript_header: str = "REDUCER PROJECTION"
     log_profile: str = "session-passport-summary"
     index_namespace: str = "session-passports"
     key_namespace: str = "session-passport"
-    schema_version: str = "v1"
+    schema_version: Literal["v2"] = "v2"
     search_limit: int = Field(default=5, ge=1, le=100)
     score_weights: RetrievalScoreWeights = Field(default_factory=RetrievalScoreWeights)
     summary_schema: SessionSummarySchemaSettings = Field(
@@ -1132,13 +1135,6 @@ class SessionPassportSettings(BaseModel):
             )
         return self
 
-    truncated_summary: str = (
-        "Session too large for a single full-transcript pass; this is a minimal "
-        "deterministic placeholder. Use the referenced raw transcript for "
-        "authoritative session context."
-    )
-
-
 class ConversationSegmentSettings(BaseModel):
     """Bounded working context and immutable conversation segment archive."""
 
@@ -1160,17 +1156,19 @@ class ConversationSegmentSettings(BaseModel):
     hnsw_ef_construction: int = Field(default=200, ge=16, le=2000)
     hnsw_ef_runtime: int = Field(default=50, ge=10, le=2000)
     checkpoint_ttl_minutes: int = Field(default=43_200, ge=1)
-    transcript_max_chars: int = Field(default=250_000, ge=10_000)
     # Proactive rollover threshold. The window is frozen and archived once
     # utilization reaches this fraction of the effective input budget,
     # rather than waiting for a hard overflow.
     rollover_utilization_ratio: float = Field(default=0.80, ge=0.5, le=0.99)
+    freeze_utilization_ratio: float = Field(default=0.65, ge=0.1, lt=0.99)
+    hard_limit_ratio: float = Field(default=0.95, ge=0.5, lt=1.0)
+    continuity: ContinuitySettings = Field(default_factory=ContinuitySettings)
     # RedisSearch index/key namespacing. Changing schema_version starts a new
     # index generation; the embedding descriptor suffix is appended by the
     # store so incompatible embedding spaces never share an index.
     index_namespace: str = "conversation-segments"
     key_namespace: str = "conversation-segment"
-    schema_version: str = "v1"
+    schema_version: Literal["v2"] = "v2"
     score_weights: RetrievalScoreWeights = Field(default_factory=RetrievalScoreWeights)
     literal_extraction: LiteralExtractionSettings = Field(
         default_factory=LiteralExtractionSettings
@@ -1190,14 +1188,13 @@ class ConversationSegmentSettings(BaseModel):
             + self.tool_result_reserve_tokens
             + self.safety_margin_tokens
         )
-        if reserved >= self.context_length:
+        if reserved >= min(self.context_length, self.model_call_context_cap_tokens):
             raise ValueError(
                 "agent.conversation_segments reserves must be smaller than context_length"
             )
-        if self.session_passport.max_input_tokens >= self.context_length:
+        if not self.freeze_utilization_ratio < self.rollover_utilization_ratio < self.hard_limit_ratio:
             raise ValueError(
-                "agent.conversation_segments.session_passport.max_input_tokens "
-                "must be smaller than context_length"
+                "conversation freeze < switch < hard ratios must be strictly ordered"
             )
         return self
 

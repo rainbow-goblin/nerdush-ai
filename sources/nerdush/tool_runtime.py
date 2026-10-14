@@ -343,7 +343,8 @@ def reserve_model_tool_call(
         name == "query_topology"
         and arguments.get("request", {}).get("operation") in {"continue", "read_result"}
     )
-    delivery = name == "read_evidence_parts" or graph_delivery
+    delivery = name in {"read_evidence_parts", "search_conversation_segments",
+                        "get_conversation_segment"} or graph_delivery
     if not delivery and not state.model_collection_allowed:
         return False, state.model_collection_block_reason or "planned_evidence_complete"
     key = tool_cache_key(name, arguments)

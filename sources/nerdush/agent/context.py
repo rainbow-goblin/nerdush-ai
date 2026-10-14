@@ -11,7 +11,6 @@ class ConversationContext:
     turns_since_guiding_question: int = 3
     guiding_question_in_last_reply: bool = False
     last_execution_manifest: dict = field(default_factory=dict)
-    active_investigation: dict = field(default_factory=dict)
 
     # Produce from dict for the agent's evidence workflow.
     @classmethod

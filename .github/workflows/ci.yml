@@ -23,7 +23,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r sources/requirements.txt pytest ruff
+          python -m pip install -r sources/requirements.txt pytest ruff 'fakeredis[lua]>=2.31,<3'
       - name: Prepare Stanza cache directory
         run: |
           sudo mkdir -p /opt/nerdush/nlp/stanza

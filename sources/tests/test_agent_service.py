@@ -168,6 +168,48 @@ async def test_e0_real_loop_renders_all_rows_after_first_page(runtime):
     assert not hasattr(agent, "collector_registry")
 
 
+async def test_real_e0_loop_searches_history_and_reads_canonical_source(runtime):
+    from test_segment_manager import system, turn, freeze
+    from nerdush.agent.segment_tools import build_conversation_segment_tools
+
+    s = await system()
+    await turn(s, 1, "Exact command: zpool status -v")
+    for number in range(2, 5):
+        await turn(s, number)
+    await s.manager.process_segment_archive(await freeze(s))
+    await s.sessions.switch_segment(s.thread, overlap_turns=1)
+    original, _, _, service = runtime
+
+    class HistoryModel(ScriptedModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            self._seen.append(list(messages))
+            replies = [m for m in messages if isinstance(m, ToolMessage)]
+            if not replies:
+                message = AIMessage(content="", tool_calls=[{"name": "search_conversation_segments",
+                    "id": "history-search", "args": {"query": "command"}}])
+            elif len(replies) == 1:
+                found = json.loads(replies[0].content)["results"][0]
+                message = AIMessage(content="", tool_calls=[{"name": "get_conversation_segment",
+                    "id": "history-read", "args": {"chunk_id": found["chunk_id"], "from_seq": 1, "to_seq": 1}}])
+            else:
+                page = json.loads(replies[-1].content)
+                message = self._final_message({"content": {"paragraphs": [page["messages"][0]["content"]]}})
+            return ChatResult(generations=[ChatGeneration(message=message)])
+
+    model = HistoryModel()
+    tools = [*original.tools, *build_conversation_segment_tools(s.store, s.sessions, s.passports, s.settings)]
+    agent = AgentService(settings=original.settings, models=Models(model), sessions=s.sessions,
+        tools=tools, topology2=original.topology2, query_service=service,
+        infrastructure_service=original.infrastructure_service, segment_manager=s.manager)
+    answer = await agent.respond(s.thread, "Which earlier command did we use?", request_id="history-navigation")
+    assert "zpool status -v" in answer
+    assert len(model._seen) == 3
+    assert {"search_conversation_segments", "get_conversation_segment"} <= {
+        t.name for t in agent.model_tools}
+    assert (await s.sessions.load_records(s.thread))[-1].content == answer
+    assert await agent.respond(s.thread, "Which earlier command did we use?",
+                               request_id="history-navigation") == answer
+    assert len(model._seen) == 3
 async def test_e0_repeated_identical_query_finishes_and_persists_all_rows(runtime):
     """Replay the 1.0.88 failure through model, tool cache and final rendering."""
     agent,model,sessions,service=runtime

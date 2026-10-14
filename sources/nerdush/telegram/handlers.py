@@ -601,6 +601,15 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await _send_reply_page(update, formats.render("commands.status",
         session_id=session_id, state=state, created_at=created_at, updated_at=updated_at,
         turn_count=turn_count, observed=recent_attempts['observed'], failed=recent_attempts['failed'],
+        continuity=formats.render("commands.continuity",
+            segment_state=metadata.get("segment_state", "OPEN"), segment_no=metadata.get("active_segment_no", "1"),
+            revision=metadata.get("active_capsule_revision", metadata.get("ledger_revision", "0")),
+            archived_seq=metadata.get("archived_seq_to", "0"), window_start=metadata.get("window_start_seq", "1"),
+            freeze_seq=metadata.get("freeze_seq_to", metadata.get("last_freeze_seq", "0")),
+            switch_seq=metadata.get("last_switch_seq", "0"),
+            pending_seconds=max(0, now.timestamp()-float(metadata.get("freeze_started_at", now.timestamp())))
+                if metadata.get("segment_state") == "FREEZING" else 0,
+            retrieved=metadata.get("retrieved_segments", "0"), excerpt_pages=metadata.get("raw_excerpt_pages", "0")),
         llm_calls=llm_calls, total_tokens=total_tokens, prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens, cached_tokens=cached_tokens, cache_ratio=cache_ratio,
         cache_class=cache_class, uncached_tokens=uncached_tokens, prompt_volume=prompt_volume,
@@ -638,7 +647,9 @@ async def resume_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     container = _container(context)
     conversation_id = _conversation_id(update)
     async with _runtime(context).conversation_lock(conversation_id):
-        resumed = await container.sessions.resume_thread(conversation_id, session_id)
+        manager = getattr(container, "segment_manager", None)
+        resumed = await (manager.resume_session(conversation_id, session_id) if manager
+                         else container.sessions.resume_thread(conversation_id, session_id))
         await _send_reply_page(update, formats.render('commands.resume.conversation_resumed') if resumed else formats.render('commands.resume.conversation_not_found_or_expired'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 

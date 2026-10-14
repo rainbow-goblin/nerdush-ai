@@ -122,6 +122,26 @@ def _fit_tool_messages(messages: list, budget: ModelInputBudgetMiddleware) -> li
         except (TypeError, ValueError):
             decoded = None
         if isinstance(decoded, dict):
+            if tool_name in {"search_conversation_segments", "get_conversation_segment"}:
+                # The transcript remains canonical. Retain enough navigation to
+                # read the same page again or continue, with the same tool call ID.
+                call = next((call for previous in reversed(result[:index])
+                             if isinstance(previous, AIMessage)
+                             for call in previous.tool_calls
+                             if call.get("id") == message.tool_call_id), None)
+                replacement = json.dumps({
+                    "schema": "conversation-history-reference/v2",
+                    "tool": tool_name,
+                    "arguments": call.get("args", {}) if call else {},
+                    **{key: decoded[key] for key in ("history_identity", "message_range",
+                        "content_hash", "next_cursor", "revision") if key in decoded},
+                    "preview_omitted": True,
+                    "derived_context": True,
+                    "message": "Source text remains in conversation history. Re-read the page for exact text; follow next_cursor to continue.",
+                }, ensure_ascii=False)
+                if len(replacement) < len(content):
+                    result[index] = message.model_copy(update={"content": replacement})
+                continue
             if tool_name == "query_infrastructure":
                 from .infrastructure_delivery import retained_result_delivery
                 from .paging import estimate_tokens

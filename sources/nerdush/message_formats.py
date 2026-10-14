@@ -371,6 +371,7 @@ _TEMPLATE_FIELDS = {
         "operation",
     },
     "commands.status": {
+        "continuity",
         "answer_contract",
         "completion_tokens",
         "active_requests",
@@ -396,6 +397,7 @@ _TEMPLATE_FIELDS = {
         "last_prompt",
         "state",
     },
+    "commands.continuity": {"segment_state", "segment_no", "revision", "archived_seq", "freeze_seq", "switch_seq", "window_start", "pending_seconds", "retrieved", "excerpt_pages"},
     "elapsed.seconds": {"seconds"},
     "elapsed.minutes": {"minutes", "seconds"},
     "elapsed.hours": {"minutes", "hours", "seconds"},

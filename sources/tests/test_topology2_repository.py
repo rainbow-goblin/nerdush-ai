@@ -35,6 +35,23 @@ def repo():
     return Topology2Repository(build_reader("/unused", default_catalogue(), timeout_seconds=1))
 
 
+@pytest.mark.asyncio
+async def test_history_identity_uses_current_hardware_and_requires_weak_identity_confirmation(repo, monkeypatch):
+    collector(monkeypatch)
+    first = await repo.initialize()
+    identity = await repo.resolve_host_identity("node")
+    reference = {"entity_kind": "host", "reference": "node", "asset_id": identity["asset_id"],
+                 "graph_generation": first.generation, "locators": {"name": "node",
+                 "product_uuid": identity["identity"]["product_uuid"]}}
+    current = await repo.refresh()
+    resolved = await repo.resolve_history_reference(reference)
+    assert resolved["status"] == "verified" and resolved["generation"] == current.generation
+    weak = {**reference, "locators": {"name": "node"}}
+    assert (await repo.resolve_history_reference(weak))["status"] == "unverified"
+    mismatch = {**reference, "locators": {"name": "node", "product_uuid": "unknown-hardware"}}
+    assert (await repo.resolve_history_reference(mismatch))["status"] == "not_found"
+
+
 def collector(monkeypatch, *, fault=None):
     """Replace only collection so the real builder, publication and request mechanics remain exercised."""
     calls = []
@@ -315,7 +332,7 @@ def test_actual_telegram_startup_awaits_resident_topology_before_agent_initializ
         assert events == ["redis"] and not repo.ready
     else:
         asyncio.run(namespace["post_init"](SimpleNamespace(job_queue=JobQueue())))
-        assert events == ["redis", "agent", "segments", "commands"]
+        assert events == ["redis", "agent", "commands"]
         assert repo.ready
         assert [options["name"] for _, options in jobs] == [
             "topology2-static-refresh",

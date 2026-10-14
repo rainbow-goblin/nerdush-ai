@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from nerdush.agent import AgentService
 from nerdush.agent.infrastructure_tool import register_infrastructure_tool
 from nerdush.agent.web_tool import register_web_tools
+from nerdush.agent.segment_tools import build_conversation_segment_tools
 from nerdush.config import Settings
 from nerdush.infrastructure_query import InfrastructureQueryService
 from nerdush.infrastructure_query.collectors import build_collectors
@@ -16,7 +17,6 @@ from nerdush.lql import LivestatusQueryService
 from nerdush.memory import (
     ConversationSegmentManager,
     ConversationSegmentStore,
-    L2ProfileStore,
     PersistenceOutbox,
     PersistenceWorker,
     RedisClients,
@@ -43,7 +43,6 @@ class Container:
     turn_receipts: TurnReceiptRepository | None
     persistence_outbox: PersistenceOutbox
     persistence_worker: PersistenceWorker
-    l2_profiles: L2ProfileStore
     topology2: Topology2Repository
     models: ModelRegistry
     embeddings: EmbeddingRegistry
@@ -104,16 +103,18 @@ def build_container(settings: Settings) -> Container:
         redis.sessions,
         done_ttl_seconds=settings.agent.persistence.done_ttl_seconds,
     )
-    l2_profiles = L2ProfileStore(redis.sessions, sessions)
     conversation_segments = ConversationSegmentStore(
         redis.vectors,
         embeddings,
         settings.agent.conversation_segments,
+        canonical_redis=redis.sessions,
+        sessions=sessions,
     )
     session_passports = SessionPassportStore(
         redis.vectors,
         embeddings,
         settings.agent.conversation_segments,
+        canonical_redis=redis.sessions,
     )
     segment_manager = ConversationSegmentManager(
         sessions=sessions,
@@ -123,18 +124,23 @@ def build_container(settings: Settings) -> Container:
         lifecycle=settings.session_lifecycle,
         session_passport_store=session_passports,
         outbox=(persistence_outbox if settings.agent.persistence.enabled else None),
+        topology=topology2,
     )
     persistence_worker = PersistenceWorker(
         persistence_outbox,
         {
             "segment_archive": segment_manager.process_segment_archive,
-            "l2_profile_update": l2_profiles.process_update_job,
+            "session_finalize": segment_manager.process_session_finalize,
+            "passport_index": segment_manager.process_passport_index,
         },
         batch_size=settings.agent.persistence.batch_size,
         reclaim_idle_seconds=settings.agent.persistence.reclaim_idle_seconds,
         max_attempts=settings.agent.persistence.max_attempts,
     )
     tools = []
+    tools.extend(build_conversation_segment_tools(
+        conversation_segments, sessions, session_passports,
+        settings.agent.conversation_segments, topology2))
     live_service = None
     if settings.agent.livestatus_query.enabled:
         live_service = LivestatusQueryService(settings.checkmk.livestatus_socket, settings.agent.livestatus_query)
@@ -203,7 +209,6 @@ def build_container(settings: Settings) -> Container:
         turn_receipts=turn_receipts,
         persistence_outbox=persistence_outbox,
         persistence_worker=persistence_worker,
-        l2_profiles=l2_profiles,
         topology2=topology2,
         models=models,
         embeddings=embeddings,
