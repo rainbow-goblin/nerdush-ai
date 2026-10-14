@@ -258,3 +258,215 @@ def test_inactive_chat_models_are_not_loaded(monkeypatch) -> None:
     assert "openai_gpt56_terra" in settings.llm.models
     assert "openai_gpt56_sol" in settings.llm.models
     assert "fireworks_qwen37" not in settings.llm.models
+    assert "gemini_31_pro" in settings.llm.models
+    assert "ollama_qwen3_14b" not in settings.llm.models
+    assert settings.llm.connections["fireworks_primary"].driver == "fireworks"
+    assert "fireworks_nemotron_lightning_3p5_30b_a3b" not in settings.llm.models
+    assert settings.llm.models["fireworks_deepseek-v4p1-flash"].capability == "chat"
+    assert settings.llm.models["embedding_qwen_fireworks"].capability == "embedding"
+    assert all(
+        model.capability == "embedding" or name.startswith(("openai_", "gemini_", "fireworks_deepseek"))
+        for name, model in settings.llm.models.items()
+    )
+
+
+# Regression case: active llm config uses fireworks key environment reference.
+def test_active_llm_config_uses_fireworks_key_environment_reference(
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    settings = load_settings(_config_path())
+
+    fireworks = settings.llm.connections["fireworks_primary"]
+    assert fireworks.api_key is None
+    assert fireworks.api_key_env == "FIREWORKS_API_KEY"
+    registry = EmbeddingRegistry(
+        settings.llm.connections,
+        settings.llm.models,
+        settings.llm.embeddings,
+    )
+    descriptor = registry.descriptor(route_name="knowledge")
+    assert descriptor.provider == "fireworks"
+    assert descriptor.model == "fireworks/qwen3-embedding-8b"
+
+
+# Regression case: config requires telegram token environment when inline token is
+# absent.
+def test_config_requires_telegram_token_environment_when_inline_token_is_absent(
+    monkeypatch,
+) -> None:
+    monkeypatch.delenv("NERDUSH_TELEGRAM_BOT_TOKEN", raising=False)
+    with pytest.raises(RuntimeError, match="Telegram bot token is missing"):
+        load_settings(_config_path())
+
+
+# The previous version of this test compared __version__ against a
+# hardcoded string and went stale on every bump. A stricter replacement --
+# require a docs/releases/{version}.md for the current version -- was tried
+# and reverted: work on this project alternates between Claude and ChatGPT
+# across sessions, and ChatGPT bumping the version has no way to know this
+# convention exists. A test that predictably fails for a collaborator who
+# was never told the rule doesn't enforce discipline, it just adds friction
+# nobody can act on. Writing a release note for a substantial change is
+# still worthwhile; it is just not mechanically gated here.
+
+
+# Regression case: nlp routing uses the versioned compiled rule catalog.
+def test_nlp_routing_uses_the_versioned_compiled_rule_catalog(monkeypatch) -> None:
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+
+    settings = load_settings(_config_path())
+
+    assert settings.agent.nlp_routing.enabled is True
+    assert settings.agent.nlp_routing.rules_version == "v2"
+    assert settings.agent.nlp_routing.compile_on_startup is True
+    assert settings.agent.nlp_routing.matcher_mode == "grammar_v5"
+    assert settings.agent.nlp_routing.actions_dir == "routing/nlp/actions"
+    assert settings.agent.nlp_routing.datasets_dir == "routing/nlp/datasets"
+    assert (
+        settings.agent.nlp_routing.tool_catalog_file
+        == "routing/nlp/tool-catalog.v1.yml"
+    )
+    assert settings.agent.nlp_routing.selected_compiled_rules_file == (
+        "/opt/nerdush/nlp/compiled/actions.v5.yml"
+    )
+    assert settings.agent.nlp_routing.selected_compilation_report_file == (
+        "/opt/nerdush/nlp/compiled/compilation-report.v5.json"
+    )
+    assert settings.agent.nlp_routing.selected_compilation_manifest_file == (
+        "/opt/nerdush/nlp/compiled/compilation-manifest.v5.json"
+    )
+    assert settings.agent.nlp_routing.supported_languages == {
+        "ru",
+        "en",
+        "he",
+        "es",
+        "pt",
+    }
+    assert settings.agent.nlp_routing.stanza_model_packages == {
+        "en": "default",
+        "es": "default",
+        "he": "default",
+        "pt": "default",
+        "ru": "default",
+    }
+    assert settings.agent.nlp_routing.stanza_model_dir == "/opt/nerdush/nlp/stanza"
+    assert settings.agent.nlp_routing.stanza_resources_version == "1.14.0"
+    assert settings.agent.nlp_routing.stanza_use_gpu is False
+    assert settings.agent.nlp_routing.stanza_torch_num_threads == 4
+    assert settings.agent.nlp_routing.stanza_torch_num_interop_threads == 1
+    assert settings.agent.nlp_routing.source_priorities["manual"] > max(
+        priority
+        for source, priority in settings.agent.nlp_routing.source_priorities.items()
+        if source != "manual"
+    )
+    assert settings.agent.nlp_routing.require_linguistic_backend is True
+
+
+# Regression case: grammar v5 uses isolated artifacts and selector allowlist.
+def test_grammar_v5_uses_isolated_artifacts_and_selector_allowlist() -> None:
+    from nerdush.config import NlpRoutingSettings
+
+    settings = NlpRoutingSettings(matcher_mode="grammar_v5")
+
+    assert settings.selected_compiled_rules_file.endswith("actions.v5.yml")
+    assert settings.selected_compilation_report_file.endswith(
+        "compilation-report.v5.json"
+    )
+    assert settings.selected_compilation_manifest_file.endswith(
+        "compilation-manifest.v5.json"
+    )
+    assert settings.stanza_preload_on_startup is True
+    assert not hasattr(settings, "identity_index_startup_policy")
+    assert settings.asset_selector_allowlist == {
+        "monitoring.host_state",
+        "monitoring.service_state",
+        "monitoring.problem_service",
+        "monitoring.acknowledged",
+        "monitoring.downtime",
+    }
+
+
+# Regression case: asset selector allowlist accepts only canonical namespaces.
+def test_asset_selector_allowlist_accepts_only_canonical_namespaces() -> None:
+    from nerdush.config import NlpRoutingSettings
+
+    with pytest.raises(ValueError, match="canonical selectors"):
+        NlpRoutingSettings(asset_selector_allowlist={"Linux", "monitoring.host_state"})
+
+
+# Regression case: static collectors default to Checkmk without a retired discovery schedule.
+def test_source_collector_defaults_are_checkmk_only() -> None:
+    from nerdush.config import TopologySettings
+
+    settings = TopologySettings()
+    assert settings.generation_ttl_seconds == 1_209_600
+    assert settings.collectors.check_mk is True
+    assert settings.collectors.remote_enabled is False
+    assert not hasattr(settings, "discovery_schedule_enabled")
+
+
+# Regression case: agent model tool budget defaults are bounded.
+def test_agent_model_tool_budget_defaults_are_bounded() -> None:
+    from nerdush.config import AgentSettings, ConversationSegmentSettings, E0Settings, TelegramSettings
+
+    settings = AgentSettings()
+    assert settings.max_model_tool_calls == 6
+    assert settings.max_identical_model_tool_calls == 1
+    assert ConversationSegmentSettings().model_call_context_cap_tokens == 65_536
+    assert TelegramSettings().reply_table_width_chars == 64
+    assert E0Settings().max_draft_repairs == 2
+
+
+# Regression case: container build uses authoritative application requirements.
+def test_container_build_uses_authoritative_application_requirements() -> None:
+    dockerfile = Path(__file__).parents[2] / "Dockerfile"
+
+    assert (
+        "COPY sources/requirements.txt /config/requirements.txt"
+        in dockerfile.read_text(encoding="utf-8")
+    )
+
+
+# Regression case: zfs inventory settings are explicit in config.
+def test_zfs_inventory_settings_are_explicit_in_config(monkeypatch) -> None:
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
+    settings = load_settings(_config_path())
+    assert settings.topology.zfs_tool_dynamic_cache_ttl_seconds == 300
+    assert settings.topology.zfs_tool_stable_cache_ttl_seconds == 21_600
+    assert settings.topology.zfs_tool_max_dataset_records == 100
+    assert settings.topology.zfs_tool_max_snapshot_records == 200
+    assert settings.topology.zfs_tool_max_property_datasets == 50
+
+# Regression case: turn receipt database must match session database.
+def test_turn_receipt_database_must_match_session_database(monkeypatch) -> None:
+    from nerdush.config import Settings
+
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    monkeypatch.setenv("FIREWORKS_API_KEY", "test-fireworks-key")
+    settings = load_settings(_config_path())
+    payload = settings.model_dump()
+    # Preserve already validated runtime declarations excluded from serialization.
+    payload["agent"] = settings.agent
+    payload["feedback"]["turn_receipt"]["redis_db"] = 1
+
+    with pytest.raises(
+        ValueError,
+        match="feedback.turn_receipt.redis_db must equal redis.session_db",
+    ):
+        Settings.model_validate(payload)
+
+
+def test_integrated_request_understanding_has_no_separate_runtime_configuration(monkeypatch):
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    settings = load_settings(_config_path())
+    assert not hasattr(settings.agent.context_broker, "classifier_enabled")
+    assert not hasattr(settings.agent.context_broker, "classifier_models")
+    assert not hasattr(settings.agent.context_broker, "semantic_cache")
+    assert not hasattr(settings.logging, "classifier")
+    assert settings.llm.defaults.system_prompt_files == [
+        "YAML/prompts/base.yml", "YAML/prompts/interpret.yml", "YAML/prompts/e0.yml"]
+
