@@ -119,7 +119,9 @@ def requirement_errors(requirements, selections, presentation):
         definition = metric_catalog().document.fields[field]
         accepted = {normalize_semantic_name(name) for name in [*definition.aliases, *definition.coverage.accepted_keys]}
         keys = {normalize_semantic_name(name) for result in selections.values()
-                for key, spec in projected_semantics(result).items() for name in (key, spec.get("field", ""))}
+                for key, spec in {**result.get("column_semantics", {}), **projected_semantics(result)}.items()
+                for name in (key, spec.get("field", ""))}
+        keys.update(normalize_semantic_name(key) for result in selections.values() for key in result.get("columns", []))
         if not keys.intersection(accepted) and not any(
                 normalize_semantic_name(key) in accepted for result in selections.values()
                 for row in record_view(result.get("rows", []), result.get("column_semantics", {}))[0] for key in row):

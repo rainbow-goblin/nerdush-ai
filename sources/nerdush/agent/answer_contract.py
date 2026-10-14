@@ -151,6 +151,12 @@ def unsupported_numeric_claims(draft, selections, settings=None, *, user_text=""
             for category in categories:
                 count = sum(1 for row in view if row.get(key) == category)
                 pool = {Decimal(count)} if result.get("query_complete", True) else set()
+                counts = [column for column, metadata in semantics.items()
+                          if metadata.get("aggregation", {}).get("function") == "count"
+                          and metadata["aggregation"].get("kind") == spec.get("kind")]
+                if counts:
+                    pool = {Decimal(sum(row.get(column, 0) for row in view if row.get(key) == category))
+                            for column in counts if all(isinstance(row.get(column), int) for row in view if row.get(key) == category)}
                 allowed.update(pool)
                 bindings.append(("", {category}, pool))
         # Coverage counts belong to diagnostics, not to arbitrary data cells.

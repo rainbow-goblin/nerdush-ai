@@ -173,6 +173,20 @@ async def test_semantic_query_retains_canonical_target_coverage(service):
     assert len(result['rows']) == 2
 
 
+async def test_group_count_keeps_entity_grain_instead_of_counting_display_groups(service):
+    from nerdush.topology2.repository import ResidentGraph
+    graph = semantic_graph()
+    for host in graph.hosts.values():
+        host.device_type = 'server'
+    reindex(graph)
+    service.repository._resident = ResidentGraph(graph, 'group-count', '2026-10-14T00:00:00Z')
+    result = await service.query('MATCH (h:Host) RETURN h.device_type AS device_type,count(h) AS count', scope='count')
+    assert result['rows'] == [{'device_type':'server','count':4}]
+    assert result['column_semantics']['count']['aggregation']['kind'] == 'Host'
+    assert not unsupported_numeric_claims(draft('There are 4 servers.'), {'r':result})
+    assert unsupported_numeric_claims(draft('There is 1 server.'), {'r':result})
+
+
 def test_failed_request_usage_is_included_once_in_existing_registry():
     registry = RequestTimingRegistry()
     registry.start('failed', 'thread')

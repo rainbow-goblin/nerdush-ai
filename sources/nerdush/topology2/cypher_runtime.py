@@ -758,6 +758,15 @@ class Executor:
 
     def column_metadata(self, expression, frame):
         """Carry measurement identity through aliases, never through display labels."""
+        if expression.op in {"call", "aggregate"} and str(expression.value).lower() == "count":
+            argument = expression.args[0]
+            if argument.op != "star":
+                value = self.evaluate(argument, frame)
+                metadata = self.column_metadata(argument, frame)
+                kind = value.kind if isinstance(value, Node) else metadata.get("kind")
+                return {"source_backed": bool(kind), "unit": "count", "aggregation": {
+                    "function": "count", "kind": kind, "distinct": expression.op == "aggregate"}}
+            return {"source_backed": False, "unit": "count", "aggregation": {"function": "count", "kind": "row"}}
         if expression.op == "variable":
             return frame.semantics.get(expression.value, {})
         if expression.op == "property":
