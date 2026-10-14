@@ -22,9 +22,10 @@ telegram:
   reply_pending_max_results: 8
   # Maximum rows in one mobile-friendly rendering of a Markdown data table.
   reply_table_page_rows: 10
-  # Maximum literal grid width; wider tables use native wrapping records,
+  # Maximum literal grid width. 64 keeps useful values visible on modern phones;
+  # wider tables still use native wrapping records,
   # preserving the selected fields together instead of splitting columns.
-  reply_table_width_chars: 32
+  reply_table_width_chars: 64
   # Legacy cell bound for compact grids; records preserve complete values.
   reply_table_cell_max_chars: 600
   reply_prose_page_blocks: 3
@@ -640,7 +641,7 @@ agent:
     default_role: conversation
     default_style: neutral
   e0:
-    max_draft_repairs: 1
+    max_draft_repairs: 2
     presentation:
       catalog_file: YAML/presentation/answers.yml
       quantity_default_display_unit: GiB
@@ -822,7 +823,10 @@ agent:
   conversation_segments:
     embedding_route: knowledge
     context_length: 1000000
-    model_call_context_cap_tokens: 196608
+    # Bound one active tool loop independently of the provider maximum. At 80%
+    # utilization this archives a segment before large topology replies make
+    # every later turn progressively slower.
+    model_call_context_cap_tokens: 65536
     max_model_tool_result_tokens: 16384
     max_output_tokens: 16384
     tool_result_reserve_tokens: 4096
@@ -918,4 +922,5 @@ logging:
     enabled: true
     content: true
     max_content_chars: 20000
+
 

@@ -1,4 +1,4 @@
-version: 15
+version: 16
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -771,6 +771,7 @@ inventory_extensions:
 query_aliases:
   Snapshot:
     identity_references: {type: 'map[str -> IdentityReference]', description: "Read-only view of the current complete reverse identity index. Includes names, aliases, observed IPs and MACs; never MonitoringTarget placeholders."}
+    semantic: {type: SemanticView, description: "Generation-local derived infrastructure facts. Rebuilt from canonical records and never persisted as a second source of truth."}
   Cpu:
     physical_cores: {type: int, dependencies: [sockets, cores_per_socket], description: "sockets * cores_per_socket; unknown if any factor is unknown. Never use vcpus as physical cores."}
     logical_threads: {type: int, dependencies: [sockets, cores_per_socket, threads_per_core], description: "physical_cores * threads_per_core; unknown if any factor is unknown."}
@@ -778,6 +779,115 @@ query_aliases:
     extensions: {type: 'map[str -> ExtensionSource]'}
 
 kinds:
+
+  SemanticView:
+    description: "Read-only domain projections derived atomically with one graph generation."
+    fields:
+      hosts: {type: 'map[str -> SemanticHost]', description: "Canonical host dimensions keyed by host name."}
+      storage: {type: 'map[str -> SemanticStorageFact]', description: "ZFS and MD RAID facts from structured inventory and Checkmk services."}
+      nfs_mounts: {type: 'map[str -> SemanticNfsMount]', description: "NFS client mounts with exact parsed authority and export path."}
+      nfs_exports: {type: 'map[str -> SemanticNfsExport]', description: "Server-side NFS exports derived from monitoring services."}
+      gpus: {type: 'map[str -> SemanticGpu]', description: "Display devices classified as compute, integrated, BMC or virtual."}
+      placements: {type: 'map[str -> SemanticPlacement]', description: "Explicit and evidence-backed guest placement relations."}
+      dependencies: {type: 'map[str -> SemanticDependency]', description: "Transitive Checkmk parent-tree dependencies with paths."}
+      links: {type: 'map[str -> SemanticLink]', description: "Deduplicated LLDP observations with exact local/remote endpoint evidence."}
+      subnets: {type: 'map[str -> SemanticSubnetAttachment]', description: "Checkmk addresses mapped to the most specific declared subnet."}
+
+  SemanticHost:
+    description: "Canonical aggregation dimensions for one registered host."
+    fields:
+      asset: {type: str, required: true, constructor_required: true}
+      host: {type: str, required: true, constructor_required: true}
+      aliases: {type: 'list[str]'}
+      platform: {type: str}
+      machine_type: {type: str}
+      device_type: {type: str}
+      checkmk_address: {type: str}
+      checkmk_groups: {type: 'list[str]'}
+      checkmk_parents: {type: 'list[str]'}
+      criticality: {type: str}
+      canonical_vendor: {type: str}
+      canonical_os: {type: str}
+      os_release: {type: str}
+      installed_memory_bytes: {type: int, unit: byte}
+      usable_memory_bytes: {type: int, unit: byte}
+      compute_gpus: {type: int, required: true, default: 0}
+      integrated_gpus: {type: int, required: true, default: 0}
+      bmc_displays: {type: int, required: true, default: 0}
+      virtual_displays: {type: int, required: true, default: 0}
+
+  SemanticStorageFact:
+    description: "Storage technology fact retaining every canonical or service-derived proof."
+    fields:
+      host: {type: str, required: true, constructor_required: true}
+      kind: {type: enum, values: [zfs, mdraid], required: true, constructor_required: true}
+      name: {type: str, required: true, constructor_required: true}
+      confidence: {type: enum, values: [confirmed], required: true, constructor_required: true}
+      evidence: {type: 'list[str]', required: true}
+
+  SemanticNfsMount:
+    description: "One client NFS mount parsed into exact authority and export path."
+    fields:
+      host: {type: str, required: true, constructor_required: true}
+      mount: {type: path, required: true, constructor_required: true}
+      source: {type: str, required: true, constructor_required: true}
+      authority: {type: str, required: true, constructor_required: true}
+      authority_type: {type: enum, values: [hostname, short_name, ipv4, ipv6], required: true, constructor_required: true}
+      source_path: {type: path, required: true, constructor_required: true}
+      source_host: {type: str}
+
+  SemanticNfsExport:
+    description: "One server-side NFS export derived from source monitoring evidence."
+    fields:
+      host: {type: str, required: true, constructor_required: true}
+      path: {type: path, required: true, constructor_required: true}
+      evidence: {type: 'list[str]', required: true}
+
+  SemanticGpu:
+    description: "One PCI display device with a stable infrastructure component class."
+    fields:
+      host: {type: str, required: true, constructor_required: true}
+      pci_address: {type: str, required: true, constructor_required: true}
+      vendor: {type: str}
+      model: {type: str}
+      component_class: {type: enum, values: [compute_gpu, integrated_gpu, bmc_display, virtual_display, unknown_display], required: true, constructor_required: true}
+
+  SemanticPlacement:
+    description: "Guest placement with explicit confidence and supporting evidence."
+    fields:
+      guest: {type: str, required: true, constructor_required: true}
+      hypervisor: {type: str, required: true, constructor_required: true}
+      provider: {type: str}
+      confidence: {type: enum, values: [recorded, strong_indirect, indirect], required: true, constructor_required: true}
+      evidence: {type: 'list[str]', required: true}
+
+  SemanticDependency:
+    description: "One transitive parent-tree dependency and its complete path."
+    fields:
+      root: {type: str, required: true, constructor_required: true}
+      dependent: {type: str, required: true, constructor_required: true}
+      depth: {type: int, required: true, constructor_required: true}
+      path: {type: 'list[str]', required: true}
+
+  SemanticLink:
+    description: "One unique LLDP observation; resolved=false retains an unmatched reported neighbor."
+    fields:
+      local_host: {type: str, required: true, constructor_required: true}
+      local_port: {type: str, required: true, constructor_required: true}
+      remote_host: {type: str}
+      reported_system: {type: str}
+      remote_port: {type: str}
+      management_address: {type: str}
+      resolved: {type: bool, required: true, constructor_required: true}
+      evidence: {type: 'list[str]', required: true}
+
+  SemanticSubnetAttachment:
+    description: "A monitoring address associated with the most specific containing declared subnet."
+    fields:
+      host: {type: str, required: true, constructor_required: true}
+      address: {type: str, required: true, constructor_required: true}
+      cidr: {type: str, required: true, constructor_required: true}
+      source: {type: str, required: true, constructor_required: true}
 
   Host:
     description: "An asset with validated hardware evidence; keyed by a generation-unique hash, distinct from monitoring-only targets."
@@ -2929,3 +3039,4 @@ kinds:
       conflicts: {type: 'list[SourceConflict]', default: [], mutable_list: true}
       classification: {type: ExtensionObject}
     construction: {mutable: true}
+

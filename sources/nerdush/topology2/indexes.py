@@ -215,7 +215,7 @@ class IndexedScope:
         if not isinstance(node, (ast.Name, ast.Attribute)):
             return None
         parts, scope = path_parts(node), self
-        if parts[0] == "host":
+        if parts[0] == "host" and "host" not in expression.schema.kinds.get(self.kind, {}).get("fields", {}):
             choices = [item for item in (*self.parents, self) if item.kind in {"Host", "MonitoringTarget"}]
             if not choices:
                 return None
@@ -388,6 +388,7 @@ class GraphIndexes:
     scopes: dict
     context_paths: dict
     build_seconds: float
+    semantic: object | None = None
     references: dict = field(default_factory=dict)
     reference_patterns: tuple = ()
     build_id: str = field(default_factory=lambda: uuid4().hex)
@@ -404,10 +405,12 @@ class GraphIndexes:
         source_scopes = {path: value for path, value in scopes.items() if path.startswith("hosts.sources")}
         diagnostic_scopes = {path: value for path, value in scopes.items() if path.startswith("hosts.resolution")}
         canonical_scopes = {path: value for path, value in scopes.items() if path not in source_scopes and path not in diagnostic_scopes}
+        semantic = self.semantic.report() if self.semantic is not None else {}
         return {"scopes": scopes, "canonical_scopes": canonical_scopes, "source_scopes": source_scopes,
                 "diagnostic_scopes": diagnostic_scopes,
                 "build_id": self.build_id, "built_at": self.built_at,
                 "build_seconds": self.build_seconds,
+                "semantic": semantic,
                 "field_indexes": sum(row["fields"] for row in scopes.values())}
 
 
@@ -495,9 +498,12 @@ def build_indexes(snapshot, declaration, *, cancel=None):
                     references[namespace].setdefault(value, set()).update(assets)
                     if rule.get("short_names"):
                         references[namespace].setdefault(value.split(".")[0], set()).update(assets)
-    result = GraphIndexes(scopes, contexts, perf_counter() - started, references)
+    from .semantic import build_semantic_indexes
+    semantic = build_semantic_indexes(snapshot, cancel=cancel)
+    result = GraphIndexes(scopes, contexts, perf_counter() - started, semantic, references)
     check_cancel(cancel)
     logger.info("TOPOLOGY2 indexes rebuilt scopes=%s fields=%s rows=%s elapsed_s=%.3f",
                 len(scopes) - 1, sum(len(scope.fields) for scope in scopes.values()),
                 sum(len(scope.rows) for scope in scopes.values()), result.build_seconds)
     return result
+

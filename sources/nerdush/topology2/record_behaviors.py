@@ -84,6 +84,12 @@ class SnapshotOperations:
 
     __slots__ = ()
 
+    @property
+    def semantic(self):
+        """Expose the generation-local derived domain view without serializing it."""
+        indexes = getattr(self, "indexes", None)
+        return indexes.semantic.view if indexes is not None and indexes.semantic is not None else None
+
     async def request(self, reader, consumer, *args, **kwargs):
         """Evaluate a consumer with request-scoped live observations."""
         from .live import request
@@ -144,3 +150,4 @@ class SnapshotOperations:
     def inventory_report(self, value):
         """Keep build-time compatibility without retaining published duplicates."""
         self._inventory_report = value
+

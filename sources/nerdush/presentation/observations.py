@@ -12,7 +12,7 @@ def observation_notes(result, formats, language):
     contract = result.get("observations", {})
     groups = contract.get("groups", {})
     used = selected_evidence(contract, len(result.get("rows", [])))
-    notes, stale = [], {}
+    notes, stale, unknown_sources = [], {}, set()
     if result.get("selection_reuse"):
         notes.append(formats.label("observations.previous_selection", language))
     selection = contract.get("selection", {})
@@ -74,13 +74,7 @@ def observation_notes(result, formats, language):
         elif status == "unknown" and formats.observation_display.get(
             "show_unknown_age", True
         ):
-            notes.append(
-                formats.render(
-                    "observations.note",
-                    source=origin.source,
-                    text=formats.label("observations.unknown_age", language),
-                )
-            )
+            unknown_sources.add(origin.source)
         if origin.acquisition == "cache":
             notes.append(
                 formats.render(
@@ -89,6 +83,14 @@ def observation_notes(result, formats, language):
                     text=formats.label("observations.cached", language),
                 )
             )
+    if unknown_sources:
+        notes.append(
+            formats.render(
+                "observations.note",
+                source=", ".join(sorted(unknown_sources)),
+                text=formats.label("observations.unknown_age", language),
+            )
+        )
     for (source, target), ages in stale.items():
         notes.append(
             formats.render(
@@ -100,3 +102,4 @@ def observation_notes(result, formats, language):
             )
         )
     return list(dict.fromkeys(notes))
+

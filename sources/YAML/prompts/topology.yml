@@ -13,9 +13,26 @@ prompt:
       of graph publication time.
     - CALL topology.result($ref) YIELD row reads a complete retained selection for further computation. Reuse an already
       suitable result_ref for presentation; preview is not the full input. No write clauses, APOC or arbitrary procedures.
+  - heading: Semantic projections
+    bullets:
+    - >-
+      Prefer SemanticHost for normalized vendor/OS, installed memory, aliases, host classes and GPU counts. Prefer
+      SemanticStorageFact for ZFS or MD RAID, SemanticNfsMount/SemanticNfsExport for exact client/server NFS questions,
+      SemanticPlacement for guest placement, and SemanticDependency for complete parent-tree impact.
+    - >-
+      SemanticLink is one deduplicated LLDP observation. resolved=false means the reported peer did not match a registered
+      host. SemanticSubnetAttachment maps each Checkmk address to the most specific declared subnet. These projections are
+      rebuilt atomically with the resident graph and retain evidence; they are not a second source of truth.
+    - >-
+      Exact storage authorities are significant: never use substring matching for stor versus store. Count compute GPUs
+      with component_class=compute_gpu; BMC, integrated and virtual display controllers are separate classes.
   - heading: Examples
     code_language: cypher
     code: |-
       MATCH (h:Host) RETURN h.name AS host,h.machine_type AS machine_type,h.device_type AS device_type,h.checkmk_address AS ip ORDER BY toLower(host),host
       MATCH (h:Host) OPTIONAL MATCH (h)-[:HAS_DISK]->(d:Disk) RETURN h.name AS host,count(d) AS disks ORDER BY host
+      MATCH (s:SemanticStorageFact) WHERE s.kind='zfs' RETURN s.host AS host,s.name AS pool ORDER BY host,pool
+      MATCH (m:SemanticNfsMount) WHERE m.authority='cpb-stor.evogrid.internal' RETURN DISTINCT m.host AS host ORDER BY host
+      MATCH (d:SemanticDependency) WHERE d.root='junos-310' RETURN d.dependent AS host,d.depth AS depth ORDER BY host
       CALL topology.result($ref) YIELD row RETURN count(row) AS hosts
+

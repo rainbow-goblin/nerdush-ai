@@ -140,7 +140,7 @@ class TelegramSettings(BaseModel):
     reply_pending_ttl_seconds: int = Field(default=900, ge=60, le=86400)
     reply_pending_max_results: int = Field(default=8, ge=1, le=100)
     reply_table_page_rows: int = Field(default=10, ge=1, le=50)
-    reply_table_width_chars: int = Field(default=32, ge=30, le=240)
+    reply_table_width_chars: int = Field(default=64, ge=30, le=240)
     reply_table_cell_max_chars: int = Field(default=600, ge=80, le=4000)
     reply_prose_page_blocks: int = Field(default=3, ge=1, le=50)
     delivery: DeliveryPolicy = Field(default_factory=DeliveryPolicy)
@@ -1145,7 +1145,7 @@ class ConversationSegmentSettings(BaseModel):
     embedding_route: str = "knowledge"
     context_length: int = Field(default=24_576, ge=2048, le=1_000_000)
     # Provider context size is not a suitable per-call budget for ordinary chat.
-    model_call_context_cap_tokens: int = Field(default=196_608, ge=8192, le=1_000_000)
+    model_call_context_cap_tokens: int = Field(default=65_536, ge=8192, le=1_000_000)
     max_model_tool_result_tokens: int = Field(default=16_384, ge=512, le=65_536)
     max_output_tokens: int = Field(default=2400, ge=256, le=65_536)
     tool_result_reserve_tokens: int = Field(default=4096, ge=0, le=65_536)
@@ -1489,7 +1489,7 @@ class PresentationSettings(BaseModel):
 class E0Settings(BaseModel):
     """Shared answer repair/presentation settings for the bounded executor."""
     model_config = {"extra": "forbid"}
-    max_draft_repairs: int = Field(default=1, ge=0, le=3)
+    max_draft_repairs: int = Field(default=2, ge=0, le=3)
     presentation: PresentationSettings = Field(default_factory=PresentationSettings)
 
 
@@ -2068,3 +2068,4 @@ def load_settings(path: str | Path | None = None) -> Settings:
     from nerdush.presentation.overview import validate_record_overviews
     validate_record_overviews(settings.agent.e0.presentation, QuerySchema(default_catalogue()))
     return settings
+

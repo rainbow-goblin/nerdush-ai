@@ -410,11 +410,14 @@ def test_source_collector_defaults_are_checkmk_only() -> None:
 
 # Regression case: agent model tool budget defaults are bounded.
 def test_agent_model_tool_budget_defaults_are_bounded() -> None:
-    from nerdush.config import AgentSettings
+    from nerdush.config import AgentSettings, ConversationSegmentSettings, E0Settings, TelegramSettings
 
     settings = AgentSettings()
     assert settings.max_model_tool_calls == 6
     assert settings.max_identical_model_tool_calls == 1
+    assert ConversationSegmentSettings().model_call_context_cap_tokens == 65_536
+    assert TelegramSettings().reply_table_width_chars == 64
+    assert E0Settings().max_draft_repairs == 2
 
 
 # Regression case: container build uses authoritative application requirements.
@@ -466,3 +469,4 @@ def test_integrated_request_understanding_has_no_separate_runtime_configuration(
     assert not hasattr(settings.logging, "classifier")
     assert settings.llm.defaults.system_prompt_files == [
         "YAML/prompts/base.yml", "YAML/prompts/interpret.yml", "YAML/prompts/e0.yml"]
+

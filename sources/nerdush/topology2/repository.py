@@ -175,6 +175,66 @@ class Topology2Repository:
     async def is_known_host_reference(self, selector: str) -> bool:
         return self.ready and len(self.resolve_reference(selector)) == 1
 
+    def semantic_view(self):
+        """Return the semantic projection pinned to the current resident generation."""
+        indexes = self.snapshot.indexes
+        if indexes is None or indexes.semantic is None:
+            raise Topology2Unavailable("topology2 semantic indexes are unavailable")
+        return indexes.semantic.view
+
+    def nfs_clients(self, authority: str) -> tuple[str, ...]:
+        """Resolve one exact NFS authority; prefix similarities never imply aliases."""
+        from .semantic import parse_nfs_source
+        indexes = self.snapshot.indexes
+        if indexes is None or indexes.semantic is None:
+            return ()
+        normalized, _, _ = parse_nfs_source(authority)
+        return indexes.semantic.nfs_clients_by_authority.get(normalized, ())
+
+    def nfs_exporters(self, path: str) -> tuple[str, ...]:
+        """Return service-backed NFS exporters for one exact export path."""
+        indexes = self.snapshot.indexes
+        if indexes is None or indexes.semantic is None:
+            return ()
+        return indexes.semantic.nfs_exporters_by_path.get(path, ())
+
+    def descendants(self, parent: str) -> tuple[str, ...]:
+        """Return the complete Checkmk parent-tree closure for one canonical name."""
+        indexes = self.snapshot.indexes
+        if indexes is None or indexes.semantic is None:
+            return ()
+        return indexes.semantic.descendants_by_parent.get(parent, ())
+
+    def placements(self, guest: str) -> tuple[str, ...]:
+        """Return explicit or evidence-backed hypervisor candidates for a guest."""
+        indexes = self.snapshot.indexes
+        if indexes is None or indexes.semantic is None:
+            return ()
+        return indexes.semantic.placements_by_guest.get(guest, ())
+
+    def semantic_host(self, reference: str):
+        """Resolve one exact canonical name or alias to its semantic host profile."""
+        indexes = self.snapshot.indexes
+        if indexes is None or indexes.semantic is None:
+            return None
+        canonical = indexes.semantic.aliases.get(reference.strip().casefold())
+        return indexes.semantic.view.hosts.get(canonical) if canonical else None
+
+    def links(self, host: str) -> tuple:
+        """Return unique LLDP observations incident to one canonical host."""
+        indexes = self.snapshot.indexes
+        if indexes is None or indexes.semantic is None:
+            return ()
+        keys = indexes.semantic.links_by_host.get(host, ())
+        return tuple(indexes.semantic.view.links[key] for key in keys)
+
+    def subnet(self, host: str):
+        """Return the most-specific subnet attachment for a host's Checkmk address."""
+        indexes = self.snapshot.indexes
+        if indexes is None or indexes.semantic is None:
+            return None
+        return indexes.semantic.view.subnets.get(host)
+
     async def find_host_references(self, text: str) -> dict[str, Any]:
         """Provide exact source spans to NLP without another identity repository."""
         if not self.ready:
@@ -318,4 +378,5 @@ def build_repository(settings: CheckmkSettings, query_limits: Topology2QuerySett
         settings.livestatus_socket, catalogue, timeout_seconds=settings.query_timeout_seconds,
         max_concurrent=settings.max_concurrent_queries,
     ), query_limits, live_enabled=live_enabled, check_mk_enabled=check_mk_enabled, enricher=enricher)
+
 

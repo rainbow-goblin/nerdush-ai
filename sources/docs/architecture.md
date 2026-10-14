@@ -1,4 +1,26 @@
-# Current query language (1.0.88)
+# Current query language and semantic indexes (1.0.106)
+
+Each published `Snapshot` now owns a generation-local `SemanticIndexes` bundle
+alongside the existing scalar, composite and identity indexes. It is rebuilt
+after canonical normalization and swapped atomically with the snapshot. It is
+not serialized into `graph2.json` and never becomes a second source of truth.
+
+The read-only `Snapshot.semantic` query alias exposes evidence-backed domain
+views for normalized host dimensions, storage technologies, exact NFS
+authorities and exports, compute/BMC/virtual GPU classes, guest placement,
+transitive Checkmk dependencies, LLDP observations and most-specific subnet
+attachments. Direct Cypher label scans use the semantic bundle rather than
+walking the whole graph. Exact lookup APIs share those same generation-pinned
+maps; `reindex()` replaces them together and existing captured generations keep
+their previous bundle.
+
+Long conversations roll into the existing immutable segment archive at a
+64-Ktoken per-call cap instead of growing toward the provider's maximum window.
+Telegram's literal table width is 64 characters; complete cells remain retained
+for Details and paging. Unknown source ages remain explicit but are grouped into
+one compact note per answer.
+
+## Earlier resident-graph foundation
 
 The public data boundary now uses [read-only Cypher](cypher.md). MATCH reads
 pinned registered inventory; explicit CALLs acquire source data or transform
@@ -143,3 +165,4 @@ sessions, checkpoints, conversation segments, archived-context retrieval and per
 remain. The removed interpretation cache is no longer read or written; its old
 Redis keys are not deleted. Provider prompt caching and evidence reuse remain. There is no SQL database dependency. Removed SQL ingestion/memory settings
 and Live-table refresh settings are absent from the shipped `config.yml`.
+

@@ -236,7 +236,8 @@ class Expression:
             if self.budget:
                 self.budget.check()
             if isinstance(node, ast.Name):
-                if node.id == "host" and "Host" in self.schema.kinds:
+                if (node.id == "host" and "host" not in self.schema.kinds.get(self.kind, {}).get("fields", {})
+                        and "Host" in self.schema.kinds):
                     return context.host
                 if node.id == "key" and "key" not in self.schema.kinds.get(self.kind, {}).get("fields", {}):
                     return context.key
@@ -481,4 +482,5 @@ def condition(text, schema, kind, budget=None):
     compare.index_spec = ("leaf", expression, op, expected)
     compare.observation_paths = expression.observation_paths
     return compare
+
 

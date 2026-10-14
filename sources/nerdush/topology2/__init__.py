@@ -26,6 +26,19 @@ from .records import (
     to_mapping,
 )
 from .repository import ResidentGraph, Topology2Repository, Topology2Unavailable
+from .semantic import (
+    SemanticDependency,
+    SemanticGpu,
+    SemanticHost,
+    SemanticLink,
+    SemanticIndexes,
+    SemanticNfsExport,
+    SemanticNfsMount,
+    SemanticPlacement,
+    SemanticStorageFact,
+    SemanticSubnetAttachment,
+    SemanticView,
+)
 from .schema import Declaration, SchemaError, load_declaration
 
 __all__ = [
@@ -54,6 +67,17 @@ __all__ = [
     "Sensor",
     "SensorGroup",
     "SensorReading",
+    "SemanticDependency",
+    "SemanticGpu",
+    "SemanticHost",
+    "SemanticLink",
+    "SemanticIndexes",
+    "SemanticNfsExport",
+    "SemanticNfsMount",
+    "SemanticPlacement",
+    "SemanticStorageFact",
+    "SemanticSubnetAttachment",
+    "SemanticView",
     "ServiceLive",
     "Snapshot",
     "StorageCheck",
@@ -69,3 +93,4 @@ __all__ = [
     "read_path",
     "to_mapping",
 ]
+

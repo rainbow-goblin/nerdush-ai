@@ -72,7 +72,8 @@ class QuerySchema:
         keys, key_type = list(self.ancestor_keys), self.key_type
         if path and path[0] == "value" and "value" not in self.kinds.get(kind, {}).get("fields", {}):
             path = path[1:]
-        if path and path[0] == "host" and "Host" in self.kinds:
+        if (path and path[0] == "host" and "host" not in self.kinds.get(kind, {}).get("fields", {})
+                and "Host" in self.kinds):
             kind = next((k for k in reversed(ancestors + [kind]) if k in {"Host", "MonitoringTarget"}), "Host")
             path = path[1:]
         elif path and path[0] == "parent":
@@ -166,4 +167,5 @@ class QuerySchema:
         if page_size is not None:
             lines.append(f"Model preview: at most {page_size} rows; result_ref retains the complete selection.")
         return "\n".join(lines)
+
 

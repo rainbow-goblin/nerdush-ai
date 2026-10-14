@@ -541,12 +541,12 @@ async def test_wide_compact_details_button_reuses_retained_cells_and_preserves_r
     message, update, context, container, runtime = environment()
     container.settings.telegram.delivery.compact_table_columns = 2
     text = "| Host | Requested value | Extra info |\n|---|---|---|\n" + "\n".join(
-        f"| host-{i:02d} | value-{i:02d} | hidden-information-{i:02d} |" for i in range(23))
+        f"| host-{i:02d} | value-{i:02d} | hidden-information-{'x' * 50}-{i:02d} |" for i in range(23))
     assert not await _deliver_reply(update, context=context, container=container, text=text)
     pending = runtime.pending_reply("telegram:123:0:456")
     assert (pending.shown, pending.remaining) == (10, 13)
     initial = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
-    assert "value-09" in initial and "hidden-information" not in initial
+    assert "value-09" in initial and f"{'x' * 50}-09" not in initial
     button = message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][-1]
     assert button.text == "Details"
     query = SimpleNamespace(data=button.callback_data, answer=AsyncMock(), edit_message_reply_markup=AsyncMock(), message=message)
@@ -554,12 +554,15 @@ async def test_wide_compact_details_button_reuses_retained_cells_and_preserves_r
     message.reply_text.reset_mock()
     await reply_page_callback(update, context)
     expanded = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
-    assert "hidden-information-09" in expanded and "hidden-information-10" not in expanded
+    assert f"hidden-information-{'x' * 50}-09" in expanded
+    assert f"hidden-information-{'x' * 50}-10" not in expanded
     assert (pending.shown, pending.remaining) == (10, 13)
     message.reply_text.reset_mock()
     await _continue_reply(update, context, "next")
     assert pending.shown == 20
-    assert "hidden-information-19" in "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    assert f"hidden-information-{'x' * 50}-19" in "\n".join(
+        call.args[0] for call in message.reply_text.await_args_list
+    )
     await _continue_reply(update, context, "all")
     assert runtime.pending_reply("telegram:123:0:456") is None
     container.agent.respond.assert_not_awaited()
@@ -592,9 +595,9 @@ async def test_short_inventory_with_empty_columns_uses_a_phone_width_table_and_r
     initial = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
     assert "<pre><code>" in initial and "<blockquote>" not in initial
     assert "Not populated in any row: GPU model, Vendor" in initial
-    assert "common prefix" in initial and "00000000:" in initial
+    assert "common prefix" not in initial and "00000000:" in initial
     grid = initial.partition("<pre><code>")[2].partition("</code></pre>")[0]
-    assert all(len(line) <= 32 for line in grid.splitlines())
+    assert all(len(line) <= 64 for line in grid.splitlines())
     assert "GPU model" not in grid and "Vendor" not in grid
     assert sum("agplenus-fepmonster" in line for line in grid.splitlines()) == 4
     assert pending.shown == 7 and pending.remaining == 0
@@ -675,3 +678,4 @@ def test_narrow_table_keeps_all_meaningful_columns_despite_the_wide_table_limit(
     assert not reply.has_details
     output = "\n".join(page.text for page in reply.pages(None))
     assert "A" in output and "B" in output and "C" in output
+

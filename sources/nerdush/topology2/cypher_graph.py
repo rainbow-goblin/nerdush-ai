@@ -77,6 +77,18 @@ ALIASES = {
     "HAS_SERVICE": ("Host", ("services",), "Service"),
 }
 
+SEMANTIC_LABEL_FIELDS = {
+    "SemanticHost": "hosts",
+    "SemanticStorageFact": "storage",
+    "SemanticNfsMount": "nfs_mounts",
+    "SemanticNfsExport": "nfs_exports",
+    "SemanticGpu": "gpus",
+    "SemanticPlacement": "placements",
+    "SemanticDependency": "dependencies",
+    "SemanticLink": "links",
+    "SemanticSubnetAttachment": "subnets",
+}
+
 
 class GraphSchema:
     """Derive label and relationship contracts from the same typed graph schema."""
@@ -268,6 +280,16 @@ class GraphView:
         if label == "Snapshot":
             return [self.root]
         bundle = getattr(self.snapshot, "indexes", None)
+        if bundle is not None and label in SEMANTIC_LABEL_FIELDS and bundle.semantic is not None:
+            field = SEMANTIC_LABEL_FIELDS[label]
+            records = getattr(bundle.semantic.view, field)
+            nodes = [self.node(label, record,
+                               ("semantic", bundle.build_id, field, str(key)), key,
+                               f"semantic.{field}.{key}")
+                     for key, record in records.items()]
+            self.metrics["label_access"][label] = "semantic_index"
+            self.labels[label] = nodes
+            return nodes
         nodes = []
         canonical_only = label not in {"SourceEvidence", "SourcePatch", "SourceMetadata", "SourceCoverage", "ExtensionSource", "ExtensionObject", "ExtensionValue", "Resolution", "ResolutionBranch", "SourceOrigin", "SourceConflict"}
         paths, reachable = self.label_paths(label, canonical_only) if label else (None, lambda _: True)
@@ -498,3 +520,4 @@ def declared_plain(value, budget, depth=0):
     if isinstance(value, (list, tuple, set, frozenset)):
         return [declared_plain(item, budget, depth+1) for item in value]
     return plain(value)
+
