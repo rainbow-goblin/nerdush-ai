@@ -1,0 +1,190 @@
+Who are you?
+What can you do?
+Is the monitoring system available?
+Show the current critical monitoring problems.
+Show all warning monitoring problems.
+Is worker4-hpc up?
+Show the monitoring status for worker4-hpc.
+What services are critical on worker4-hpc?
+Show recent state changes for worker4-hpc.
+Which hosts are currently down?
+What is the status of the NET52 host group?
+Show hosts with critical services.
+Show the hardware inventory for physical servers
+What operating system and kernel does node2 run?
+Show ZFS status on node2.
+Show disk-space problems across all hosts.
+What is connected to worker4-hpc?
+Show the network path from worker4-hpc to ex4550-01.
+Are there interface errors on ex4550-01?
+Show the Junos chassis information for ex4550-01.
+Show the pfSense configuration for pf01.
+Investigate possible network degradation between worker4-hpc and ex4550-01.
+Why is gpu-dm2 unhealthy?
+Summarize the current infrastructure issues and rank them by urgency.
+Show syslog for worker4-hpc from today.
+What changed recently that may explain the critical alerts?
+Start a new conversation.
+End this conversation.
+Explain what ZFS scrub does.
+How do I troubleshoot high disk usage on Debian?
+Tell me a joke.
+Is definitely-not-a-host up?
+Show critical services on unknown-host-999.
+What networks does worker1 belong to? Show the graph relationships that support your answer.
+What is the current monitoring status of worker1? Separate live observations from facts in the infrastructure snapshot and give the observation time.
+Which services and interfaces are associated with worker23? Identify any facts you cannot establish from the available evidence.
+Compare the Checkmk host list with the managed inventory. Exclude fictitious hosts, backup entries, and hosts whose address is 0.0.0.0. List the remaining differences and verify the totals.
+How many hosts, interfaces, services, and relationships are in the current infrastructure snapshot? Do not present these counts as current Checkmk status.
+Show the transceivers reported for ex4550-01. Count the actual source records, give their interfaces and states, and explain if the reported total differs from the records shown.
+For the previous answer, read every available evidence part before concluding. List the evidence references you read and any that remain unread.
+Is any interface connected to worker23 currently down? Use fresh evidence; distinguish a configured connection from an observed link state.
+What has changed in the infrastructure topology since the previous discovery? If you do not have both generations, say what comparison is missing.
+Repeat your answer about worker23’s networks. Have the graph generation or the supporting relationships changed during this conversation?
+
+
+How many assets and monitoring-only targets are in the graph? Count them separately.
+Group assets by platform, machine type and device type, and show the count for each combination.
+Show the hardware, operating system and network inventory for monitoring.
+Find monitoring by its hostname, alias and IP address. Do all three resolve to the same asset?
+Which host references are ambiguous? Show all candidate assets for each reference.
+List physical servers manufactured by Dell, including their models and serial numbers.
+Find servers whose model contains “PowerEdge”, ignoring case.
+Find Dell PowerEdge R620 servers and show their CPU and memory configuration.
+Group physical servers by manufacturer and model, and sort the groups by host count.
+Which physical servers have no reported hardware model?
+Which hosts have a rack-mount form factor?
+Find hosts with Xeon processors and show their architecture and reported CPU counts.
+Which hosts have at least 16 reported logical CPUs and at least 128 GiB of usable memory?
+Show the CPU counts for bc1, bc2, bc3, truenas-310-backup and vmstore. Keep unknown socket counts unknown.
+List the ten physical servers with the most usable memory, sorted from largest to smallest.
+Calculate total and average usable memory by hardware manufacturer, and report how many hosts have unknown memory capacity.
+Group disks by device kind, medium type and bus. Show counts and reported capacities without combining physical and logical layers.
+Find disks whose model contains “Intel”, ignoring case, and show their hosts, serial numbers and WWNs.
+Which disk serial numbers or WWNs occur more than once? Show every matching object.
+Find DDR4 memory modules with a capacity of 32 GiB and show their hosts, slot names, manufacturers and part numbers.
+List GPUs by host, manufacturer and model. Report explicitly if GPU inventory is absent.
+List physical 10-Gbit network ports with their host, interface name, driver and MAC address.
+List all interface addresses in 192.168.52.0/22, including host, interface and prefix length.
+List monitoring’s addresses in 192.168.52.0/22.
+Which interfaces have both IPv4 and IPv6 addresses?
+Count link-local IPv6 addresses by host.
+Which IP addresses are shared by multiple assets? Show every host and interface.
+Show all observed subnets for each interface on monitoring, including interfaces without a network_id.
+Show LLDP neighbors for node2, retaining the local interface and remote port association.
+Which LLDP neighbor names cannot be resolved to a unique asset?
+Compare Check_MK and Ansible hardware models, UUIDs and BIOS dates for evoucsc.
+Compare the Check_MK and Ansible OS fields for monitoring, evoucsc, vmstore and truenas-310-backup.
+Show every retained source conflict, grouped by host and field.
+Compare the MAC addresses reported by Check_MK and Ansible for intkvm2’s enp133s0f1 and pve1’s nic3.
+Compare the memory values reported for truenas-310-backup, including their units and source timestamps.
+Show incomplete, failed and not-applicable source branches separately, with their reasons.
+Which source supplied each canonical hardware and OS field for monitoring?
+Which hosts have missing required inventory fields? Distinguish missing data from branches that do not apply.
+Find hosts with known usable memory above 128 GiB or an unknown usable-memory value. Explain how unknown values were handled.
+Find physical servers with at least 128 GiB of usable memory, excluding Dell systems, and sort them by memory.
+Show servers whose usable memory divided by their reported logical CPU count exceeds 8 GiB. Report hosts excluded because either input is unknown.
+Using the previous selection, group those servers by manufacturer without collecting inventory again.
+
+
+What hardware is pve1 running on? Vendor, model, serial and BIOS version please.
+How much RAM does gpu-dm2 have and how many DIMMs are populated?
+Which OS and kernel is worker8-hpc on?
+What GPUs are in agplenus-fepmonster?
+Give me the IP, Check_MK group and parent for node2.
+What CPU does worker10-hpc have — model, sockets, cores, threads?
+What’s the serial number of junos-314?
+Who is LabsPlateReader?
+Show me the network interfaces on monitoring with their speed and link state.
+What’s the default gateway on pve1?
+Which filesystems are monitored on vmstore?
+Tell me everything you know about ceph-node3.
+List all physical servers running Debian 13.
+Which hosts are still on CentOS 6 or 7?
+Which machines have NVIDIA GPUs?
+Show me all hosts with at least 1 TB of RAM.
+Which servers are AMD EPYC based?
+List all VMs in the dev-vm group.
+Which hosts are in the HPC group but aren’t workers?
+Which boxes are Dell PowerEdge R820?
+What’s sitting in 192.168.75.x?
+Find hosts running a kernel older than 4.x.
+Which Linux hosts have no Ansible facts?
+Which hosts belong to more than one Check_MK host group?
+Show me all firewalls and switches.
+Which machines have more than 50 disks?
+Which hosts use Samsung DDR4 memory modules?
+How many hosts are in the topology right now, broken down by platform?
+How many physical vs virtual machines do we have?
+What’s the total RAM across all HPC workers?
+How many CPU threads does the HPC worker pool have in total?
+Count hosts per Check_MK group.
+How many distinct CPU models are in the fleet, and which one is most common?
+How many servers do we have per hardware vendor?
+How many LLDP links are there in total, and which switch has the most neighbors?
+What’s the total raw NVMe capacity in pve1?
+How many distinct OS versions are deployed, and which is the most common?
+Compare pve2 and pve3 hardware — any differences?
+Compare worker5-hpc and worker6-hpc: CPU, RAM, NICs, NFS mounts.
+What’s the difference between nexus and nexus-ha?
+Are node1, node2 and node3 identical hardware-wise? Show only the differences.
+Do the four kvmk8s hosts have the same BIOS and kernel?
+Which is beefier, gpu-dm or gpu-dm2?
+Are bc1, bc2 and bc3 all on the same FreeBSD patch level?
+postgres vs postgres-hpc: hardware, OS, and which one is older?
+How do the master1–4 HPC VMs differ from each other?
+Compare intkvm1 and intkvm3 — guests, uplinks, mounts.
+Compare junos-310 and junos-314: model, port count, ports up.
+Is worker1-hpc the same hardware as worker5-hpc?
+Give me a table of all HPC workers: name, vendor/model, CPU, threads, RAM, OS, kernel.
+Table of all hypervisors with CPU, RAM and number of known guests.
+Make a table of all network devices: name, type, model, serial, management IP, parent.
+Table of the dev VMs: vCPUs, RAM, OS, number of NFS mounts.
+List every GPU in the fleet as a table: host, GPU model, PCI address.
+Table of switches with total ports, ports up and ports down.
+Table of Linux distributions and versions with host counts.
+Kernel version per HPC node in a table — flag the outliers.
+BIOS vendor, version and date for all physical servers, oldest first.
+Table of all NFS exports and the host exporting each.
+Table of hosts with their Check_MK address and subnet.
+Memory layout of pve1 as a table: slot, size, part number, manufacturer.
+Which switch ports is pve1 plugged into?
+What’s connected to junos-314?
+Which hosts are uplinked to ex4550-01?
+Does gpu-dm3 have an LLDP neighbor?
+Show the Check_MK parent chain from worker2-hpc up to the root.
+If junos-310 went down, which hosts depend on it in the parent tree?
+Which hosts have bonded interfaces?
+Which physical NICs are running below 10G?
+Which hosts have jumbo-frame interfaces (MTU 9000+)?
+Which ports on qfx5110-02 are down?
+What do we know about hpe-314 — model, firmware, management IP?
+Which LLDP neighbors couldn’t be matched to a known host?
+Which VLANs does pve1 carry on bond0?
+What’s on the “FreeNAS backup” port of junos-310?
+Which hosts mount from cpb-stor?
+Which host actually serves /cpbclouds/agplenus?
+Which VMs mount the casterra share?
+Which hosts mount NFS by raw IP instead of hostname?
+Who mounts from 192.168.55.237, and which host is that?
+Are there hosts using inconsistent storage hostnames, like stor vs store or evogrid.internal vs evogene.secure?
+How big is the root disk on master3-hpc?
+Which hosts have ZFS pools under monitoring?
+Which hosts use MD software RAID?
+What does monitoring mount from node3?
+Which hypervisor is anatma-vm running on?
+List all KVM hosts and their guests.
+Where does worker20 run?
+Which VMs run on OpenShift / container-native virtualization?
+Which VMs have no identifiable hypervisor?
+When was the topology last collected, and how fresh is the data for pve1?
+Which hosts were skipped during collection, and why?
+Which hosts have conflicts between Ansible and Check_MK data?
+Which hosts aren’t monitored in Check_MK?
+For which hosts is hardware inventory missing or only partial?
+Which monitoring targets aren’t real hosts?
+Why doesn’t master1-prod show up as a host?
+Do any hosts have a criticality assigned?
+What Check_MK labels does pve1 have, and which Proxmox cluster is it in?
+Is there anything in the topology that looks inconsistent and worth fixing?
+
