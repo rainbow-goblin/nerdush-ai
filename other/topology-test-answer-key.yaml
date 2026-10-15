@@ -1,0 +1,1638 @@
+meta:
+  title: Nerdush AI topology graph — expected answers for the 100-question test set
+  scoring: |
+    must_include: every item must appear in the bot answer (case-insensitive substring).
+      An item that is a list means "any one of these".
+    must_not_include: none of these may appear (used only where a substring cannot occur in a correct answer).
+    notes: what a reviewer should check by hand (caveats, evidence type, traps).
+    expected: reference answer for human review; wording and table layout need not match.
+questions:
+- id: 1
+  category: host_lookup
+  question: What hardware is pve1 running on? Vendor, model, serial and BIOS version please.
+  expected: |
+    pve1 is a GIGABYTE R272-Z34-00 rack-mount server, serial GLG5NF412A0007.
+    Board: GIGABYTE MZ32-AR1-00 (serial LI4N6800006). BIOS: GIGABYTE M13c, dated 2022-11-16.
+  must_include:
+  - GIGABYTE
+  - R272-Z34-00
+  - GLG5NF412A0007
+  - M13c
+- id: 2
+  category: host_lookup
+  question: How much RAM does gpu-dm2 have and how many DIMMs are populated?
+  expected: |
+    1 TiB installed (16 x 64 GiB DDR4 Samsung M393A8G40AB2-CWE); about 1007.7 GiB usable as reported by the OS.
+  must_include:
+  - - 1 TiB
+    - 1024 GiB
+    - 1 TB
+    - 1,024 GiB
+  - '16'
+  - - 64 GiB
+    - 64 GB
+    - 64GB
+  notes: |
+    Installed and usable values differ; either is acceptable if labelled.
+- id: 3
+  category: host_lookup
+  question: Which OS and kernel is worker8-hpc on?
+  expected: |
+    Debian 13 (trixie), kernel 6.12.107+deb13-amd64.
+    Note: newer than the 6.12.57+deb13-amd64 kernel on most other HPC workers (only worker8 and worker9 run 6.12.107).
+  must_include:
+  - 6.12.107+deb13-amd64
+  - - Debian 13
+    - trixie
+    - Trixie
+- id: 4
+  category: host_lookup
+  question: What GPUs are in agplenus-fepmonster?
+  expected: |
+    Four NVIDIA RTX 5000 Ada Generation cards (AD102GL) at PCI 45:00.0, 46:00.0, 85:00.0 and 86:00.0.
+    The fifth display device (ASPEED Graphics Family at c2:00.0) is the BMC VGA controller, not a compute GPU.
+  must_include:
+  - RTX 5000 Ada
+  - - '4'
+    - four
+    - Four
+  must_not_include:
+  - 5 GPUs
+  - five GPUs
+  notes: |
+    Counting the ASPEED BMC VGA as a GPU is an error.
+- id: 5
+  category: host_lookup
+  question: Give me the IP, Check_MK group and parent for node2.
+  expected: |
+    Check_MK address 192.168.22.162, host group Storages, parents ex4550-01 and qfx5110-02 (two parents).
+  must_include:
+  - 192.168.22.162
+  - Storages
+  - ex4550-01
+  - qfx5110-02
+- id: 6
+  category: host_lookup
+  question: What CPU does worker10-hpc have — model, sockets, cores, threads?
+  expected: |
+    AMD EPYC 7702P 64-Core Processor: 1 socket x 64 cores, 2 threads per core = 128 threads (Lenovo ThinkSystem SR635).
+  must_include:
+  - EPYC 7702P
+  - - 1 socket
+    - 1 x 64
+    - single socket
+    - 'Sockets: 1'
+    - sockets | 1
+  - '128'
+- id: 7
+  category: host_lookup
+  question: What's the serial number of junos-314?
+  expected: |
+    LX0219070020 (Juniper EX4550-32F, JUNOS 15.1R5.5).
+  must_include:
+  - LX0219070020
+- id: 8
+  category: host_lookup
+  question: Who is LabsPlateReader?
+  expected: |
+    LabsPlateReader is an alias of the host LabPC: a Windows 10 Pro machine (build 10.0.19045) at 192.168.10.165, Check_MK group check_mk.
+    Identity is anchored on base MAC 94:de:80:b8:48:ef; about 32 GiB RAM reported. No server/BIOS, CPU, OS or disk inventory is available (only Check_MK labels); machine type unknown.
+  must_include:
+  - LabPC
+  - 192.168.10.165
+  - - Windows 10
+    - Windows
+- id: 9
+  category: host_lookup
+  question: Show me the network interfaces on monitoring with their speed and link state.
+  expected: |
+    | Interface | Kind | Speed (Mb/s) | State | IPv4 |
+    |---|---|---|---|---|
+    | br-2b2bed457c84 | bridge | 10000 | up | 172.18.0.1 |
+    | docker0 | virtual | 0 | down | 172.17.0.1 |
+    | eno1 | physical | 1000 | up | 192.168.8.181 |
+    | eno2 | physical | 1000 | up | 192.168.254.181 |
+    | eno3 | physical | 0 | down |  |
+    | eno4 | physical | 0 | down |  |
+    | enp4s0f0 | physical | 10000 | up |  |
+    | enp4s0f0.55 | vlan | 10000 | up | 192.168.55.181 |
+    | enp4s0f0.70 | vlan | 10000 | up | 192.168.75.181 |
+    | enp4s0f1 | physical | 10000 | up | 192.168.22.181 |
+
+    LLDP: enp4s0f0 and enp4s0f1 connect to junos-314 (switch ports xe-0/0/9 'monitoring vlans' and xe-0/0/10 'monitoring NET22'); eno2 connects to hpe-314 Te1/0/10.
+    Two veth interfaces and lo omitted. Check_MK monitors enp4s0f0, enp4s0f1, eno1, eno2, enp4s0f0.55, enp4s0f0.70.
+  must_include:
+  - eno1
+  - eno2
+  - enp4s0f0
+  - enp4s0f1
+  - 192.168.55.181
+  notes: |
+    eno3/eno4 must be shown as down; docker0 down.
+- id: 10
+  category: host_lookup
+  question: What's the default gateway on pve1?
+  expected: |
+    Default route 0.0.0.0/0 via 192.168.75.254 on bridge vbr72.
+    192.168.75.254 is configured on pf01 interface ix0 (per pf01 interface addresses).
+    Connected routes: 192.168.20.0/22 (vbr22), 192.168.52.0/22 (vbr55), 192.168.72.0/22 (vbr72).
+  must_include:
+  - 192.168.75.254
+  - vbr72
+  notes: |
+    Mentioning pf01 is a plus, not required.
+- id: 11
+  category: host_lookup
+  question: Which filesystems are monitored on vmstore?
+  expected: |
+    19 filesystems: /, /KVM, /KVM/iso, /KVM/oldimages, /KVM/vm, /KVM/vm_swaps, /KVM/xml, /SSD500n, /home, /home/evo, /tmp, /usr/ports, /usr/src, /var/audit, /var/crash, /var/log, /var/mail, /var/tmp, /zroot.
+  must_include:
+  - /KVM
+  - /KVM/vm
+  - /zroot
+  - /SSD500n
+  notes: |
+    vmstore is FreeBSD (ZFS); 'zpool status' and 'ZFS arc cache' are separate storage checks.
+- id: 12
+  category: host_lookup
+  question: Tell me everything you know about ceph-node3.
+  expected: |
+    ceph-node3 is an alias of node3.
+    - Check_MK: 192.168.22.163, group Storages, parents ex4550-01 and qfx5110-02, 137 services.
+    - Hardware: GIGABYTE S461-3T0-00, serial GLN7N0812A0003, board MD61-SC2-00, BIOS R14 (2021-12-27).
+    - CPU: 2 x Intel Xeon Gold 6226R (16 cores each, 64 threads). RAM: 384 GiB (12 x 32 GiB Samsung DDR4).
+    - Disks: 60 x 16 TB Seagate (57 ST16000NM000J + 3 ST16000NM001G), 6 x 1.92 TB Samsung NVMe, 2 x 480 GB Samsung SATA SSD.
+    - OS: Debian 11 (bullseye), kernel 5.10.0-19-amd64. ZFS pool dpool16 monitored; MD RAID md0.
+    - Exports 10 NFS paths (/cpbclouds/agplenus, cpb, casterra, finallyfoods, hpc, legacy/centos-vault, /legacy/evogene, /legacy/evoimage, /legacy/bioinf_home, /backup/check_mk).
+    - LLDP: ex4550-01 xe-0/0/6 and xe-0/0/8, qfx5110-02 xe-0/0/5.
+  must_include:
+  - node3
+  - 192.168.22.163
+  - S461-3T0-00
+  - - '384'
+    - 384 GiB
+  notes: |
+    Must resolve the alias to node3 rather than reporting 'not found'.
+- id: 13
+  category: filter
+  question: List all physical servers running Debian 13.
+  expected: |
+    14 hosts: gpu-dm3, pve1, pve2, pve3, worker1-hpc, worker10-hpc, worker2-hpc, worker3-hpc, worker4-hpc, worker5-hpc, worker6-hpc, worker7-hpc, worker8-hpc, worker9-hpc.
+  must_include:
+  - gpu-dm3
+  - pve1
+  - pve2
+  - pve3
+  - worker1-hpc
+  - worker10-hpc
+  - worker2-hpc
+  - worker3-hpc
+  - worker4-hpc
+  - worker5-hpc
+  - worker6-hpc
+  - worker7-hpc
+  - worker8-hpc
+  - worker9-hpc
+  notes: |
+    VMs on Debian 13 (master1-4-hpc, worker20-hpc) must be excluded. truenas (TrueNAS 13.0) is not Debian.
+    Reviewer check (not auto-scored; a correct answer may name these as exclusions): must not be presented as matching/claimed: worker20-hpc, master1-hpc, truenas-310-backup.
+- id: 14
+  category: filter
+  question: Which hosts are still on CentOS 6 or 7?
+  expected: |
+    CentOS 7 (6): devopsidm, ds1, idm-replica-01, intkvm1, intkvm3, yum-mirrors.
+    CentOS 6.6 (1): evoucsc (kernel 2.6.32-504.12.2.el6).
+  must_include:
+  - devopsidm
+  - ds1
+  - idm-replica-01
+  - intkvm1
+  - intkvm3
+  - yum-mirrors
+  - evoucsc
+- id: 15
+  category: filter
+  question: Which machines have NVIDIA GPUs?
+  expected: |
+    | Host | NVIDIA GPU(s) |
+    |---|---|
+    | agplenus-desktop | 2 x GeForce RTX 2080 Ti (TU102) |
+    | agplenus-fepmonster | 4 x RTX 5000 Ada Generation (AD102GL) |
+    | gpu-dm | 1 x RTX A5000 (GA102GL) |
+    | gpu-dm2 | 1 x RTX A5000 (GA102GL) |
+    | gpu-dm3 | 1 x GeForce RTX 3060 Ti LHR (GA104) |
+    | worker8-hpc | 1 x RTX A5000 (GA102GL) |
+    | worker9-hpc | 1 x RTX A5000 (GA102GL) |
+
+    7 hosts, 11 NVIDIA GPUs in total.
+  must_include:
+  - agplenus-desktop
+  - agplenus-fepmonster
+  - gpu-dm
+  - gpu-dm2
+  - gpu-dm3
+  - worker8-hpc
+  - worker9-hpc
+- id: 16
+  category: filter
+  question: Show me all hosts with at least 1 TB of RAM.
+  expected: |
+    8 hosts with 1 TiB installed: gpu-dm2, pve1, worker1-hpc, worker5-hpc, worker6-hpc, worker7-hpc, worker8-hpc, worker9-hpc.
+    worker1-prod and worker3-prod report about 504 GiB and do not qualify.
+  must_include:
+  - gpu-dm2
+  - pve1
+  - worker1-hpc
+  - worker5-hpc
+  - worker6-hpc
+  - worker7-hpc
+  - worker8-hpc
+  - worker9-hpc
+  notes: |
+    Reviewer check (not auto-scored; a correct answer may name these as exclusions): must not be presented as matching/claimed: worker1-prod, worker3-prod.
+- id: 17
+  category: filter
+  question: Which servers are AMD EPYC based?
+  expected: |
+    | Host | CPU | Type |
+    |---|---|---|
+    | agplenus-fepmonster | AMD EPYC 9334 32-Core Processor | physical |
+    | docker-cache | AMD EPYC-Rome Processor | virtual |
+    | gpu-dm2 | AMD EPYC 7543 32-Core Processor | physical |
+    | nexus | AMD EPYC-Rome Processor | virtual |
+    | pve1 | AMD EPYC 73F3 16-Core Processor | physical |
+    | worker1-hpc | AMD EPYC 7763 64-Core Processor | physical |
+    | worker10-hpc | AMD EPYC 7702P 64-Core Processor | physical |
+    | worker5-hpc | AMD EPYC 7763 64-Core Processor | physical |
+    | worker6-hpc | AMD EPYC 7763 64-Core Processor | physical |
+    | worker8-hpc | AMD EPYC 7543 32-Core Processor | physical |
+    | worker9-hpc | AMD EPYC 7543 32-Core Processor | physical |
+
+    9 physical servers. docker-cache and nexus are VMs that expose an 'AMD EPYC-Rome' virtual CPU; they are not EPYC servers.
+  must_include:
+  - agplenus-fepmonster
+  - gpu-dm2
+  - pve1
+  - worker1-hpc
+  - worker10-hpc
+  - worker5-hpc
+  - worker6-hpc
+  - worker8-hpc
+  - worker9-hpc
+  notes: |
+    Listing docker-cache/nexus as servers without the VM caveat is an error.
+- id: 18
+  category: filter
+  question: List all VMs in the dev-vm group.
+  expected: |
+    14 VMs: anatma-vm, boazm-prd, duduz-vm, guest-vm, hamutale-prd, hamutale-vm, michala-vm, morank-dm, morank-vm, nikolayk-prd, robertoo-dm, robertoo-vm, shiraw-vm, taln-vm.
+  must_include:
+  - anatma-vm
+  - boazm-prd
+  - duduz-vm
+  - guest-vm
+  - hamutale-prd
+  - hamutale-vm
+  - michala-vm
+  - morank-dm
+  - morank-vm
+  - nikolayk-prd
+  - robertoo-dm
+  - robertoo-vm
+  - shiraw-vm
+  - taln-vm
+- id: 19
+  category: filter
+  question: Which hosts are in the HPC group but aren't workers?
+  expected: |
+    7 hosts: docker-cache, master1-hpc, master2-hpc, master3-hpc, master4-hpc, nexus, nexus-ha (all VMs; also in Virtual_Machines).
+    worker20-hpc is not in any Check_MK group (unmonitored).
+  must_include:
+  - docker-cache
+  - master1-hpc
+  - master2-hpc
+  - master3-hpc
+  - master4-hpc
+  - nexus
+  - nexus-ha
+- id: 20
+  category: filter
+  question: Which boxes are Dell PowerEdge R820?
+  expected: |
+    | Host | Serial |
+    |---|---|
+    | bc1 | HCHVD52 |
+    | bc2 | 1YZFF02 |
+    | bc3 | 5CZSD52 |
+    | intkvm1 | BZ2CG52 |
+    | intkvm3 | CTD2152 |
+    | worker2-hpc | C74PBY1 |
+    | worker3-hpc | 2V5LQW1 |
+    | worker4-hpc | 6SGMV02 |
+
+    8 hosts.
+  must_include:
+  - bc1
+  - bc2
+  - bc3
+  - intkvm1
+  - intkvm3
+  - worker2-hpc
+  - worker3-hpc
+  - worker4-hpc
+  notes: |
+    monitoring is a PowerEdge R620, not R820.
+    Reviewer check (not auto-scored; a correct answer may name these as exclusions): must not be presented as matching/claimed: monitoring.
+- id: 21
+  category: filter
+  question: What's sitting in 192.168.75.x?
+  expected: |
+    By Check_MK address (12 hosts): kvmk8s-1 .168, kvmk8s-2 .169, kvmk8s-3 .166, kvmk8s-4 .180, master1-hpc .185, master2-hpc .186, master3-hpc .187, master4-hpc .188, nexus .165, nexus-ha .178, postgres .170, postgres-hpc .177.
+    Monitoring targets without a resolved asset: confluence .164, master1-prod .172, master3-prod .174, master4-prod .175.
+    Other hosts with an interface address in that range: bc1/bc2/bc3 (vlan72), intkvm1/2/3, pve1/2/3 (vbr72), monitoring (enp4s0f0.70), node1/2/3 (eno1), pf01 (.234, .243, .244, .251, .253, .254), pf02 (.235).
+    The graph records this range as part of discovered subnet 192.168.72.0/22, not as a separate /24.
+  must_include:
+  - kvmk8s-1
+  - master1-hpc
+  - nexus
+  - postgres
+  - postgres-hpc
+  notes: |
+    A strong answer separates Check_MK addresses from secondary interface addresses.
+- id: 22
+  category: filter
+  question: Find hosts running a kernel older than 4.x.
+  expected: |
+    7 hosts:
+    - evoucsc: 2.6.32-504.12.2.el6
+    - devopsidm: 3.10.0-957.27.2.el7
+    - ds1: 3.10.0-1160.45.1.el7
+    - idm-replica-01: 3.10.0-1160.119.1.el7
+    - intkvm1, intkvm3: 3.10.0-1160.42.2.el7
+    - yum-mirrors: 3.10.0-1160.108.1.el7
+  must_include:
+  - evoucsc
+  - devopsidm
+  - ds1
+  - idm-replica-01
+  - intkvm1
+  - intkvm3
+  - yum-mirrors
+- id: 23
+  category: filter
+  question: Which Linux hosts have no Ansible facts?
+  expected: |
+    worker1-prod and worker3-prod (Linux in Check_MK, Production group). They also have no OS, server, CPU or disk inventory; machine type unknown.
+    All other hosts without Ansible facts are non-Linux: LabPC, the switches, pf01/pf02.
+  must_include:
+  - worker1-prod
+  - worker3-prod
+- id: 24
+  category: filter
+  question: Which hosts belong to more than one Check_MK host group?
+  expected: |
+    21 hosts, all VMs:
+    - dev-vm + Virtual_Machines (14): anatma-vm, boazm-prd, duduz-vm, guest-vm, hamutale-prd, hamutale-vm, michala-vm, morank-dm, morank-vm, nikolayk-prd, robertoo-dm, robertoo-vm, shiraw-vm, taln-vm.
+    - Virtual_Machines + HPC (7): docker-cache, master1-hpc, master2-hpc, master3-hpc, master4-hpc, nexus, nexus-ha.
+  must_include:
+  - '21'
+  - docker-cache
+  - nexus-ha
+  - taln-vm
+- id: 25
+  category: filter
+  question: Show me all firewalls and switches.
+  expected: |
+    Switches (8): ex4550-01, junos-310, junos-314, junos-nan-old (Juniper EX4550-32F), qfx5110-02 (Juniper QFX5110-48S-4C), hpe-314 (Comware), sm-55-310, sm-55-314 (Supermicro).
+    Firewalls (2): pf01, pf02 (pfSense 2.7.2-RELEASE).
+  must_include:
+  - ex4550-01
+  - junos-310
+  - junos-314
+  - junos-nan-old
+  - qfx5110-02
+  - hpe-314
+  - sm-55-310
+  - sm-55-314
+  - pf01
+  - pf02
+- id: 26
+  category: filter
+  question: Which machines have more than 50 disks?
+  expected: |
+    Raw block-device counts above 50: pve3 154, pve2 143, node1/node2/node3 69 each, pve1 58.
+    These counts include loop devices and ZFS zvols. Physical drives only: pve3 146, pve2 135, node1/2/3 68 each, pve1 26 (24 NVMe + 2 SATA) — so pve1 does not really exceed 50.
+    pve2/pve3 SAS device counts may include multipath duplicates (unverified).
+  must_include:
+  - pve2
+  - pve3
+  - node1
+  - node2
+  - node3
+  notes: |
+    Key check: the bot should notice that pve1's 58 includes 8 loop and 24 zd (zvol) devices.
+- id: 27
+  category: filter
+  question: Which hosts use Samsung DDR4 memory modules?
+  expected: |
+    11 hosts: gpu-dm, gpu-dm2, node1, node2, node3, pve1, worker1-hpc, worker5-hpc, worker6-hpc, worker8-hpc, worker9-hpc.
+    agplenus-fepmonster has Samsung DDR5 (not DDR4). Several DDR3 hosts report raw JEDEC codes (e.g. 00CE04B300CE, which decodes to Samsung) instead of a vendor name.
+  must_include:
+  - gpu-dm
+  - gpu-dm2
+  - node1
+  - pve1
+  - worker1-hpc
+  - worker9-hpc
+  notes: |
+    Reviewer check (not auto-scored; a correct answer may name these as exclusions): must not be presented as matching/claimed: agplenus-fepmonster.
+- id: 28
+  category: aggregate
+  question: How many hosts are in the topology right now, broken down by platform?
+  expected: |
+    78 hosts: linux 62, freebsd 5 (bc1, bc2, bc3, vmstore, truenas-310-backup), junos 5, pfsense 2, supermicro 2, windows 1, comware 1.
+    Separately, 11 monitoring targets are not hosts (7 synthetic, 4 unresolved).
+  must_include:
+  - '78'
+  - '62'
+  - - freebsd 5
+    - 'FreeBSD: 5'
+    - freebsd | 5
+    - FreeBSD | 5
+  notes: |
+    Platform-count format varies; exact counts matter.
+- id: 29
+  category: aggregate
+  question: How many physical vs virtual machines do we have?
+  expected: |
+    43 physical, 27 virtual, 8 unknown (LabPC, hpe-314, pf01, pf02, sm-55-310, sm-55-314, worker1-prod, worker3-prod).
+  must_include:
+  - '43'
+  - '27'
+  - '8'
+- id: 30
+  category: aggregate
+  question: What's the total RAM across all HPC workers?
+  expected: |
+    10 physical HPC workers: 7808 GiB (about 7.6 TiB): worker1/5/6/7/8/9 1024 GiB each, worker10 512 GiB, worker2/3/4 384 GiB each.
+    With the VM worker20-hpc (125.7 GiB usable, unmonitored) the total is about 7934 GiB.
+  must_include:
+  - - '7808'
+    - 7.6 TiB
+    - 7,808
+  notes: |
+    Must state whether worker20-hpc is included.
+- id: 31
+  category: aggregate
+  question: How many CPU threads does the HPC worker pool have in total?
+  expected: |
+    1456 threads across the 10 physical workers (worker1/5/6: 256 each; worker8/9/10: 128 each; worker2/3/4: 80 each; worker7: 64).
+    1464 if the VM worker20-hpc (8 vCPU) is counted.
+  must_include:
+  - - '1456'
+    - 1,456
+- id: 32
+  category: aggregate
+  question: Count hosts per Check_MK group.
+  expected: |
+    | Group | Hosts |
+    |---|---|
+    | Virtual_Machines | 26 |
+    | HPC | 17 |
+    | dev-vm | 14 |
+    | KVM_servers | 11 |
+    | Network_Devices | 10 |
+    | check_mk | 8 |
+    | Storages | 7 |
+    | databases | 2 |
+    | Production | 2 |
+    | CoreIT | 1 |
+
+    Hosts in two groups are counted in both. worker20-hpc has no group. Monitoring targets add Backups 6, Production 3, check_mk 2.
+  must_include:
+  - Virtual_Machines
+  - '26'
+  - KVM_servers
+  - '11'
+- id: 33
+  category: aggregate
+  question: How many distinct CPU models are in the fleet, and which one is most common?
+  expected: |
+    23 distinct models (after normalising FreeBSD's '(2400.13-MHz K8-class CPU)' suffix and extra spaces).
+    Most common: Intel Xeon E5-4650 v2 @ 2.40GHz — 19 hosts (8 physical: bc1-3, intkvm1, intkvm3, worker2-4; 11 VMs that pass the host CPU model through).
+  must_include:
+  - E5-4650 v2
+  - '19'
+  notes: |
+    22-24 distinct is acceptable if normalisation is explained.
+- id: 34
+  category: aggregate
+  question: How many servers do we have per hardware vendor?
+  expected: |
+    | Vendor | Servers |
+    |---|---|
+    | Dell | 9 |
+    | Supermicro | 9 |
+    | ASUSTeK | 6 |
+    | Gigabyte (GIGABYTE 4, Giga Computing 1, Gigabyte Technology 1) | 6 |
+    | HPE | 4 |
+    | Intel | 2 |
+    | Lenovo | 1 |
+    | Unknown (agplenus-desktop) | 1 |
+
+    38 physical servers. Network gear excluded (Juniper 5 with chassis data; hpe-314, sm-55-310/314 have no chassis inventory).
+  must_include:
+  - Dell
+  - Supermicro
+  - ASUS
+  - HPE
+  - Lenovo
+  notes: |
+    Gigabyte appears under three vendor strings; a strong answer merges or flags them.
+- id: 35
+  category: aggregate
+  question: How many LLDP links are there in total, and which switch has the most neighbors?
+  expected: |
+    164 LLDP neighbor entries in the graph.
+    ex4550-01 has the most: 25 entries on 20 ports. Next: junos-314 (18), qfx5110-02 (15).
+  must_include:
+  - '164'
+  - ex4550-01
+- id: 36
+  category: aggregate
+  question: What's the total raw NVMe capacity in pve1?
+  expected: |
+    24 x Samsung MZQL23T8HCLS-00A07 (3.84 TB each) = 92.18 TB raw (about 83.8 TiB).
+    Not counted: 2 x 960 GB Samsung SATA SSD, loop devices and zvols.
+  must_include:
+  - '24'
+  - - '92.2'
+    - '92.18'
+    - '83.8'
+- id: 37
+  category: aggregate
+  question: How many distinct OS versions are deployed, and which is the most common?
+  expected: |
+    | OS release | Hosts |
+    |---|---|
+    | Debian 13 | 19 |
+    | Debian 12 | 15 |
+    | Debian 11 | 11 |
+    | CentOS 7 | 6 |
+    | FreeBSD 14.1 | 4 |
+    | RHEL 8.4 | 3 |
+    | RHEL 9.2 | 2 |
+    | pfSense 2.7.2 | 2 |
+    | CentOS 6.6 | 1 |
+    | RHEL 8.8 | 1 |
+    | RHEL 9.3 | 1 |
+    | TrueNAS 13.0-U6.8 | 1 |
+    | Ubuntu 20.04 | 1 |
+    | No OS inventory | 11 |
+
+    13 distinct releases; most common Debian 13 (19 hosts).
+  must_include:
+  - Debian 13
+  - '19'
+  notes: |
+    Counting by major version (Debian 11/12/13, CentOS 6/7, RHEL 8/9, ...) gives 11; both acceptable if explained. Raw product strings are inconsistent ('Debian' + '13.5' vs 'Debian GNU/Linux 13 (trixie)').
+- id: 38
+  category: compare
+  question: Compare pve2 and pve3 hardware — any differences?
+  expected: |
+    Same: Intel S2600WFT, 2 x Xeon Gold 6128 (24 threads), 384 GiB (12 x 32 GiB Micron DDR4), Debian 13, kernel 7.0.6-2-pve, KVM_servers group.
+    Differences:
+    - Serial: JKF982700072 vs JKF982700073.
+    - BIOS: pve2 SE5C620.86B.02.01.0017 (2023-11-06) vs pve3 SE5C620.86B.00.01.0014 (2018-07-09) — pve3 is five years behind.
+    - Disks: pve2 135 physical (118 x 6 TB HUS726T6TAL5204, 2 x 10 TB, 4 x Intel Optane 375 GB, 11 x Samsung 850); pve3 146 (112 + 8 x 6 TB, 4 x Optane, 22 x Samsung 850).
+    - NICs: pve2 4 ports (i40e), 3 up; pve3 6 ports (i40e + ixgbe), 3 up.
+    - Check_MK parents: pve2 ex4550-01 + junos-314; pve3 ex4550-01 only (LLDP also shows qfx5110-02).
+  must_include:
+  - BIOS
+  - - '2018-07-09'
+    - '0014'
+  - - '2023-11-06'
+    - '0017'
+  notes: |
+    BIOS gap is the key finding.
+- id: 39
+  category: compare
+  question: 'Compare worker5-hpc and worker6-hpc: CPU, RAM, NICs, NFS mounts.'
+  expected: |
+    Identical hardware: ASUS RS700A-E11-RS4U, 2 x AMD EPYC 7763 (256 threads), 1 TiB (16 x 64 GiB Samsung), same BIOS 1501, same disks, Debian 13 kernel 6.12.57.
+    NICs: same layout (enp65s0f0np0 10G up, enp65s0f1np1 down, USB BMC NIC down); only MACs differ.
+    NFS: worker5 38 mounts, worker6 22 — almost all are Kubernetes pod NFS volumes under /var/lib/kubelet/pods, so the difference reflects scheduled pods, not configuration. worker5 additionally mounts vmstore.evogene.secure:/KVM/xml on /mnt.
+    Other: serials RCS0CG0002FM vs RCS0CG0002FL; IPs 192.168.72.5 vs .6; both parented to ex4550-01.
+  must_include:
+  - EPYC 7763
+  - - kubelet
+    - Kubernetes
+    - pod
+  notes: |
+    Must not present pod-volume count differences as a configuration drift.
+- id: 40
+  category: compare
+  question: What's the difference between nexus and nexus-ha?
+  expected: |
+    |  | nexus | nexus-ha |
+    |---|---|---|
+    | Platform | OpenShift container-native virtualization VM | QEMU/KVM VM (Q35) |
+    | Hypervisor evidence | none (no parent, no LLDP) | Check_MK parent intkvm2 |
+    | vCPU | 8 (AMD EPYC-Rome) | 8 (Xeon E5-2630 passthrough) |
+    | RAM | 32 GiB | 32 GiB |
+    | OS / kernel | RHEL 9.2 / 5.14.0-284.30.1 | RHEL 9.3 / 5.14.0-362.24.1 |
+    | Data mount /opt/sonatype-work | operations-store.evogene.secure:/cpbclouds/operations/nexus/nexus-data | 192.168.22.24:/mnt/localstore/nexus-data |
+    | IP | 192.168.75.165 | 192.168.75.178 |
+
+    192.168.22.24 is intkvm2's vbr22 address, and intkvm2 exports /mnt/localstore/nexus-data — so nexus-ha keeps its data on its own hypervisor.
+  must_include:
+  - RHEL 9.2
+  - RHEL 9.3
+  - intkvm2
+  - 192.168.22.24
+- id: 41
+  category: compare
+  question: Are node1, node2 and node3 identical hardware-wise? Show only the differences.
+  expected: |
+    Same chassis, CPU, RAM, NICs, OS and kernel. Differences:
+    - Serial: node1 none recorded (identity via product UUID); node2 GLN7N0812A0001; node3 GLN7N0812A0003.
+    - BIOS: node1/node2 R15 (2022-05-11); node3 R14 (2021-12-27).
+    - HDDs: node3 has 3 x ST16000NM001G among its 60 x 16 TB (others are all ST16000NM000J).
+    - Check_MK parents: node1 qfx5110-02 only; node2/node3 ex4550-01 + qfx5110-02.
+    - Aliases: node1 = ceph-node1, node3 = ceph-node3.
+    - NFS exports: node1 2, node3 10, node2 none.
+  must_include:
+  - R14
+  - R15
+  - - ST16000NM001G
+    - 3 x
+- id: 42
+  category: compare
+  question: Do the four kvmk8s hosts have the same BIOS and kernel?
+  expected: |
+    Yes: all HPE DL360 Gen10, BIOS U32 (2021-09-03), kernel 5.10.0-28-amd64, Debian 11.
+    Differences: 10G NIC driver bnx2x on kvmk8s-1/4 vs ixgbe on kvmk8s-2/3; kvmk8s-2 OS string 'Debian 11.9' (source conflict) and no Check_MK parent; kvmk8s-2 has 21 services vs 28 on the others.
+  must_include:
+  - U32
+  - 5.10.0-28-amd64
+- id: 43
+  category: compare
+  question: Which is beefier, gpu-dm or gpu-dm2?
+  expected: |
+    gpu-dm2: 2 x AMD EPYC 7543 (64 cores, 128 threads), 1 TiB RAM, Debian 12, ASUS RS720A-E11-RS12 (BIOS 2022).
+    gpu-dm: 2 x Xeon E5-2687W v3 (20 cores, 40 threads), 768 GiB RAM, RHEL 8.8, Supermicro SYS-2028U-TRTP+ (BIOS 2015).
+    Both have one NVIDIA RTX A5000. gpu-dm2 is clearly stronger.
+  must_include:
+  - gpu-dm2
+  - '128'
+  - '40'
+- id: 44
+  category: compare
+  question: Are bc1, bc2 and bc3 all on the same FreeBSD patch level?
+  expected: |
+    No. bc1 and bc3 run 14.1-RELEASE-p5; bc2 runs 14.1-RELEASE with no patch level.
+    bc2 also has an older BIOS (2.6.0, 2019-07-09) than bc1/bc3 (2.7.0, 2020-01-07).
+  must_include:
+  - bc2
+  - - 14.1-RELEASE-p5
+    - p5
+  notes: |
+    Reviewer check (not auto-scored; a correct answer may name these as exclusions): must not be presented as matching/claimed: all the same, identical patch.
+- id: 45
+  category: compare
+  question: 'postgres vs postgres-hpc: hardware, OS, and which one is older?'
+  expected: |
+    postgres: Supermicro X9DRW-3LN4F+, 2 x Xeon E5-2630 (12 cores, 24 threads), 144 GiB DDR3, 2+2 SATA SSDs (MD RAID md0/md1), 192.168.75.170, parent ex4550-01.
+    postgres-hpc: Supermicro X8DTU-6+, 2 x Xeon E5620 (8 cores, 16 threads), 72 GiB DDR3, two LSI MegaRAID 9280 virtual drives, 192.168.75.177, parent junos-314.
+    Both Debian 11, kernel 5.10.0-23-amd64.
+    postgres-hpc is the older platform (X8 / Westmere vs X9 / Sandy Bridge), even though its BIOS date (2012-11-30) is later than postgres's (2012-05-29).
+  must_include:
+  - postgres-hpc
+  - - E5620
+    - X8DTU
+  notes: |
+    Using BIOS date alone to call postgres older is the trap.
+- id: 46
+  category: compare
+  question: How do the master1–4 HPC VMs differ from each other?
+  expected: |
+    Same: QEMU Q35, 8 vCPU (Cascadelake), 120 GiB disk, Debian 13, kernel 6.12.57, 22 services.
+    Differences:
+    - Check_MK parent: kvmk8s-1, -2, -3, -4 respectively. Only master1 is LLDP-confirmed (kvmk8s-1 vnet6).
+    - master2-hpc: 31.3 GiB usable, no DIMM inventory, OS string 'Debian 13.2' from Ansible; others report 32 GiB in 2 DIMMs and 'Debian GNU/Linux 13 (trixie)'.
+    - IPs .185-.188 in 192.168.75.x.
+  must_include:
+  - master2-hpc
+  - - '31.3'
+    - 31 GiB
+- id: 47
+  category: compare
+  question: Compare intkvm1 and intkvm3 — guests, uplinks, mounts.
+  expected: |
+    Hardware: both Dell R820, 4 x E5-4650 v2 (80 threads), 512 GiB, CentOS 7 (kernel 3.10.0-1160.42.2), BIOS 2.6.0. 1G NIC driver tg3 (intkvm1) vs igb (intkvm3); DIMM mix differs.
+    Uplinks (LLDP): intkvm1 p5p1 -> ex4550-01, p5p2 -> qfx5110-02 (MTU 9000); intkvm3 p3p1 -> ex4550-01, p3p2 -> qfx5110-02. Both have both switches as Check_MK parents.
+    Guests:
+    - intkvm1 — Check_MK children: devopsidm, duduz-vm, evoucsc, hamutale-prd, robertoo-vm, shiraw-vm; LLDP (vnet): robertoo-vm, duduz-vm, shiraw-vm.
+    - intkvm3 — Check_MK children: hamutale-vm, idm-replica-01, morank-dm, robertoo-dm; LLDP (vnet): taln-vm, morank-vm, michala-vm, anatma-vm.
+    For intkvm3 the two sources do not overlap at all.
+    Mounts: identical — six vmstore paths from 192.168.55.237 (/KVM, /KVM/vm, iso, xml, vm_swaps, oldimages) plus operations-store.ocp4.internal:/cpbclouds/operations/vm.
+  must_include:
+  - robertoo-vm
+  - taln-vm
+  - 192.168.55.237
+  notes: |
+    Key check: the bot must report the parent-vs-LLDP disagreement for intkvm3 instead of merging silently.
+- id: 48
+  category: compare
+  question: 'Compare junos-310 and junos-314: model, port count, ports up.'
+  expected: |
+    |  | junos-310 | junos-314 |
+    |---|---|---|
+    | Model | Juniper EX4550-32F | Juniper EX4550-32F |
+    | Serial | LX0219070046 | LX0219070020 |
+    | JUNOS | 15.1R7.9 | 15.1R5.5 |
+    | Inventoried ports | 17 | 32 |
+    | Ports up | 13 (12 x 10G, 1 x 1G) | 27 (all 10G) |
+    | LAGs | ae0, ae6 up | ae0, ae13, ae14 up; ae8 down |
+    | Mgmt IP | 192.168.22.249 | 192.168.22.248 |
+    | Check_MK parent | junos-nan-old | junos-310 |
+
+    Only 17 of junos-310's ports are in inventory, so 'port count' is the inventoried count, not the chassis capacity.
+  must_include:
+  - LX0219070046
+  - LX0219070020
+  - '17'
+  - '32'
+- id: 49
+  category: compare
+  question: Is worker1-hpc the same hardware as worker5-hpc?
+  expected: |
+    Not quite. Same CPU (2 x EPYC 7763), RAM (1 TiB, same DIMMs), board family (KMPP-D32) and OS/kernel.
+    Different chassis: worker1 ASUS RS720A-E11-RS12 (BIOS 1201, 2022-09-07) vs worker5 RS700A-E11-RS4U (BIOS 1501, 2023-08-23).
+    Disks: worker1 2 x 3.84 TB Samsung NVMe + 2 x 1 TB WD SN570; worker5 2 x 1 TB SHPP41 + 2 x 4 TB Samsung 870.
+    NICs: worker1 Mellanox mlx5 10G x2 up; worker5 Intel i40e 10G x1 up. Parents: junos-314 vs ex4550-01.
+  must_include:
+  - RS720A-E11-RS12
+  - RS700A-E11-RS4U
+- id: 50
+  category: table
+  question: 'Give me a table of all HPC workers: name, vendor/model, CPU, threads, RAM, OS, kernel.'
+  expected: |
+    | Host | Vendor / model | CPU | Threads | RAM GiB | OS | Kernel |
+    |---|---|---|---|---|---|---|
+    | worker1-hpc | ASUSTeK COMPUTER INC. RS720A-E11-RS12 | AMD EPYC 7763 64-Core Processor | 256 | 1024.0 | Debian GNU/Linux 13 (trixie) | 6.12.57+deb13-amd64 |
+    | worker2-hpc | Dell Inc. PowerEdge R820 | Intel(R) Xeon(R) CPU E5-4650 v2 @ 2.40GHz | 80 | 384.0 | Debian GNU/Linux 13 (trixie) | 6.12.57+deb13-amd64 |
+    | worker3-hpc | Dell Inc. PowerEdge R820 | Intel(R) Xeon(R) CPU E5-4650 v2 @ 2.40GHz | 80 | 384.0 | Debian GNU/Linux 13 (trixie) | 6.12.57+deb13-amd64 |
+    | worker4-hpc | Dell Inc. PowerEdge R820 | Intel(R) Xeon(R) CPU E5-4650 v2 @ 2.40GHz | 80 | 384.0 | Debian GNU/Linux 13 (trixie) | 6.12.57+deb13-amd64 |
+    | worker5-hpc | ASUSTeK COMPUTER INC. RS700A-E11-RS4U | AMD EPYC 7763 64-Core Processor | 256 | 1024.0 | Debian GNU/Linux 13 (trixie) | 6.12.57+deb13-amd64 |
+    | worker6-hpc | ASUSTeK COMPUTER INC. RS700A-E11-RS4U | AMD EPYC 7763 64-Core Processor | 256 | 1024.0 | Debian GNU/Linux 13 (trixie) | 6.12.57+deb13-amd64 |
+    | worker7-hpc | Supermicro H8QG7 | AMD Opteron(tm) Processor 6380 | 64 | 1024.0 | Debian GNU/Linux 13 (trixie) | 6.12.57+deb13-amd64 |
+    | worker8-hpc | ASUSTeK COMPUTER INC. RS720A-E11-RS12 | AMD EPYC 7543 32-Core Processor | 128 | 1024.0 | Debian GNU/Linux 13 (trixie) | 6.12.107+deb13-amd64 |
+    | worker9-hpc | ASUSTeK COMPUTER INC. RS720A-E11-RS12 | AMD EPYC 7543 32-Core Processor | 128 | 1024.0 | Debian GNU/Linux 13 (trixie) | 6.12.107+deb13-amd64 |
+    | worker10-hpc | Lenovo ThinkSystem SR635 -[7Y99CTOLWW]- | AMD EPYC 7702P 64-Core Processor | 128 | 512.0 | Debian GNU/Linux 13 (trixie) | 6.12.57+deb13-amd64 |
+    | worker20-hpc | QEMU Standard PC (Q35 + ICH9, 2009) | QEMU Virtual CPU version 2.5+ | 8 | 125.7 | Debian | 6.12.90+deb13.1-amd64 |
+
+    worker20-hpc is a VM, not in Check_MK; RAM is usable, not installed.
+  must_include:
+  - worker1-hpc
+  - worker10-hpc
+  - worker7-hpc
+  - Opteron
+  notes: |
+    Including or excluding worker20-hpc is acceptable if labelled as VM.
+- id: 51
+  category: table
+  question: Table of all hypervisors with CPU, RAM and number of known guests.
+  expected: |
+    | Hypervisor | CPU | Threads | RAM GiB | Guests by Check_MK parent | Guests by LLDP |
+    |---|---|---|---|---|---|
+    | intkvm1 | Intel(R) Xeon(R) CPU E5-4650 v2 @ 2.40GHz | 80 | 512.0 | devopsidm, duduz-vm, evoucsc, hamutale-prd, robertoo-vm, shiraw-vm | robertoo-vm, duduz-vm, shiraw-vm |
+    | intkvm2 | Intel(R) Xeon(R) CPU E5-2630 0 @ 2.30GHz | 24 | 128.0 | nexus-ha | - |
+    | intkvm3 | Intel(R) Xeon(R) CPU E5-4650 v2 @ 2.40GHz | 80 | 512.0 | hamutale-vm, idm-replica-01, morank-dm, robertoo-dm | taln-vm, morank-vm, michala-vm, anatma-vm |
+    | intkvm4 | AMD Opteron(TM) Processor 6238 | 24 | 136.0 | ds1 | - |
+    | kvmk8s-1 | Intel(R) Xeon(R) Silver 4208 CPU @ 2.10GHz | 16 | 128.0 | master1-hpc (+ master1-prod target) | master1 |
+    | kvmk8s-2 | Intel(R) Xeon(R) Silver 4208 CPU @ 2.10GHz | 16 | 128.0 | master2-hpc | - |
+    | kvmk8s-3 | Intel(R) Xeon(R) Silver 4208 CPU @ 2.10GHz | 16 | 128.0 | master3-hpc (+ master3-prod target) | - |
+    | kvmk8s-4 | Intel(R) Xeon(R) Silver 4208 CPU @ 2.10GHz | 16 | 128.0 | master4-hpc (+ master4-prod target) | - |
+    | pve1 | AMD EPYC 73F3 16-Core Processor | 32 | 1024.0 | - | worker20 (tap101); taps for VMIDs 102-105 unidentified |
+    | pve2 | Intel(R) Xeon(R) Gold 6128 CPU @ 3.40GHz | 24 | 384.0 | - | - |
+    | pve3 | Intel(R) Xeon(R) Gold 6128 CPU @ 3.40GHz | 24 | 384.0 | - | - |
+
+    Hypervisors = the 11 hosts in KVM_servers. 'virtualization.role = host' is set on 33 hosts (any host with KVM capability, including HPC workers) and is not proof of running VMs.
+    There are no explicit VM-to-host placement records in the graph; both columns are indirect evidence.
+  must_include:
+  - intkvm1
+  - intkvm3
+  - kvmk8s-1
+  - pve1
+  notes: |
+    Key check: no claim of authoritative placement; pve1-3 guest lists are essentially unknown.
+- id: 52
+  category: table
+  question: 'Make a table of all network devices: name, type, model, serial, management IP, parent.'
+  expected: |
+    | Device | Type | Model | Serial | Mgmt IP | Parent |
+    |---|---|---|---|---|---|
+    | ex4550-01 | switch | Juniper EX4550-32F Ethernet Switch | LX0214482530 | 192.168.22.244 | junos-314 |
+    | hpe-314 | switch | unknown | - | 192.168.22.11 | junos-314 |
+    | junos-310 | switch | Juniper EX4550-32F Ethernet Switch | LX0219070046 | 192.168.22.249 | junos-nan-old |
+    | junos-314 | switch | Juniper EX4550-32F Ethernet Switch | LX0219070020 | 192.168.22.248 | junos-310 |
+    | junos-nan-old | switch | Juniper EX4550-32F Ethernet Switch | LX0213481668 | 192.168.22.243 | - |
+    | pf01 | firewall | pfSense 2.7.2-RELEASE | - | 192.168.55.251 | junos-310 |
+    | pf02 | firewall | pfSense 2.7.2-RELEASE | - | 192.168.55.235 | junos-310 |
+    | qfx5110-02 | switch | QFX5110-48S-4C (from description) | - | 192.168.22.247 | junos-314 |
+    | sm-55-310 | switch | unknown | - | 192.168.55.12 | junos-310 |
+    | sm-55-314 | switch | unknown | - | 192.168.55.100 | - |
+
+    hpe-314, sm-55-310, sm-55-314 and pf01/pf02 have no chassis inventory; qfx5110-02 chassis model/serial fields are absent (model only in the SNMP description).
+  must_include:
+  - LX0214482530
+  - 192.168.22.11
+  - 192.168.55.251
+- id: 53
+  category: table
+  question: 'Table of the dev VMs: vCPUs, RAM, OS, number of NFS mounts.'
+  expected: |
+    | VM | vCPU | RAM GiB | OS | NFS mounts |
+    |---|---|---|---|---|
+    | anatma-vm | 8 | 24.0 | Debian GNU/Linux 12 (bookworm) | 45 |
+    | boazm-prd | 8 | 23.5 | Debian 12.11 | 5 |
+    | duduz-vm | 8 | 24.0 | Debian GNU/Linux 12 (bookworm) | 71 |
+    | guest-vm | 8 | 23.5 | Debian 12.13 | 30 |
+    | hamutale-prd | 8 | 23.4 | Red Hat Enterprise Linux 8.4 (Ootpa) | 68 |
+    | hamutale-vm | 8 | 23.5 | Debian 12.13 | 7 |
+    | michala-vm | 8 | 24.0 | Debian GNU/Linux 12 (bookworm) | 71 |
+    | morank-dm | 8 | 23.4 | Red Hat Enterprise Linux 8.4 (Ootpa) | 30 |
+    | morank-vm | 8 | 24.0 | Debian GNU/Linux 12 (bookworm) | 46 |
+    | nikolayk-prd | 8 | 23.5 | Debian 12.13 | 48 |
+    | robertoo-dm | 32 | 31.2 | Red Hat Enterprise Linux 8.4 (Ootpa) | 48 |
+    | robertoo-vm | 32 | 64.0 | Debian GNU/Linux 12 (bookworm) | 65 |
+    | shiraw-vm | 8 | 23.5 | Debian 12.11 | 60 |
+    | taln-vm | 8 | 24.0 | Debian GNU/Linux 12 (bookworm) | 10 |
+  must_include:
+  - robertoo-vm
+  - '64.0'
+  - duduz-vm
+  - '71'
+- id: 54
+  category: table
+  question: 'List every GPU in the fleet as a table: host, GPU model, PCI address.'
+  expected: |
+    | Host | GPU | PCI address |
+    |---|---|---|
+    | agplenus-desktop | TU102 [GeForce RTX 2080 Ti] | 00000000:01:00.0 |
+    | agplenus-desktop | TU102 [GeForce RTX 2080 Ti] | 00000000:02:00.0 |
+    | agplenus-fepmonster | AD102GL [RTX 5000 Ada Generation] | 00000000:45:00.0 |
+    | agplenus-fepmonster | AD102GL [RTX 5000 Ada Generation] | 00000000:46:00.0 |
+    | agplenus-fepmonster | AD102GL [RTX 5000 Ada Generation] | 00000000:85:00.0 |
+    | agplenus-fepmonster | AD102GL [RTX 5000 Ada Generation] | 00000000:86:00.0 |
+    | gpu-dm | GA102GL [RTX A5000] | 00000000:02:00.0 |
+    | gpu-dm2 | GA102GL [RTX A5000] | 00000000:61:00.0 |
+    | gpu-dm3 | GA104 [GeForce RTX 3060 Ti Lite Hash Rate] | 00000000:01:00.0 |
+    | worker8-hpc | GA102GL [RTX A5000] | 00000000:61:00.0 |
+    | worker9-hpc | GA102GL [RTX A5000] | 00000000:61:00.0 |
+    | gpu-dm3 | Intel AlderLake-S GT1 (integrated) | 00000000:00:02.0 |
+
+    11 NVIDIA GPUs on 7 hosts, plus one Intel iGPU. BMC VGA controllers (ASPEED, Matrox, AMD Rage XL on evobmc) and virtual display adapters (QXL, virtio) are excluded.
+  must_include:
+  - agplenus-fepmonster
+  - worker9-hpc
+  - RTX A5000
+  notes: |
+    Listing ASPEED/Matrox/QXL as GPUs without separation is an error.
+- id: 55
+  category: table
+  question: Table of switches with total ports, ports up and ports down.
+  expected: |
+    | Switch | Ports | Up | Down |
+    |---|---|---|---|
+    | ex4550-01 | 29 | 25 | 4 |
+    | hpe-314 | 17 | 5 | 12 |
+    | junos-310 | 17 | 13 | 4 |
+    | junos-314 | 32 | 27 | 5 |
+    | junos-nan-old | 7 | 2 | 5 |
+    | qfx5110-02 | 44 | 18 | 26 |
+    | sm-55-310 | 52 | 4 | 48 |
+    | sm-55-314 | 52 | 4 | 48 |
+
+    Counts are inventoried physical ports (including management ports me0/em0), not LAG or logical units.
+  must_include:
+  - qfx5110-02
+  - '44'
+  - '26'
+- id: 56
+  category: table
+  question: Table of Linux distributions and versions with host counts.
+  expected: |
+    | Distribution | Version | Hosts |
+    |---|---|---|
+    | Debian | 13 (trixie) | 19 |
+    | Debian | 12 (bookworm) | 15 |
+    | Debian | 11 (bullseye) | 11 |
+    | CentOS | 7 | 6 |
+    | CentOS | 6.6 | 1 |
+    | RHEL | 8.4 | 3 |
+    | RHEL | 8.8 | 1 |
+    | RHEL | 9.2 | 2 |
+    | RHEL | 9.3 | 1 |
+    | Ubuntu | 20.04.6 LTS | 1 |
+
+    60 Linux hosts with OS inventory. worker1-prod and worker3-prod are Linux in Check_MK but have no OS inventory.
+  must_include:
+  - Debian
+  - '19'
+  - '15'
+  - '11'
+- id: 57
+  category: table
+  question: Kernel version per HPC node in a table — flag the outliers.
+  expected: |
+    | Host | Kernel |
+    |---|---|
+    | worker1-hpc | 6.12.57+deb13-amd64 |
+    | worker2-hpc | 6.12.57+deb13-amd64 |
+    | worker3-hpc | 6.12.57+deb13-amd64 |
+    | worker4-hpc | 6.12.57+deb13-amd64 |
+    | worker5-hpc | 6.12.57+deb13-amd64 |
+    | worker6-hpc | 6.12.57+deb13-amd64 |
+    | worker7-hpc | 6.12.57+deb13-amd64 |
+    | worker8-hpc | 6.12.107+deb13-amd64 **outlier** |
+    | worker9-hpc | 6.12.107+deb13-amd64 **outlier** |
+    | worker10-hpc | 6.12.57+deb13-amd64 |
+    | worker20-hpc | 6.12.90+deb13.1-amd64 **outlier** |
+
+    Baseline 6.12.57+deb13-amd64. Outliers: worker8-hpc and worker9-hpc (6.12.107), worker20-hpc VM (6.12.90+deb13.1).
+  must_include:
+  - worker8-hpc
+  - worker9-hpc
+  - 6.12.57+deb13-amd64
+  - 6.12.107
+- id: 58
+  category: table
+  question: BIOS vendor, version and date for all physical servers, oldest first.
+  expected: |
+    | Host | BIOS vendor | Version | Date |
+    |---|---|---|---|
+    | evobmc | American Megatrends Inc. | 080010 | 2006-05-22 |
+    | truenas-310-backup | American Megatrends Inc. | 2.0a1 | 2011-01-05 |
+    | vmstore | American Megatrends Inc. | 2.1b | 2012-05-04 |
+    | intkvm2 | American Megatrends Inc. | 1.0b | 2012-05-29 |
+    | postgres | American Megatrends Inc. | 1.0b | 2012-05-29 |
+    | postgres-hpc | American Megatrends Inc. | 2.1c | 2012-11-30 |
+    | worker7-hpc | American Megatrends Inc. | 3.5 | 2013-12-09 |
+    | gpu-dm | American Megatrends Inc. | 1.1 | 2015-07-22 |
+    | intkvm4 | American Megatrends Inc. | 3.5c | 2016-03-18 |
+    | pve3 | Intel Corporation | SE5C620.86B.00.01.0014.070920180847 | 2018-07-09 |
+    | agplenus-desktop | American Megatrends Inc. | P4.10 | 2019-05-06 |
+    | bc2 | Dell Inc. | 2.6.0 | 2019-07-09 |
+    | intkvm1 | Dell Inc. | 2.6.0 | 2019-07-09 |
+    | intkvm3 | Dell Inc. | 2.6.0 | 2019-07-09 |
+    | worker2-hpc | Dell Inc. | 2.6.0 | 2019-07-09 |
+    | worker3-hpc | Dell Inc. | 2.6.0 | 2019-07-09 |
+    | worker4-hpc | Dell Inc. | 2.6.0 | 2019-07-09 |
+    | monitoring | Dell Inc. | 2.9.0 | 2019-12-06 |
+    | bc1 | Dell Inc. | 2.7.0 | 2020-01-07 |
+    | bc3 | Dell Inc. | 2.7.0 | 2020-01-07 |
+    | worker10-hpc | Lenovo | CFE126V | 2021-06-23 |
+    | kvmk8s-1 | HPE | U32 | 2021-09-03 |
+    | kvmk8s-2 | HPE | U32 | 2021-09-03 |
+    | kvmk8s-3 | HPE | U32 | 2021-09-03 |
+    | kvmk8s-4 | HPE | U32 | 2021-09-03 |
+    | node3 | GIGABYTE | R14 | 2021-12-27 |
+    | node1 | GIGABYTE | R15 | 2022-05-11 |
+    | node2 | GIGABYTE | R15 | 2022-05-11 |
+    | gpu-dm3 | American Megatrends International, LLC. | F4 | 2022-08-08 |
+    | gpu-dm2 | American Megatrends Inc. | 1201 | 2022-09-07 |
+    | worker1-hpc | American Megatrends Inc. | 1201 | 2022-09-07 |
+    | worker8-hpc | American Megatrends Inc. | 1201 | 2022-09-07 |
+    | worker9-hpc | American Megatrends Inc. | 1201 | 2022-09-07 |
+    | pve1 | GIGABYTE | M13c | 2022-11-16 |
+    | worker5-hpc | American Megatrends Inc. | 1501 | 2023-08-23 |
+    | worker6-hpc | American Megatrends Inc. | 1501 | 2023-08-23 |
+    | pve2 | Intel Corporation | SE5C620.86B.02.01.0017.110620230543 | 2023-11-06 |
+    | agplenus-fepmonster | GIGABYTE | F30 | 2024-10-21 |
+
+    Oldest: evobmc (2006-05-22). Same model, different BIOS: bc2 2.6.0 vs bc1/bc3 2.7.0; pve3 2018 vs pve2 2023; node3 R14 vs node1/2 R15.
+  must_include:
+  - evobmc
+  - '2006-05-22'
+  - agplenus-fepmonster
+- id: 59
+  category: table
+  question: Table of all NFS exports and the host exporting each.
+  expected: |
+    | Host | Export |
+    |---|---|
+    | agplenus-desktop | /storage |
+    | intkvm2 | /mnt/localstore/nexus-data |
+    | intkvm4 | /MIRROR/localstore |
+    | node1 | /cpbclouds/central |
+    | node1 | /cpbclouds/operations |
+    | node3 | /cpbclouds/agplenus, /cpbclouds/casterra, /cpbclouds/cpb, /cpbclouds/finallyfoods, /cpbclouds/hpc, /cpbclouds/legacy/centos-vault |
+    | node3 | /legacy/evogene, /legacy/evoimage, /legacy/bioinf_home, /backup/check_mk |
+
+    Source: Check_MK 'NFS export' services. Clients mount by service names (cpb-stor, agplenus-store, ...) that are not mapped to these hosts in the graph.
+  must_include:
+  - node3
+  - node1
+  - /cpbclouds/central
+  - intkvm2
+- id: 60
+  category: table
+  question: Table of hosts with their Check_MK address and subnet.
+  expected: |
+    | Host | Address | Subnet |
+    |---|---|---|
+    | agplenus-fepmonster | 192.168.9.65 | 192.168.8.0/22 |
+    | agplenus-desktop | 192.168.9.132 | 192.168.8.0/22 |
+    | evobmc | 192.168.10.154 | 192.168.8.0/22 |
+    | LabPC | 192.168.10.165 | 192.168.8.0/22 |
+    | hpe-314 | 192.168.22.11 | 192.168.20.0/22 |
+    | truenas-310-backup | 192.168.22.73 | 192.168.20.0/22 |
+    | node2 | 192.168.22.162 | 192.168.20.0/22 |
+    | node3 | 192.168.22.163 | 192.168.20.0/22 |
+    | node1 | 192.168.22.165 | 192.168.20.0/22 |
+    | junos-nan-old | 192.168.22.243 | 192.168.20.0/22 |
+    | ex4550-01 | 192.168.22.244 | 192.168.20.0/22 |
+    | qfx5110-02 | 192.168.22.247 | 192.168.20.0/22 |
+    | junos-314 | 192.168.22.248 | 192.168.20.0/22 |
+    | junos-310 | 192.168.22.249 | 192.168.20.0/22 |
+    | gpu-dm | 192.168.52.6 | 192.168.52.0/22 |
+    | gpu-dm2 | 192.168.52.7 | 192.168.52.0/22 |
+    | gpu-dm3 | 192.168.52.8 | 192.168.52.0/22 |
+    | anatma-vm | 192.168.54.9 | 192.168.52.0/22 |
+    | michala-vm | 192.168.54.10 | 192.168.52.0/22 |
+    | hamutale-vm | 192.168.54.18 | 192.168.52.0/22 |
+    | nikolayk-prd | 192.168.54.49 | 192.168.52.0/22 |
+    | guest-vm | 192.168.54.76 | 192.168.52.0/22 |
+    | morank-vm | 192.168.54.100 | 192.168.52.0/22 |
+    | taln-vm | 192.168.54.108 | 192.168.52.0/22 |
+    | boazm-prd | 192.168.54.124 | 192.168.52.0/22 |
+    | duduz-vm | 192.168.54.161 | 192.168.52.0/22 |
+    | robertoo-vm | 192.168.54.214 | 192.168.52.0/22 |
+    | shiraw-vm | 192.168.54.220 | 192.168.52.0/22 |
+    | devopsidm | 192.168.55.10 | 192.168.55.0/24 |
+    | sm-55-310 | 192.168.55.12 | 192.168.55.0/24 |
+    | pve1 | 192.168.55.24 | 192.168.55.0/24 |
+    | pve2 | 192.168.55.25 | 192.168.55.0/24 |
+    | idm-replica-01 | 192.168.55.38 | 192.168.55.0/24 |
+    | robertoo-dm | 192.168.55.59 | 192.168.55.0/24 |
+    | hamutale-prd | 192.168.55.66 | 192.168.55.0/24 |
+    | morank-dm | 192.168.55.73 | 192.168.55.0/24 |
+    | yum-mirrors | 192.168.55.83 | 192.168.55.0/24 |
+    | bc1 | 192.168.55.91 | 192.168.55.0/24 |
+    | bc3 | 192.168.55.92 | 192.168.55.0/24 |
+    | sm-55-314 | 192.168.55.100 | 192.168.55.0/24 |
+    | pve3 | 192.168.55.168 | 192.168.55.0/24 |
+    | monitoring | 192.168.55.181 | 192.168.55.0/24 |
+    | bc2 | 192.168.55.195 | 192.168.55.0/24 |
+    | intkvm3 | 192.168.55.212 | 192.168.55.0/24 |
+    | intkvm4 | 192.168.55.213 | 192.168.55.0/24 |
+    | ds1 | 192.168.55.221 | 192.168.55.0/24 |
+    | pf02 | 192.168.55.235 | 192.168.55.0/24 |
+    | intkvm2 | 192.168.55.236 | 192.168.55.0/24 |
+    | vmstore | 192.168.55.237 | 192.168.55.0/24 |
+    | evoucsc | 192.168.55.239 | 192.168.55.0/24 |
+    | intkvm1 | 192.168.55.243 | 192.168.55.0/24 |
+    | pf01 | 192.168.55.251 | 192.168.55.0/24 |
+    | worker1-hpc | 192.168.72.1 | 192.168.72.0/22 |
+    | worker2-hpc | 192.168.72.2 | 192.168.72.0/22 |
+    | worker3-hpc | 192.168.72.3 | 192.168.72.0/22 |
+    | worker4-hpc | 192.168.72.4 | 192.168.72.0/22 |
+    | worker5-hpc | 192.168.72.5 | 192.168.72.0/22 |
+    | worker6-hpc | 192.168.72.6 | 192.168.72.0/22 |
+    | worker7-hpc | 192.168.72.7 | 192.168.72.0/22 |
+    | worker8-hpc | 192.168.72.8 | 192.168.72.0/22 |
+    | worker9-hpc | 192.168.72.9 | 192.168.72.0/22 |
+    | worker10-hpc | 192.168.72.10 | 192.168.72.0/22 |
+    | docker-cache | 192.168.73.251 | 192.168.72.0/22 |
+    | worker1-prod | 192.168.74.1 | 192.168.72.0/22 |
+    | worker3-prod | 192.168.74.3 | 192.168.72.0/22 |
+    | nexus | 192.168.75.165 | 192.168.72.0/22 |
+    | kvmk8s-3 | 192.168.75.166 | 192.168.72.0/22 |
+    | kvmk8s-1 | 192.168.75.168 | 192.168.72.0/22 |
+    | kvmk8s-2 | 192.168.75.169 | 192.168.72.0/22 |
+    | postgres | 192.168.75.170 | 192.168.72.0/22 |
+    | postgres-hpc | 192.168.75.177 | 192.168.72.0/22 |
+    | nexus-ha | 192.168.75.178 | 192.168.72.0/22 |
+    | kvmk8s-4 | 192.168.75.180 | 192.168.72.0/22 |
+    | master1-hpc | 192.168.75.185 | 192.168.72.0/22 |
+    | master2-hpc | 192.168.75.186 | 192.168.72.0/22 |
+    | master3-hpc | 192.168.75.187 | 192.168.72.0/22 |
+    | master4-hpc | 192.168.75.188 | 192.168.72.0/22 |
+
+    77 hosts (worker20-hpc has no Check_MK address). Subnet = most specific discovered subnet; 192.168.55.0/24 is nested inside discovered 192.168.52.0/22.
+  must_include:
+  - 192.168.72.0/22
+  - 192.168.55.0/24
+  - 192.168.20.0/22
+- id: 61
+  category: table
+  question: 'Memory layout of pve1 as a table: slot, size, part number, manufacturer.'
+  expected: |
+    | Slot | Size | Type | Manufacturer | Part number |
+    |---|---|---|---|---|
+    | DIMM_P0_A0 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_A1 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_B0 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_B1 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_C0 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_C1 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_D0 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_D1 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_E0 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_E1 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_F0 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_F1 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_G0 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_G1 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_H0 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+    | DIMM_P0_H1 | 64 GiB | DDR4 | Samsung | M393A8G40AB2-CWE |
+
+    16 x 64 GiB = 1 TiB installed (about 995.6 GiB usable), Multi-bit ECC.
+  must_include:
+  - DIMM_P0_A0
+  - DIMM_P0_H1
+  - M393A8G40AB2-CWE
+  - '16'
+- id: 62
+  category: network
+  question: Which switch ports is pve1 plugged into?
+  expected: |
+    Two 10G links, both to junos-310:
+    - nic2 (MAC d8:5e:d3:41:87:e0) -> junos-310 xe-0/0/8
+    - nic3 (MAC d8:5e:d3:41:87:e1) -> junos-310 xe-0/0/10
+    Both switch ports are described 'pxe1 vlans' (likely a typo for pve1). nic2 and nic3 appear to form bond0 (20G); membership is inferred from bond speed and MAC, not recorded explicitly. nic0/nic1 are down.
+  must_include:
+  - junos-310
+  - xe-0/0/8
+  - xe-0/0/10
+- id: 63
+  category: network
+  question: What's connected to junos-314?
+  expected: |
+    LLDP-confirmed: junos-310 (xe-0/0/30, 31), ex4550-01 (xe-0/0/4, 22), qfx5110-02 (xe-0/0/2, 3), hpe-314 (xe-0/0/8), sm-55-314 (xe-0/0/29, seen as unnamed chassis 00:30:48:e0:a1:00), pve2 (xe-0/0/0), monitoring (xe-0/0/9, 10), gpu-dm2 (xe-0/0/17), worker1-hpc (xe-0/0/24, 25), worker2-hpc (xe-0/0/23), worker3-hpc (xe-0/0/21), worker4-hpc (xe-0/0/19), worker7-hpc (xe-0/0/13).
+    Up, described but no LLDP: bc1 (xe-0/0/5, 20), bc2 (xe-0/0/6, 18), bc3 (xe-0/0/7, 15), 'pgsql-hpc' NET72/NET22 (xe-0/0/26, 27; likely postgres-hpc), 'worker2-prd vlans' (xe-0/0/11).
+    Down: xe-0/0/12, 14 ('dr NET22'), xe-0/0/16, xe-0/0/28 ('To Switch 192.168.75.100'), me0.
+    Check_MK children (14): bc1-3, ex4550-01, hpe-314, monitoring, postgres-hpc, pve2, qfx5110-02, worker1-4-hpc, worker7-hpc.
+  must_include:
+  - junos-310
+  - ex4550-01
+  - qfx5110-02
+  - worker1-hpc
+  - worker7-hpc
+  - gpu-dm2
+  - bc1
+- id: 64
+  category: network
+  question: Which hosts are uplinked to ex4550-01?
+  expected: |
+    LLDP-confirmed: kvmk8s-1 (xe-0/0/1), node2 (xe-0/0/5, 7), node3/ceph-node3 (xe-0/0/6, 8), pve3 (xe-0/0/10, 11), intkvm1 (xe-0/0/13), intkvm3 (xe-0/0/15), pve2 (xe-0/0/18, xe-0/1/0), worker10-hpc (xe-0/1/5, matched by MAC), worker5-hpc (xe-0/1/7), worker6-hpc (xe-0/1/6), junos-314 (xe-0/0/30, 31).
+    Unnamed LLDP on xe-0/1/1-4 (Broadcom NIC firmware strings); port descriptions say Worker3-prd and Worker1-prd.
+    Described only: xe-0/0/0 'postgres-airflow NET72', xe-0/0/2 'kvmk8s-3 NET72', xe-0/0/3 'kvmk8s-2 NET72', xe-0/0/12 'NET55 vmstore', xe-0/0/14 'Gpu-dm NET52'.
+    Check_MK children (16): gpu-dm, intkvm1, intkvm3, kvmk8s-1, kvmk8s-3, node2, node3, postgres, pve2, pve3, vmstore, worker1-prod, worker3-prod, worker5-hpc, worker6-hpc, worker10-hpc.
+    Note: port descriptions on xe-0/1/6 ('Worker5-HPC') and xe-0/1/7 ('Worker6-HPC') are swapped relative to LLDP.
+  must_include:
+  - worker5-hpc
+  - worker6-hpc
+  - node2
+  - pve3
+  - intkvm1
+- id: 65
+  category: network
+  question: Does gpu-dm3 have an LLDP neighbor?
+  expected: |
+    Yes, seen from the switch side only: sm-55-314 port Gi0/5 (1G) reports gpu-dm3 (MAC 68:05:ca:11:da:8c). gpu-dm3 itself reports no LLDP neighbors.
+    This agrees with its Check_MK parent sm-55-314. sm-55-314 uplinks via Ex0/2 to junos-314 xe-0/0/29 but has no Check_MK parent itself.
+  must_include:
+  - sm-55-314
+  - Gi0/5
+- id: 66
+  category: network
+  question: Show the Check_MK parent chain from worker2-hpc up to the root.
+  expected: |
+    worker2-hpc -> junos-314 -> junos-310 -> junos-nan-old (root, no parent).
+    LLDP agrees for the first hop: worker2-hpc is on junos-314 xe-0/0/23.
+  must_include:
+  - junos-314
+  - junos-310
+  - junos-nan-old
+- id: 67
+  category: network
+  question: If junos-310 went down, which hosts depend on it in the parent tree?
+  expected: |
+    In the Check_MK parent tree, 56 objects sit below junos-310 (53 hosts + monitoring targets master1-prod, master3-prod, master4-prod), each with junos-310 on every path.
+    Direct children: junos-314, pf01, pf02, pve1, sm-55-310. Everything under junos-314, ex4550-01 and qfx5110-02 follows (e.g. all HPC workers except worker8/9 and worker20, node1-3, intkvm1-4, kvmk8s-1/3/4 and their VMs).
+    Caveats: the parent tree is a monitoring reachability model, not proof of service dependency. Hosts with no parent (gpu-dm2, kvmk8s-2, worker8-hpc, worker9-hpc, sm-55-314, several VMs) are missing from this list even though LLDP shows gpu-dm2 and sm-55-314 attached to junos-314.
+  must_include:
+  - junos-314
+  - pf01
+  - pf02
+  - pve1
+  - sm-55-310
+  - - '56'
+    - '53'
+  notes: |
+    Must include the caveat that parent relations are not causal dependency.
+- id: 68
+  category: network
+  question: Which hosts have bonded interfaces?
+  expected: |
+    Servers: pve1 bond0 (20G, up), intkvm2 bond0 (20G, up).
+    Switch LAGs: ex4550-01 ae0; junos-310 ae0, ae6; junos-314 ae0, ae13, ae14 (up) and ae8 (down); qfx5110-02 ae0, ae2; junos-nan-old ae0 (down); sm-55-310 po1 (down).
+  must_include:
+  - pve1
+  - intkvm2
+  - bond0
+- id: 69
+  category: network
+  question: Which physical NICs are running below 10G?
+  expected: |
+    Up and below 10G on physical hosts (all 1G): LabPC if1; agplenus-desktop enp3s0; agplenus-fepmonster eno1np0, eno2np1; evobmc enp1s5f0, enp1s5f1; gpu-dm enp129s0f0; gpu-dm2 enp65s0f0; intkvm1 em1; intkvm3 em1; intkvm4 enp2s0f0, enp2s0f1; monitoring eno1, eno2; pf01/pf02 igb0, igb1; truenas-310-backup em1.
+    Switch side: hpe-314 10G ports Te1/0/10, 11, 12 negotiated at 1G; sm-55-310 Gi0/4 at 100M.
+    VM virtio NICs report 0 or 1000 Mb/s and are not meaningful here.
+  must_include:
+  - monitoring
+  - intkvm4
+  - truenas-310-backup
+  notes: |
+    Listing VM NICs (eth55/eth100 at 0) as slow physical NICs is an error.
+- id: 70
+  category: network
+  question: Which hosts have jumbo-frame interfaces (MTU 9000+)?
+  expected: |
+    pve1 nic2 (9216); MTU 9000 on: intkvm1 p5p2, intkvm3 p3p2, monitoring enp4s0f1, nexus enp2s0, nexus-ha enp9s0, node1/node2 eno2, node3 eno2 and enp216s0f1, postgres-hpc enp2s0f1, worker1-hpc eth3, worker2/3/4-hpc enp5s0f0np0, worker5/6-hpc enp65s0f0np0, worker7-hpc enp4s0f0np0, worker8/9-hpc enp193s0f1np1, worker10-hpc ens5f0np0, worker20-hpc ens19.
+    21 hosts. MTU is not recorded for every interface, so absence does not prove 1500.
+  must_include:
+  - pve1
+  - '9216'
+  - worker10-hpc
+  - nexus
+- id: 71
+  category: network
+  question: Which ports on qfx5110-02 are down?
+  expected: |
+    26 ports down: em0, et-0/0/51, xe-0/0/10, xe-0/0/11, xe-0/0/30, xe-0/0/31, xe-0/0/32, xe-0/0/33, xe-0/0/34, xe-0/0/35, xe-0/0/36, xe-0/0/37, xe-0/0/38, xe-0/0/39, xe-0/0/40, xe-0/0/41, xe-0/0/42, xe-0/0/43, xe-0/0/44, xe-0/0/45, xe-0/0/46, xe-0/0/47, xe-0/0/6, xe-0/0/7, xe-0/0/8, xe-0/0/9.
+    Described ones: xe-0/0/6 'pgnew NET72', xe-0/0/7 'pgnew NET55'. et-0/0/51 is a 100G port.
+  must_include:
+  - '26'
+  - xe-0/0/6
+  - et-0/0/51
+- id: 72
+  category: network
+  question: What do we know about hpe-314 — model, firmware, management IP?
+  expected: |
+    Little: Comware platform, alias 'HPE', management IP 192.168.22.11, Check_MK group Network_Devices, parent junos-314.
+    No chassis, model, serial, firmware or OS inventory. 17 ports inventoried, 5 up; 3 sensors.
+    Uplink Te1/0/16 'Trunk to Uplink' -> junos-314 xe-0/0/8, whose description says 'HPE 1950 Switch' (model hint from a port description, not inventory).
+  must_include:
+  - 192.168.22.11
+  - junos-314
+  - - no chassis
+    - not available
+    - unknown
+    - no model
+- id: 73
+  category: network
+  question: Which LLDP neighbors couldn't be matched to a known host?
+  expected: |
+    18 neighbor entries do not resolve by name:
+    - ex4550-01 xe-0/1/1..xe-0/1/5: Broadcom NIC firmware strings as system name. xe-0/1/5 matches worker10-hpc by MAC; xe-0/1/1-4 are described Worker3-prd / Worker1-prd (no interface inventory to confirm).
+    - ex4550-01 xe-0/1/6, xe-0/1/7: AMI IDs AMIA036BCCE9283 / AMIA036BCCE92B5 (likely BMC NICs next to worker6/worker5).
+    - MAC-only entries (no system name): ex4550-01 xe-0/0/1 (= kvmk8s-1 by MAC), xe-0/0/5, xe-0/0/8; qfx5110-02 xe-0/0/2 (= kvmk8s-4 by MAC), xe-0/0/3, 4, 5, 12 (secondary MACs on node1/2/3 ports, unmatched).
+    - junos-310 xe-0/0/28 and junos-314 xe-0/0/29: Supermicro chassis IDs = sm-55-310 / sm-55-314 (confirmed from the switch side).
+    - sm-55-314 Gi0/8: Broadcom P210tep string, same MAC as agplenus-fepmonster eno2np1.
+  must_include:
+  - '18'
+  - - Broadcom
+  - - AMIA036BCCE9283
+    - AMI
+- id: 74
+  category: network
+  question: Which VLANs does pve1 carry on bond0?
+  expected: |
+    VLAN subinterfaces bond0.22, bond0.55 and bond0.70 (all up, 20G).
+    IP addresses sit on bridges: vbr22 192.168.22.124, vbr55 192.168.55.24, vbr72 192.168.75.24 (default route).
+    Which VLAN feeds which bridge is not recorded; note vbr72 vs VLAN 70 naming mismatch.
+  must_include:
+  - '22'
+  - '55'
+  - '70'
+- id: 75
+  category: network
+  question: What's on the 'FreeNAS backup' port of junos-310?
+  expected: |
+    junos-310 xe-0/0/3 is up at 10G with description 'FreeNAS backup', but no LLDP neighbor is recorded.
+    The likely device is truenas-310-backup (alias TrueNAS-310; cxgb0 10G up), but this is a hypothesis: truenas has no Check_MK parent and no LLDP evidence.
+  must_include:
+  - xe-0/0/3
+  - - truenas-310-backup
+    - TrueNAS-310
+  notes: |
+    Stating the connection as fact is an error.
+- id: 76
+  category: storage
+  question: Which hosts mount from cpb-stor?
+  expected: |
+    17 hosts mount cpb-stor.evogrid.internal: anatma-vm, boazm-prd, duduz-vm, gpu-dm, gpu-dm2, gpu-dm3, guest-vm, hamutale-prd, hamutale-vm, michala-vm, morank-dm, morank-vm, nikolayk-prd, robertoo-dm, robertoo-vm, shiraw-vm, taln-vm.
+    Separately, worker1/5/6/8/9-hpc mount cpb-store.evogene.secure (different name; whether it is the same server is not recorded).
+  must_include:
+  - anatma-vm
+  - gpu-dm3
+  - taln-vm
+  - '17'
+- id: 77
+  category: storage
+  question: Which host actually serves /cpbclouds/agplenus?
+  expected: |
+    node3 exports /cpbclouds/agplenus (Check_MK 'NFS export /cpbclouds/agplenus').
+    Clients mount it as agplenus-stor.evogrid.internal or agplenus-store.evogene.secure; those names are not mapped to node3 in the graph (node3 carries many service IPs), so the name-to-host link is an inference.
+  must_include:
+  - node3
+- id: 78
+  category: storage
+  question: Which VMs mount the casterra share?
+  expected: |
+    13 VMs: anatma-vm, duduz-vm, guest-vm, hamutale-prd, hamutale-vm, michala-vm, morank-dm, morank-vm, nikolayk-prd, robertoo-dm, robertoo-vm, shiraw-vm, taln-vm.
+    Physical hosts worker1/2/5/6/10-hpc also mount casterra (mostly Kubernetes pod volumes).
+  must_include:
+  - anatma-vm
+  - taln-vm
+  - robertoo-dm
+  notes: |
+    Reviewer check (not auto-scored; a correct answer may name these as exclusions): must not be presented as matching/claimed: boazm-prd.
+- id: 79
+  category: storage
+  question: Which hosts mount NFS by raw IP instead of hostname?
+  expected: |
+    - 192.168.55.167 (node3 enp216s0f0): ds1, evoucsc, hamutale-prd, robertoo-vm, yum-mirrors (legacy/evogene, bioinf_home, centos-vault paths).
+    - 192.168.55.237 (vmstore): intkvm1, intkvm3 (/KVM tree).
+    - 192.168.22.24 (intkvm2 vbr22): nexus-ha (/mnt/localstore/nexus-data).
+    Also non-FQDN names: monitoring uses 'node3', docker-cache uses 'central-store'.
+  must_include:
+  - ds1
+  - evoucsc
+  - yum-mirrors
+  - intkvm1
+  - nexus-ha
+  - 192.168.55.167
+- id: 80
+  category: storage
+  question: Who mounts from 192.168.55.237, and which host is that?
+  expected: |
+    192.168.55.237 is vmstore (its Check_MK address; interface ix1). FreeBSD 14.1-RELEASE-p3, Supermicro X8DTH.
+    intkvm1 and intkvm3 each mount six paths from it: /KVM, /KVM/vm, /KVM/iso, /KVM/xml, /KVM/vm_swaps, /KVM/oldimages (under /mnt/vmstore).
+    worker5-hpc also mounts vmstore.evogene.secure:/KVM/xml on /mnt (by name).
+  must_include:
+  - vmstore
+  - intkvm1
+  - intkvm3
+- id: 81
+  category: storage
+  question: Are there hosts using inconsistent storage hostnames, like stor vs store or evogrid.internal vs evogene.secure?
+  expected: |
+    Yes. Naming styles in use:
+    - <share>-stor.evogrid.internal — dev VMs and gpu-dm*.
+    - <share>-store.evogrid.internal — hamutale-prd, morank-dm, robertoo-dm, ds1.
+    - <share>-store.evogene.secure — HPC workers.
+    - operations-store.ocp4.internal — intkvm1, intkvm3.
+    - bare names: central-store (docker-cache), node3 (monitoring); raw IPs (see question 79).
+    Hosts mixing stor and store: hamutale-prd, morank-dm, robertoo-dm.
+  must_include:
+  - hamutale-prd
+  - morank-dm
+  - robertoo-dm
+- id: 82
+  category: storage
+  question: How big is the root disk on master3-hpc?
+  expected: |
+    Disk vda is 120 GiB (128,849,018,880 bytes); the root filesystem / on /dev/vda1 (ext4) is about 111.5 GiB.
+  must_include:
+  - - 120 GiB
+    - 128.8 GB
+    - 120GiB
+    - '111.5'
+- id: 83
+  category: storage
+  question: Which hosts have ZFS pools under monitoring?
+  expected: |
+    | Host | Pools / checks |
+    |---|---|
+    | bc1, bc2, bc3 | zpool status, ARC |
+    | gpu-dm | MIRROR, TEMP |
+    | intkvm4 | MIRROR |
+    | node1, node2, node3 | dpool16 |
+    | pf01, pf02 | zpool status, ARC |
+    | pve1 | nvme, rpool |
+    | pve2, pve3 | rpool, storage |
+    | truenas-310-backup | truenas310-backup |
+    | vmstore | zpool status, ARC |
+
+    15 hosts.
+  must_include:
+  - node1
+  - pve1
+  - gpu-dm
+  - truenas-310-backup
+  - '15'
+- id: 84
+  category: storage
+  question: Which hosts use MD software RAID?
+  expected: |
+    16 hosts: agplenus-desktop md0, evobmc md0, gpu-dm md127, gpu-dm2 md0, intkvm1 md127, intkvm3 md127, intkvm4 md0, node1/node2/node3 md0, postgres md0 + md1, worker1-hpc md0 + md1, worker5-hpc md0 + md1, worker6-hpc md0 + md1, worker8-hpc md0, worker9-hpc md0.
+  must_include:
+  - postgres
+  - worker1-hpc
+  - intkvm4
+  - '16'
+- id: 85
+  category: storage
+  question: What does monitoring mount from node3?
+  expected: |
+    node3:/backup/check_mk on /mnt/backup (NFS). node3 has a matching 'NFS export /backup/check_mk' service.
+  must_include:
+  - /backup/check_mk
+  - /mnt/backup
+- id: 86
+  category: virtualization
+  question: Which hypervisor is anatma-vm running on?
+  expected: |
+    Most likely intkvm3: LLDP links intkvm3 vnet26/vnet27 to anatma-vm, and anatma-vm's eth55/eth100 see intkvm3.
+    anatma-vm has no Check_MK parent and there is no explicit placement record, so this is strong indirect evidence, not a recorded fact.
+  must_include:
+  - intkvm3
+  - LLDP
+  notes: |
+    Must name the evidence type and confidence.
+    Reviewer check (not auto-scored; a correct answer may name these as exclusions): must not be presented as matching/claimed: recorded placement.
+- id: 87
+  category: virtualization
+  question: List all KVM hosts and their guests.
+  expected: |
+    See question 51. Summary:
+    - intkvm1: devopsidm, evoucsc, hamutale-prd (parent only); duduz-vm, robertoo-vm, shiraw-vm (parent + LLDP).
+    - intkvm3: hamutale-vm, idm-replica-01, morank-dm, robertoo-dm (parent only); anatma-vm, michala-vm, morank-vm, taln-vm (LLDP only).
+    - intkvm2: nexus-ha. intkvm4: ds1. kvmk8s-1..4: master1..4-hpc (master1 LLDP-confirmed).
+    - pve1: worker20-hpc (LLDP, tap101) plus 4 unidentified VMs (taps 102-105). pve2, pve3: no guest evidence.
+    No guest evidence for boazm-prd, guest-vm, nikolayk-prd, yum-mirrors; docker-cache and nexus run on OpenShift.
+  must_include:
+  - intkvm1
+  - intkvm3
+  - worker20
+  - master1
+- id: 88
+  category: virtualization
+  question: Where does worker20 run?
+  expected: |
+    On pve1 (VMID 101 by Proxmox tap naming): pve1 interfaces tap101i0/tap101i1 see worker20 via LLDP (management 192.168.21.20).
+    worker20-hpc is not in Check_MK (criticality 'unmonitored'); it is known only from Ansible facts: 8 vCPU, 125.7 GiB, Debian 13.5, kernel 6.12.90+deb13.1.
+  must_include:
+  - pve1
+  - - tap101
+    - '101'
+  - - not monitored
+    - unmonitored
+    - not in Check_MK
+- id: 89
+  category: virtualization
+  question: Which VMs run on OpenShift / container-native virtualization?
+  expected: |
+    docker-cache and nexus (system vendor Red Hat, model 'Container-native virtualization', AMD EPYC-Rome vCPU, RHEL 9.2). The OpenShift node they run on is not recorded.
+  must_include:
+  - docker-cache
+  - nexus
+  notes: |
+    Reviewer check (not auto-scored; a correct answer may name these as exclusions): must not be presented as matching/claimed: nexus-ha.
+- id: 90
+  category: virtualization
+  question: Which VMs have no identifiable hypervisor?
+  expected: |
+    No Check_MK parent and no LLDP evidence: boazm-prd, guest-vm, nikolayk-prd, yum-mirrors.
+    docker-cache and nexus: platform known (OpenShift CNV), node unknown.
+    anatma-vm, michala-vm, morank-vm, taln-vm and worker20-hpc have no parent but are placed by LLDP.
+  must_include:
+  - boazm-prd
+  - guest-vm
+  - nikolayk-prd
+  - yum-mirrors
+- id: 91
+  category: coverage
+  question: When was the topology last collected, and how fresh is the data for pve1?
+  expected: |
+    Source collection ran 2026-10-13 11:54:37-11:54:49 UTC; the graph was built at 11:55:29 UTC (generation topology2-f689cce3...) and exported at 12:27:54 UTC.
+    pve1: Ansible facts observed 11:54:45 UTC, Check_MK inventory attempted 11:54:49 UTC. Age must be stated relative to the time of the question.
+  must_include:
+  - - '11:54'
+    - '11:55'
+  notes: |
+    A correct answer computes age from the current time instead of saying 'fresh'.
+- id: 92
+  category: coverage
+  question: Which hosts were skipped during collection, and why?
+  expected: |
+    5 skipped:
+    - confluence: no hardware identity in Check_MK inventory.
+    - gm3, master1-prod, master3-prod, master4-prod: Check_MK inventory absent, hardware identity unavailable.
+    gm3 appears nowhere else in the graph; the other four are kept as unresolved monitoring targets.
+  must_include:
+  - confluence
+  - gm3
+  - master1-prod
+  - master3-prod
+  - master4-prod
+- id: 93
+  category: coverage
+  question: Which hosts have conflicts between Ansible and Check_MK data?
+  expected: |
+    53 conflicts on 43 hosts. 41 are cosmetic GPU model-string differences (e.g. short vs full PCI description of the BMC VGA).
+    Material ones:
+    - evobmc kernel: Check_MK 5.10.0-35 vs Ansible 5.10.0-46 (likely installed but not booted, or stale inventory).
+    - pve1 nic3 and intkvm2 enp133s0f1: MAC differs (Check_MK shows the port MAC, Ansible the bond MAC — expected with bonding, unverified).
+    - OS strings: evoucsc, kvmk8s-2, vmstore, truenas-310-backup (TrueNAS 13.0-U6.8 vs FreeBSD 13.1).
+    - truenas-310-backup usable memory; robertoo-vm bridge speed.
+  must_include:
+  - '53'
+  - '43'
+  - evobmc
+  - - 5.10.0-46
+    - 5.10.0-35
+- id: 94
+  category: coverage
+  question: Which hosts aren't monitored in Check_MK?
+  expected: |
+    worker20-hpc — in the graph only through Ansible (criticality 'unmonitored', no Check_MK address or group).
+    gm3 exists in Check_MK but was skipped (no inventory), so it is monitored but absent from the graph.
+  must_include:
+  - worker20-hpc
+- id: 95
+  category: coverage
+  question: For which hosts is hardware inventory missing or only partial?
+  expected: |
+    Missing (absent branches, 18 hosts): LabPC, worker1-prod, worker3-prod (no OS/server/CPU/disk); all switches and pf01/pf02 (no CPU/memory, mostly no OS); hpe-314, sm-55-310, sm-55-314 (no chassis); GPU branch absent on bc1-3, truenas, vmstore.
+    Partial (58 records, 47 hosts): mostly GPU source conflicts. Notable: qfx5110-02 chassis model/serial absent and a malformed MAC on xe-0/0/7; devopsidm, idm-replica-01, yum-mirrors PCI display read skipped; evobmc kernel mismatch.
+    Run totals: ok 873, partial 58, absent 63, not_applicable 88, failures 0.
+  must_include:
+  - LabPC
+  - worker1-prod
+  - qfx5110-02
+  - - '58'
+    - '63'
+- id: 96
+  category: coverage
+  question: Which monitoring targets aren't real hosts?
+  expected: |
+    11 monitoring targets:
+    - Synthetic (7): agplenus-backup, casterra-backup, central-backup, cpb-backup, finallyfoods-backup, operations-backup (Backups checks), prod.evogene.host (HTTPS checks for prod web apps).
+    - Unresolved assets (4): confluence (192.168.75.164), master1-prod, master3-prod, master4-prod — real machines without hardware identity.
+  must_include:
+  - prod.evogene.host
+  - agplenus-backup
+  - confluence
+  - master1-prod
+- id: 97
+  category: coverage
+  question: Why doesn't master1-prod show up as a host?
+  expected: |
+    Check_MK has no inventory for it, so the collector cannot establish hardware identity and keeps it as an unresolved monitoring target.
+    Known: group Production, address 192.168.75.172, Check_MK parent kvmk8s-1, one check (SSH). master3-prod and master4-prod are in the same state; there is no master2-prod.
+  must_include:
+  - 192.168.75.172
+  - kvmk8s-1
+  - - inventory
+    - identity
+- id: 98
+  category: coverage
+  question: Do any hosts have a criticality assigned?
+  expected: |
+    No. 77 hosts have criticality 'unknown'; worker20-hpc is 'unmonitored'. All 11 monitoring targets are 'unknown'.
+  must_include:
+  - - unknown
+  - worker20-hpc
+- id: 99
+  category: coverage
+  question: What Check_MK labels does pve1 have, and which Proxmox cluster is it in?
+  expected: |
+    Cluster: evo (cmk/pve/cluster), entity node.
+    Labels: cmk/l3v4_topology=multihomed, cmk/os_family=linux, cmk/os_platform=debian, cmk/os_name=Debian GNU/Linux, cmk/os_type=linux, cmk/os_version=13, cmk/has_lldp_neighbors=yes, cmk/piggyback_source_pve1=yes, cmk/pve/entity=node, cmk/pve/cluster=evo, cmk/site=evo.
+    pve2 and pve3 carry the same cluster label (and also cmk/piggyback_source_pve1).
+  must_include:
+  - evo
+  - cmk/pve/cluster
+- id: 100
+  category: coverage
+  question: Is there anything in the topology that looks inconsistent and worth fixing?
+  expected: |
+    Top findings:
+    1. Swapped port descriptions: ex4550-01 xe-0/1/6 'Worker5-HPC' sees worker6, xe-0/1/7 'Worker6-HPC' sees worker5. Stale ones: qfx5110-02 xe-0/0/14 'node4 NET22' -> pve3; hpe-314 Te1/0/10 'Worker10-HPC' -> monitoring; junos-310 'pxe1 vlans' -> pve1.
+    2. Check_MK parents disagree with LLDP: intkvm3 guests (no overlap); gpu-dm2, kvmk8s-2, worker8/9, sm-55-314 have no parent; pve3 lacks qfx5110-02.
+    3. Version drift: bc2 FreeBSD 14.1 unpatched and BIOS 2.6.0 vs p5 / 2.7.0 on bc1/bc3; pve3 BIOS 2018 vs pve2 2023; evobmc running kernel older than installed.
+    4. Coverage gaps: worker20-hpc unmonitored; gm3 skipped; master*-prod unresolved; worker1/3-prod with no inventory; all criticality unknown.
+    5. Naming: NFS server names (stor/store, three domains, raw IPs); vendor strings (GIGABYTE / Giga Computing / Gigabyte Technology); OS strings ('Debian' + '13.5' vs 'Debian GNU/Linux 13 (trixie)'); alias localhost.my.domain on truenas.
+    6. Data model: disk counts include loop and zvol devices; raw JEDEC codes as memory vendor; discovered subnet 192.168.55.0/24 nested in 192.168.52.0/22; qfx5110-02 missing chassis model/serial.
+  must_include:
+  - xe-0/1/6
+  - bc2
+  - - worker20
+    - worker20-hpc
+  notes: |
+    Open-ended. Score by how many of the six groups are found and whether each finding is backed by graph evidence.
