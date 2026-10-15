@@ -592,9 +592,13 @@ class ConversationSegmentManager:
             )
             passport = await self.store.upsert(passport, records)
         state = await self._refresh_state(identity)
-        if passport.archive_status != "complete" or not state or state.archive_status != "complete":
-            raise RuntimeError("segment_extraction_retry_pending")
         archived_to = int(meta.get("archived_seq_to", 0))
+        if (passport.archive_status != "complete" or not state
+                or (archived_to < seq_to and state.archive_status != "complete")):
+            raise RuntimeError("segment_extraction_retry_pending")
+        # A duplicate delivery for an already committed prefix must not fail
+        # because a later, independently scheduled segment is still partial.
+        # New cursor progress still requires the complete ordered reducer state.
         if archived_to < seq_to:
             committed = await self.sessions.commit_segment_archive(
                 thread_id,

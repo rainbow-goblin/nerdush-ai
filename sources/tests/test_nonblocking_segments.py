@@ -152,6 +152,30 @@ async def test_archive_failure_and_oversized_capsule_keep_raw_source_available()
     assert [m.content for m in again.messages] == [m.content for m in prompt.messages]
 
 
+async def test_completed_job_retry_ignores_later_partial_segment_and_keeps_its_pending_reference():
+    s = await system()
+    policy(s)
+    await turn(s, 0, "first " + "x" * 600)
+    first = await s.manager.queue_completed_turn(s.thread)
+    await s.manager.process_segment_archive(first)
+    await turn(s, 1, "second " + "y" * 600)
+    second = await s.manager.queue_completed_turn(s.thread)
+    s.summarizer.summarize.return_value = (
+        SummaryBase(title="Unavailable", summary="Read original source"),
+        "deterministic_fallback", "summary_unavailable",
+    )
+    with pytest.raises(RuntimeError, match="retry_pending"):
+        await s.manager.process_segment_archive(second)
+    calls = s.summarizer.summarize.await_count
+    await s.manager.process_segment_archive(first)
+    meta = await s.sessions.metadata(s.thread)
+    assert meta["archived_seq_to"] == "2" and meta["window_start_seq"] == "1"
+    assert json.loads(meta["freeze_job"]) == second
+    assert s.summarizer.summarize.await_count == calls
+    assert (await s.store.get(second["chunk_id"])).archive_status == "summary_unavailable"
+    assert len((await prepare(s)).messages) == 5
+
+
 async def test_real_window_pressure_can_evict_before_soft_history_target():
     s = await system()
     policy(s, hot=100_000)
