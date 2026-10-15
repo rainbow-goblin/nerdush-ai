@@ -3,7 +3,7 @@
 The maintained specification is
 [Three-tier-context-management.md](Three-tier-context-management.md).
 
-It describes Nerdush AI **1.1.02** and supersedes the initial design and the
+It describes Nerdush AI **1.1.03** and supersedes the initial design and the
 September 2026 implementation review. This filename is retained as a
 compatibility pointer so existing links continue to work.
 

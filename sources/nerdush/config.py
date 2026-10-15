@@ -1140,8 +1140,6 @@ class ConversationSegmentSettings(BaseModel):
 
     embedding_route: str = "knowledge"
     context_length: int = Field(default=24_576, ge=2048, le=1_000_000)
-    # Provider context size is not a suitable per-call budget for ordinary chat.
-    model_call_context_cap_tokens: int = Field(default=65_536, ge=8192, le=1_000_000)
     max_model_tool_result_tokens: int = Field(default=16_384, ge=512, le=65_536)
     max_output_tokens: int = Field(default=2400, ge=256, le=65_536)
     tool_result_reserve_tokens: int = Field(default=4096, ge=0, le=65_536)
@@ -1188,7 +1186,7 @@ class ConversationSegmentSettings(BaseModel):
             + self.tool_result_reserve_tokens
             + self.safety_margin_tokens
         )
-        if reserved >= min(self.context_length, self.model_call_context_cap_tokens):
+        if reserved >= self.context_length:
             raise ValueError(
                 "agent.conversation_segments reserves must be smaller than context_length"
             )

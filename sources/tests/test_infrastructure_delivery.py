@@ -157,7 +157,7 @@ def test_older_already_reduced_tool_message_keeps_independent_axes(settings, fai
                                payload_chars=len(payload), baseline_chars=len(payload), encoding="json", visible_to_model=True)
         delivered = retained_result_delivery(payload, entry, state, available_tokens=3000)
         policy = settings.conversation_segments.model_copy(update={"context_length": 6000,
-            "model_call_context_cap_tokens": 6000, "safety_margin_tokens": 0, "max_output_tokens": 256,
+            "safety_margin_tokens": 0, "max_output_tokens": 256,
             "tool_result_reserve_tokens": 512, "chars_per_token": 3, "per_message_overhead_tokens": 0})
         budget = ModelInputBudgetMiddleware(policy, [])
         exchange = [AIMessage(content="", tool_calls=[{"id": "old", "name": "query_infrastructure", "args": args}]),

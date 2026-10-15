@@ -415,7 +415,7 @@ def test_agent_model_tool_budget_defaults_are_bounded() -> None:
     settings = AgentSettings()
     assert settings.max_model_tool_calls == 6
     assert settings.max_identical_model_tool_calls == 1
-    assert ConversationSegmentSettings().model_call_context_cap_tokens == 65_536
+    assert "model_call_context_cap_tokens" not in ConversationSegmentSettings.model_fields
     assert TelegramSettings().reply_table_width_chars == 64
     assert E0Settings().max_draft_repairs == 2
 

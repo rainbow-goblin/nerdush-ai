@@ -823,10 +823,6 @@ agent:
   conversation_segments:
     embedding_route: knowledge
     context_length: 1000000
-    # Bound one active tool loop independently of the provider maximum. At 80%
-    # utilization this archives a segment before large topology replies make
-    # every later turn progressively slower.
-    model_call_context_cap_tokens: 65536
     max_model_tool_result_tokens: 16384
     max_output_tokens: 16384
     tool_result_reserve_tokens: 4096

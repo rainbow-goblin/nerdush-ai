@@ -128,7 +128,6 @@ def runtime(monkeypatch):
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "123456:test-token")
     settings = load_settings(Path(__file__).parents[1] / "config.yml").agent
     settings.conversation_segments.context_length = 196608
-    settings.conversation_segments.model_call_context_cap_tokens = 196608
     settings.resilience.retries.enabled = False
     repository = Topology2Repository(build_reader("/unused", default_catalogue(), timeout_seconds=2))
     hosts = {f"asset:sha256:{i:064x}": Host(asset=f"asset:sha256:{i:064x}", name=name,

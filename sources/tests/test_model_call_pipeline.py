@@ -315,6 +315,25 @@ def test_model_specific_budget_fails_closed_without_blind_fallback() -> None:
     assert handler_calls == 0
 
 
+def test_large_input_reaches_a_model_with_a_larger_context_window() -> None:
+    """Keep the complete request above 64K when the selected model can accept it."""
+    candidate = _candidate("primary@openai", context_length=196_608)
+    middleware = ModelCallPipelineMiddleware(
+        [candidate], budget_settings=_settings(), tools=[],
+    )
+    content = "x" * 70_000
+    request = ModelRequest(model=candidate.model, messages=[HumanMessage(content=content)])
+    seen = []
+
+    async def handler(bound_request: ModelRequest) -> ModelResponse:
+        seen.append(bound_request.messages[-1].content)
+        return ModelResponse(result=[AIMessage(content="complete")])
+
+    response = asyncio.run(middleware.awrap_model_call(request, handler))
+    assert seen == [content]
+    assert response.result[-1].content == "complete"
+
+
 # Regression case: hidden reasoning is removed without model fallback.
 def test_hidden_reasoning_is_removed_without_model_fallback() -> None:
     primary = _candidate("primary@openai")

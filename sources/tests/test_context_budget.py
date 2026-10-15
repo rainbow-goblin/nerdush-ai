@@ -1,4 +1,5 @@
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+import pytest
 
 from nerdush.config import ConversationSegmentSettings, SessionPassportSettings
 from nerdush.context_budget import (
@@ -28,6 +29,31 @@ def test_effective_budget_reserves_all_non_input_components() -> None:
         settings, system_prompt="x" * 100, tools=[]
     )
     assert budget.effective_input_budget == 8150
+
+
+@pytest.mark.parametrize("context_length", [32_768, 196_608, 1_000_000])
+def test_preparation_and_call_guard_use_the_resolved_model_window(context_length) -> None:
+    """Admit large inputs only when the selected model has room for them."""
+    settings = ConversationSegmentSettings(
+        context_length=1_000_000,
+        max_output_tokens=1024,
+        tool_result_reserve_tokens=512,
+        safety_margin_tokens=128,
+        chars_per_token=1,
+        per_message_overhead_tokens=0,
+    )
+    budget = calculate_input_budget(
+        settings, system_prompt="", tools=[], model_context_length=context_length,
+    )
+    guard = ModelInputBudgetMiddleware(settings, [], context_length=context_length)
+    messages = [HumanMessage(content="x" * 70_000)]
+    assert budget.model_context_length == guard.context_length == context_length
+    assert prompt_fits(messages, [], budget=budget, settings=settings) == (context_length > 70_000)
+    if context_length > 70_000:
+        guard.check_messages(messages)
+    else:
+        with pytest.raises(ModelInputBudgetExceeded):
+            guard.check_messages(messages)
 
 
 # Regression case: fifo catalog never exceeds token budget.

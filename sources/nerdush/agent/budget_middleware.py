@@ -25,10 +25,7 @@ class ModelInputBudgetMiddleware(AgentMiddleware):
     ) -> None:
         super().__init__()
         self.settings = settings
-        self.context_length = min(
-            context_length or settings.context_length,
-            settings.model_call_context_cap_tokens,
-        )
+        self.context_length = context_length or settings.context_length
         self.max_output_tokens = max_output_tokens or settings.max_output_tokens
         self.schema_tokens = tool_schema_tokens(
             tools, chars_per_token=settings.chars_per_token
