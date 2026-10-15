@@ -245,7 +245,7 @@ async def test_e0_network_failure_beyond_preview_is_preserved(runtime, purpose):
         f"eth{i}": Interface(name=f"eth{i}", oper_status=["up", "unknown", None, "down"][i]) for i in range(4)})
     model.query = True
     model.query_plan = {"query": "MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface) RETURN h.name AS host,i.name AS port,i.oper_status AS oper_status ORDER BY port"}
-    model.answer_presentation = {"purpose": purpose, "include_rows": False}
+    model.answer_presentation = {"purpose": purpose, "include_rows": True}
     answer = await agent.respond("telegram:1:2:network", "Обзор интерфейсов и ошибок")
     payload = json.loads(next(m.content for m in model._seen[-1] if isinstance(m, ToolMessage)))
     assert payload["preview"]["total_rows"] == 4 and len(payload["rows"]) == 1
@@ -485,26 +485,26 @@ async def test_plain_markdown_link_does_not_trigger_json_repair(runtime):
     assert answer == model.plain_reply and len(model._seen) == 1
 
 
-async def test_model_table_without_references_is_rejected_without_attaching_intermediate_rows(runtime):
+async def test_model_markdown_is_preserved_without_attaching_unselected_queries(runtime):
     agent, model, _, _ = runtime
     model.query = True
     model.plain_reply = "| Host | RAM |\n|---|---|\n| alpha | 512 |"
     answer = await agent.respond("t", "Show only alpha")
-    assert model.plain_reply not in answer and not answer.tables
+    assert model.plain_reply == answer and not answer.tables
     assert "beta" not in answer and "gamma" not in answer
     assert any(isinstance(item, ToolMessage) for call in model._seen for item in call)
-    assert len(model._seen) == 4
+    assert len(model._seen) == 2
 
 
-async def test_queried_data_cannot_be_replaced_by_unreferenced_prose(runtime):
+async def test_model_prose_after_queries_is_not_subject_to_semantic_repair(runtime):
     agent, model, _, _ = runtime
     model.query = True
     model.plain_reply = AnswerDraft(content=AnswerContent(paragraphs=["Three hosts were examined."]),
         presentation=Presentation(result_refs=[])).model_dump_json()
     answer = await agent.respond("t", "Summarize hosts")
-    assert "Three hosts were examined." not in answer and not answer.tables
+    assert "Three hosts were examined." == answer and not answer.tables
     assert any(isinstance(item, ToolMessage) for call in model._seen for item in call)
-    assert len(model._seen) == 4
+    assert len(model._seen) == 2
 
 
 

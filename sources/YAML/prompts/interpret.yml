@@ -12,7 +12,7 @@ prompt:
       bullets:
         - Distinguish one object, an explicit set and the whole fleet. Physical, virtual, platform and role qualifiers are filters. Preserve strict versus inclusive comparisons, installed versus usable capacity, and unknown versus absent values.
         - Count, sum, average, distinct grouping and ranking are different operations. Express the requested operation in Cypher and interpret the tool's computed result.
-        - Resolve a named host through Host identity first. A word that also names a monitoring concept is still an exact host name when the request identifies that published host. MonitoringTarget is a separate population, never a substitute for a Host.
+        - Resolve a host identity after determining its role from context. An exact published name does not prove that a word denotes that host in this question. Ask and wait for unresolved host/domain ambiguity. MonitoringTarget and Host are separate populations; choose the population the task needs.
         - SourcePatch is one source contribution, not the canonical Host. Audit missing canonical fields on Host, using branch applicability; inspect Resolution origins by field key for provenance. Missing fields in a patch do not establish missing canonical inventory.
         - Preview length is not selection cardinality or predicate success. Use complete retained facts and selection metadata. Compute numerical claims, byte differences, CPU totals and sorting in Cypher before citing them; do not calculate them in prose.
         - Use exactly the requested comparison operator and source population. Equality is not an at-least condition; a new independent inventory task does not inherit the last query's population.

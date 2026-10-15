@@ -8,7 +8,7 @@ from nerdush.observations.adapters import compose_observations
 from nerdush.topology2.query_common import QueryError
 from nerdush.presentation.records import projected_semantics, record_view
 
-from .requirements import metric_definitions
+from nerdush.semantic_catalog import metric_definitions
 
 
 async def read_metrics(service, names, *, hosts, freshness, scope, result_refs=None):
@@ -101,7 +101,7 @@ async def read_metrics(service, names, *, hosts, freshness, scope, result_refs=N
                            "unit": None, "last_check": None} for metric in chosen}
     if result_refs and hosts:
         # Unqueried targets are not metric gaps: saved inputs must actually
-        # contain the requested hosts. The final contract requests acquisition.
+        # contain the requested hosts. Report the technical scope gap to the model.
         unavailable = set(hosts) - {row["host"] for row in rows}
         if unavailable:
             issues.append({"source": "retained", "code": "metric_inputs_missing_targets", "stage": "project",

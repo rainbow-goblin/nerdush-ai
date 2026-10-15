@@ -64,15 +64,20 @@ facts accept a projected alias only for singleton results. `presentation/answers
 configures `record_overviews` for any declared type: field paths, translated labels,
 optional byte units and retained collection counts. These projections are checked
 against the canonical schema at startup; source rows and metadata are unchanged.
-`table_rendering.require_rows_patterns` requests rows for grouped answers;
-`detail_request_patterns` authorizes recursive details from the original request,
-independently of model preferences. No request-specific Python answer template is used.
+Since 1.1.05, the model interprets presentation instructions in context; request
+regexes no longer force rows, details, columns or full delivery. Final validation
+checks scoped references and existing fields, not inferred meaning or prose
+numbers. Semantic guidance belongs in `prompts/e0.yml`, `prompts/interpret.yml`
+and `prompts/answer.yml`. No request-specific Python answer template is used.
 
 Delivery behaviour is configured in `config.yml` under `telegram.delivery`,
 including the default table mode, continuation across batches and message limits.
 The default `page` displays `telegram.reply_table_page_rows` rows with Next / All
 buttons while retaining the complete selection. Appearance catalogues contain
 localized labels and layouts, not delivery defaults or limits.
+The same operator default is exposed in the shared answer schema; explicit
+model delivery declarations are preserved. Row visibility follows
+`Presentation.include_rows`; scalar facts do not implicitly add record tables.
 
 The resident topology object supplies inventory to `query_infrastructure` using
 `MATCH`, `WHERE`, `WITH`, `RETURN` and explicit source `CALL` procedures.
@@ -930,6 +935,7 @@ OrderBy: host.name
 Paths and types are generated from this declaration; missing attributes remain
 null. `GET schema Gpu Memory` returns semantic field descriptions on demand.
 Native Livestatus queries are separate and use the socket, not virtual SQL tables.
+
 
 
 

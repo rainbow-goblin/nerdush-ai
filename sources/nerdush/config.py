@@ -1987,6 +1987,10 @@ def load_settings(path: str | Path | None = None) -> Settings:
         )
 
     agent = data.setdefault("agent", {})
+    # Expose the operator's delivery default in the shared answer schema. An
+    # explicit model declaration remains authoritative; no question regex
+    # rewrites it after generation.
+    agent["interface_defaults"]["answer"]["presentation"]["delivery"] = telegram["delivery"]["default_table_delivery"]
     standard_path = config_path.parent / agent["interface_standard_file"]
     standard = load_standard(standard_path, {
         **agent["interface_defaults"], "web_search": data["web_search"],

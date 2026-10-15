@@ -119,7 +119,7 @@ def test_legacy_query_is_migration_metadata_not_part_of_answer_schema():
                                        "presentation": {"detail": "full", "query": "GET result\nLimit: 5",
                                                         "include_rows": False}})
     assert draft.presentation.purpose == "details"
-    assert draft.presentation.include_rows is True
+    assert draft.presentation.include_rows is False
     assert not hasattr(draft.presentation, "query")
     assert any(item.code == "legacy_query" and item.value == "GET result\nLimit: 5"
                for item in draft.diagnostics)

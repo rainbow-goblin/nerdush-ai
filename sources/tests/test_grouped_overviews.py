@@ -66,8 +66,7 @@ async def test_owner_counts_use_complete_inputs_and_distinct_local_device_identi
     assert result["facts"]["distinct"]["host"] == 3
     assert result["group_details"]["source"]["rows"] == rows
     assert not draft.presentation.result_groupings
-    assert not validate_answer(draft, graph, scope="grouping", user_text="Таблица хостов с GPU",
-                               formats=agent.settings.e0.presentation.message_formats)
+    assert not validate_answer(draft, graph, scope="grouping")
     again = await agent.infrastructure_service.finalize_answer(draft, scope="grouping")
     assert again.presentation.result_refs == draft.presentation.result_refs
     assert result["observations"]["groups"]

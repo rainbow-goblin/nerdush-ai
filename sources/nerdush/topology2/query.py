@@ -44,7 +44,6 @@ class GraphQueryService:
         self.pending_results: dict[str, int] = {}
         self.inherited_results: dict[str, dict[str, dict]] = {}
         self.inherited_primary: dict[str, list[str]] = {}
-        self.request_requirements: dict[str, dict] = {}
 
     def begin_scope(self, scope: str, *, inherited: dict | None = None,
                     primary_refs: list[str] | None = None) -> None:
@@ -144,7 +143,6 @@ class GraphQueryService:
         self.active_scopes.discard(scope)
         self.inherited_results.pop(scope, None)
         self.inherited_primary.pop(scope, None)
-        self.request_requirements.pop(scope, None)
         for registry in (self.results, self.cursors):
             for key, entry in list(registry.items()):
                 if entry[1] == scope:

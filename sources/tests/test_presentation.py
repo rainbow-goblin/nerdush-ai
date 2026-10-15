@@ -311,21 +311,21 @@ def test_summary_view_is_explicit_and_full_evidence_remains_retained(purpose):
 
 
 @pytest.mark.parametrize("purpose", ["list", "details"])
-def test_complete_purpose_normalizes_a_summary_only_declaration(purpose):
+def test_purpose_does_not_override_an_explicit_summary_only_declaration(purpose):
     service = Results(
         [{"entity": f"entity-{i}"} for i in range(78)],
         summaries={"totals": [{"inputs": 78}]},
     )
     answer = render(service, purpose=purpose, include_rows=False)
-    assert all(f"entity-{i}" in answer for i in range(78))
-    assert Presentation(purpose=purpose, include_rows=False).include_rows is True
+    assert all(f"entity-{i}" not in answer for i in range(78))
+    assert Presentation(purpose=purpose, include_rows=False).include_rows is False
 
 
-def test_missing_summaries_fall_back_to_selected_rows_without_rejecting_answer():
+def test_missing_summaries_do_not_override_hidden_rows():
     service = Results(
         [{"evidence": "last relevant observation"}], summaries={"empty": []}
     )
-    assert "last relevant observation" in render(service, include_rows=False)
+    assert "last relevant observation" not in render(service, include_rows=False)
 
 
 def test_legacy_detail_is_normalized_to_generic_purpose():

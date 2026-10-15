@@ -106,14 +106,14 @@ async def test_shared_columns_deliver_heterogeneous_results_without_fabricating_
     agent, graph, refs = await selections(runtime)
     draft = agent.standard.answer_model.model_validate({"presentation": {"kind": "table", "result_refs": refs,
         "columns": [{"key": "hostname", "label": "Host"}, {"key": "installed_ram_bytes", "label": "Installed RAM", "unit": "bytes"}]}})
-    assert validate_answer(draft, graph, scope="incident", user_text="Table", formats=agent.settings.e0.presentation.message_formats) == []
+    assert validate_answer(draft, graph, scope="incident") == []
     answer = render_answer(draft, graph, scope="incident", settings=agent.settings.e0.presentation, declaration=agent.settings.e0_declaration)
     assert sum(table.rows for table in answer.tables) == 6
     assert answer.tables[0].headers == ("Host", "Installed RAM")
     assert answer.tables[1].headers == ("Host", "Physical / virtual", "Device type")
     assert "Some requested columns were not returned" not in answer
     draft.presentation.columns.append(agent.standard.models["Column"](key="invented"))
-    assert validate_answer(draft, graph, scope="incident", user_text="Table", formats=agent.settings.e0.presentation.message_formats) == ["unknown_column:invented"]
+    assert validate_answer(draft, graph, scope="incident") == ["unknown_column:invented"]
 
 
 async def test_exact_per_result_views_are_strict_and_roundtrip_the_model_transport(runtime):
@@ -124,15 +124,15 @@ async def test_exact_per_result_views_are_strict_and_roundtrip_the_model_transpo
     transport = agent.standard.encode_answer_transport(value)
     assert isinstance(transport["presentation"]["result_columns"], list)
     draft = agent.standard.decode_answer_transport(transport)
-    assert validate_answer(draft, graph, scope="incident", user_text="Table", formats=agent.settings.e0.presentation.message_formats) == []
+    assert validate_answer(draft, graph, scope="incident") == []
     answer = render_answer(draft, graph, scope="incident", settings=agent.settings.e0.presentation, declaration=agent.settings.e0_declaration)
     assert answer.tables[0].headers == ("Server",) and answer.tables[1].headers == ("Classification",)
     assert "Servers" in answer and "Uncertain classification" in answer
     draft.presentation.result_columns[refs[1]][0].key = "installed_ram_bytes"
-    assert validate_answer(draft, graph, scope="incident", user_text="Table", formats=agent.settings.e0.presentation.message_formats) == ["unknown_column:installed_ram_bytes"]
+    assert validate_answer(draft, graph, scope="incident") == ["unknown_column:installed_ram_bytes"]
     draft.presentation.result_columns[refs[1]][0].key = "machine_type"
     draft.presentation.result_titles["unknown-ref"] = "Unselected"
-    assert validate_answer(draft, graph, scope="incident", user_text="Table", formats=agent.settings.e0.presentation.message_formats) == ["unselected_result_view:unknown-ref"]
+    assert validate_answer(draft, graph, scope="incident") == ["unselected_result_view:unknown-ref"]
 
 
 async def test_repair_catalog_only_offers_unambiguous_scalar_aliases(runtime):
@@ -140,7 +140,7 @@ async def test_repair_catalog_only_offers_unambiguous_scalar_aliases(runtime):
     graph.begin_scope("scalar")
     payload = await agent.infrastructure_service.query("MATCH (h:Host) RETURN count(*) AS count", scope="scalar")
     draft = agent.standard.answer_model.model_validate({"content": {"facts": [{"result_ref": payload["result_ref"], "key": "count", "label": "Assets"}]}})
-    assert validate_answer(draft, graph, scope="scalar", user_text="How many?", formats=agent.settings.e0.presentation.message_formats) == []
+    assert validate_answer(draft, graph, scope="scalar") == []
     assert selection_catalog(graph, "scalar")[0]["scalar_keys"] == ["count"]
     await agent.infrastructure_service.query("MATCH (h:Host) RETURN h.name AS name", scope="scalar")
     assert selection_catalog(graph, "scalar")[1]["scalar_keys"] == []
@@ -165,14 +165,14 @@ async def test_group_request_retains_twelve_groups_and_pages_through_telegram(ru
     assert len(model._seen) == 2
 
 
-async def test_nested_inventory_is_an_overview_despite_model_details_and_keeps_all_records(runtime):
+async def test_declared_nested_inventory_overview_keeps_all_records(runtime):
     agent, model, graph = fleet(runtime)
     for host in agent.topology2.snapshot.hosts.values():
         host.os = Os(product="Test OS", version="1.2", kernel="test-kernel")
         host.hardware.memory = Memory(installed_bytes=128 * 1024**3, usable_bytes=120 * 1024**3)
         host.hardware.ports["eth0"] = Port(name="eth0", lldp_neighbors=[LldpNeighbor(system="raw-tail-" + "x" * 1000, port="eth0") for _ in range(10)])
     model.query_plan = {"query": "MATCH (h:Host) RETURN h.name AS hostname,h.hardware AS hardware,h.os AS operating_system,h.network AS network ORDER BY toLower(hostname),hostname"}
-    model.answer_presentation = {"purpose": "details"}
+    model.answer_presentation = {"purpose": "overview"}
     original = agent.infrastructure_service.query
     retained = []
     async def capture(*args, **kwargs):
@@ -210,7 +210,7 @@ async def test_explicit_details_preserve_all_selected_fields_without_changing_sa
     first.hardware.ports["eth0"] = Port(name="eth0", lldp_neighbors=[LldpNeighbor(system="unique-full-detail-tail", port="eth0")])
     model.query = True
     model.query_plan = {"query": "MATCH (h:Host {name:'alpha'}) RETURN h.name AS host,h.hardware AS hardware"}
-    model.answer_presentation = {"purpose": "overview"}
+    model.answer_presentation = {"purpose": "details"}
     answer = await agent.respond("details", "Show all fields of the hardware inventory for alpha", request_id="all-fields")
     assert "unique-full-detail-tail" in answer and "Overview fields" not in answer
     assert len(model._seen) == 2

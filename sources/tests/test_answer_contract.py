@@ -34,8 +34,7 @@ def fleet(runtime):
 
 
 @pytest.mark.parametrize("preview_rows", [0, 50])
-@pytest.mark.parametrize("structured", [False, True])
-async def test_missing_table_is_repaired_using_all_78_retained_rows(runtime, preview_rows, structured):
+async def test_unstructured_final_is_repaired_using_all_78_retained_rows(runtime, preview_rows):
     agent, model, service = fleet(runtime)
     query = agent.infrastructure_service.query
 
@@ -50,7 +49,7 @@ async def test_missing_table_is_repaired_using_all_78_retained_rows(runtime, pre
 
     agent.infrastructure_service.query = AsyncMock(side_effect=source)
     model.plain_reply = "Готово — таблица хостов. Показано только 50 строк."
-    model.unstructured_reply = not structured
+    model.unstructured_reply = True
     model.repair_answer = True
     answer = await agent.respond("regression:78", "Сделай алфавитную таблицу хостов с типом и IP", request_id="repair-78")
     assert all(f"host-{index:02d}" in answer for index in range(78))
@@ -68,15 +67,16 @@ async def test_missing_table_is_repaired_using_all_78_retained_rows(runtime, pre
     assert not service.results
 
 
-async def test_repair_exhaustion_delivers_valid_retained_selection_without_false_prose(runtime):
+async def test_repair_exhaustion_reports_failure_without_selecting_intermediate_data(runtime):
     agent, model, _ = fleet(runtime)
-    model.plain_reply = "Готово — все хосты здоровы."
+    model.malformed = True
     answer = await agent.respond("regression:failed", "Покажи таблицу хостов", request_id="failed-answer")
-    assert "Готово" not in answer and sum(table.rows for table in answer.tables) == 78
+    assert "not the requested contract" not in answer and not answer.tables and not answer.result_refs
+    assert all(f"host-{index:02d}" not in answer for index in range(78))
     summary = agent.request_timings.thread_summary("regression:failed")
     assert summary["failed"] == 0  # Turn persistence succeeded; assembly did not.
-    assert summary["contract_failed"] == 0
-    assert summary["last_answer_contract"]["completion_status"] == "repaired"
+    assert summary["contract_failed"] == 1
+    assert summary["last_answer_contract"]["completion_status"] == "failed"
     assert len(model._seen) == 4
 
 
@@ -88,11 +88,11 @@ async def test_unknown_columns_and_fact_paths_are_checked_before_rendering(runti
     draft = agent.standard.answer_model.model_validate({
         "content": {"facts": [{"result_ref": payload["result_ref"], "key": "rows.0.missing", "label": "RAM"}]},
         "presentation": {"result_refs": [payload["result_ref"]], "columns": [{"key": "invented", "label": "Type"}]}})
-    errors = validate_answer(draft, service, scope="contract", user_text="Table", formats=agent.settings.e0.presentation.message_formats)
+    errors = validate_answer(draft, service, scope="contract")
     assert errors == ["unknown_column:invented", "invalid_fact_path:rows.0.missing"]
     draft.presentation.columns[0].key = "ram"
     draft.content.facts[0].key = "rows.0.ram"
-    assert validate_answer(draft, service, scope="contract", user_text="Table", formats=agent.settings.e0.presentation.message_formats) == []
+    assert validate_answer(draft, service, scope="contract") == []
     service.release("contract")
 
 

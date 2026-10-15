@@ -21,6 +21,7 @@ import time
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from fnmatch import fnmatchcase
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -110,19 +111,15 @@ class PerformanceBinding(BaseModel):
     model_config = ConfigDict(extra="forbid")
     metric: str = Field(min_length=1)
     family: str = Field(min_length=1)
-    family_aliases: list[str] = Field(default_factory=list)
-    request_patterns: list[str] = Field(default_factory=list)
     window_seconds: int | None = Field(default=None, gt=0)
     services: list[str] = Field(default_factory=list)
     source_units: dict[str, float] = Field(default_factory=lambda: {"": 1.0})
 
     @model_validator(mode="after")
-    def declared_units_and_patterns(self):
-        """Reject invalid conversions/regular expressions before serving requests."""
+    def declared_units(self):
+        """Reject invalid source conversions before serving metric queries."""
         if not self.source_units or any(not math.isfinite(scale) or scale <= 0 for scale in self.source_units.values()):
             raise ValueError("performance source unit scales must be finite and positive")
-        for pattern in self.request_patterns:
-            re.compile(pattern)
         return self
 
 
@@ -153,14 +150,6 @@ class SemanticFieldDefinition(BaseModel):
         return self
 
 
-class RequestContextRules(BaseModel):
-    """Catalogue-owned cues for carrying measurement scope across follow-ups."""
-
-    model_config = ConfigDict(extra="forbid")
-    followup_patterns: list[str] = Field(default_factory=list)
-    fleet_patterns: list[str] = Field(default_factory=list)
-
-
 class SemanticCatalogDocument(BaseModel):
     """Validated on-disk semantic field document."""
 
@@ -169,7 +158,6 @@ class SemanticCatalogDocument(BaseModel):
     schema_name: Literal["nerdush-semantic-fields/v1"] = Field(alias="schema")
     catalog_version: int = Field(ge=1)
     fields: dict[str, SemanticFieldDefinition] = Field(min_length=1)
-    request_context: RequestContextRules = Field(default_factory=lambda: RequestContextRules())
 
     # Produce field ids are valid for this module's workflow.
     @model_validator(mode="after")
@@ -465,6 +453,22 @@ _ANSIBLE_INTERFACE_MARKERS = {
     "speed",
     "type",
 }
+
+
+@lru_cache(maxsize=1)
+def metric_catalog() -> SemanticFieldCatalog:
+    """Reuse declared source bindings for metric queries without reading user text."""
+    return SemanticFieldCatalog.load_default()
+
+
+def metric_definitions() -> dict[str, SemanticFieldDefinition]:
+    """Expose numeric source definitions from the existing shared catalogue.
+
+    These definitions execute explicit metric IDs selected by the model. They
+    neither infer requested metrics nor validate the meaning of an answer.
+    """
+    return {key: definition for key, definition in metric_catalog().document.fields.items()
+            if definition.performance is not None}
 
 
 def _is_ansible_interface_fact(name: str, value: Any, prefix: str) -> bool:

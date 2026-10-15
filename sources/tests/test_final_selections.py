@@ -94,7 +94,7 @@ async def test_followup_restores_full_previous_selection_across_worker_restart(r
     original_ref = first.result_refs[0]
     original = (await agent.selection_archive.load("telegram:1:2:selection"))["results"][original_ref]
     assert len(original["rows"]) == 3 and len(first_model._seen) == 2
-    assert first.delivery == "page"  # The model cannot authorize an unsolicited complete send.
+    assert first.delivery == "all"  # Preserve the declared mode without reparsing the question.
     assert not service.results and not service.inherited_results
 
     agent.selection_archive = SelectionArchive(service.limits, redis)
@@ -139,7 +139,7 @@ async def test_only_explicit_final_result_is_archived(runtime):
     assert next(iter(archive["results"].values()))["rows"] == [{"name": "beta"}]
 
 
-async def test_nlp_answer_uses_same_paged_delivery_and_explicit_table_policy(runtime):
+async def test_nlp_answer_uses_declared_defaults_without_keyword_overrides(runtime):
     agent, model, _, _ = runtime
     agent.nlp_router = SimpleNamespace(detect_language=lambda text: ("en", 1),
         route=AsyncMock(return_value=SimpleNamespace(as_dict=lambda: {
@@ -147,18 +147,18 @@ async def test_nlp_answer_uses_same_paged_delivery_and_explicit_table_policy(run
             "route_plan": [{"action_id": "fleet_resources", "slots": {}}]})))
     answer = await agent.respond("telegram:1:2:nlp", "List all fleet resources in a table")
     assert not model._seen and answer.delivery == "page"
-    assert answer.presentation["preserve_columns"] and answer.presentation["kind"] == "table"
+    assert not answer.presentation["preserve_columns"] and answer.presentation["kind"] == "auto"
+    assert answer.presentation["purpose"] == "list" and sum(table.rows for table in answer.tables) == 3
     assert len((await agent.selection_archive.load("telegram:1:2:nlp"))["results"]) == 1
 
 
-async def test_explicit_table_overrides_model_card_and_preserves_requested_values(runtime):
+async def test_question_keywords_do_not_override_model_card_and_detail_declarations(runtime):
     agent, _, _, _ = runtime
     install(agent, [query_action("MATCH (h:Host) RETURN h.name AS host,h.platform AS platform"),
                     finish_action(kind="card", purpose="details")])
     answer = await agent.respond("telegram:1:2:table", "Show hosts in a table")
-    assert answer.presentation["kind"] == "table"
-    pending = PendingReply.parse(answer, chunk_size=4000, page_rows=10, width_chars=72)
-    assert pending.total == 3 and all(unit.row[1] == "linux" for unit in pending.units if unit.row)
+    assert answer.presentation["kind"] == "card" and answer.presentation["purpose"] == "details"
+    assert all(value in answer for value in ("alpha", "beta", "gamma", "linux"))
 
 
 def test_plain_model_table_does_not_infer_equality_from_rounded_strings():
@@ -175,7 +175,7 @@ async def test_terminal_extra_arguments_require_bounded_repair(runtime, user_tex
         "presentation": {"kind": "table", "result_refs": ["@result"]}})
     args.update({"urls": ["https://example.invalid"], "response_time": 0.1})
     rejected = {"name": agent.standard.answer_transport_model.__name__, "args": args}
-    finish = finish_action(kind="table", purpose="list", delivery="all")
+    finish = finish_action(kind="table", purpose="list", delivery=delivery)
     finish["args"]["content"] = {"paragraphs": ["Inventory ready."]}
     model = install(agent, [query_action("MATCH (h:Host) RETURN h.name AS host"), rejected, finish])
     answer = await agent.respond("telegram:1:2:normalize", user_text)

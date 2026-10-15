@@ -57,10 +57,6 @@ class TableRendering(BaseModel):
     model_tables_contextual_constants: bool = False
     preserve_columns_purposes: list[str] = Field(default_factory=list)
     preserved_columns_layout: Literal["auto", "blockquote", "grid"] = "grid"
-    full_delivery_patterns: list[str] = Field(default_factory=list)
-    preserve_columns_patterns: list[str] = Field(default_factory=list)
-    require_rows_patterns: list[str] = Field(default_factory=list)
-    detail_request_patterns: list[str] = Field(default_factory=list)
     coverage_detail: Literal["summary", "full"] = "summary"
     column_roles: dict[str, list[str]]
     states: dict[str, dict[str, Literal["ok", "warn", "crit", "unknown"]]]
@@ -91,12 +87,6 @@ class TableRendering(BaseModel):
         ]
         if not all(aliases) or len(aliases) != len(set(aliases)):
             raise ValueError("Table column roles must have unique nonempty aliases")
-        for pattern in [*self.full_delivery_patterns, *self.preserve_columns_patterns,
-                        *self.require_rows_patterns, *self.detail_request_patterns]:
-            try:
-                re.compile(pattern)
-            except re.error as exc:
-                raise ValueError("Invalid presentation request pattern") from exc
         return self
 
 

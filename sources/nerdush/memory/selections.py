@@ -121,7 +121,6 @@ def selection_context(archive: dict) -> dict:
                          list(dict.fromkeys(key for row in result.get("rows", []) for key in row)),
                          "facts": result.get("facts", {}), "source": result.get("source"),
                          "column_paths": result.get("column_paths", {}),
-                         "request_contract": result.get("request_contract", {}),
                          "column_semantics": result.get("column_semantics", {}),
                          "grouping": result.get("grouping", {}),
                          "detail_columns": result.get("group_details", {}).get("source", {}).get("columns", []),

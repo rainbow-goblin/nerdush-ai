@@ -75,13 +75,6 @@ class Presentation(BaseModel):
             )
         return value
 
-    @model_validator(mode="after")
-    def complete_selection(self):
-        """A declared complete list/detail request always includes its selected rows."""
-        if self.purpose in {"list", "details"}:
-            self.include_rows = True
-        return self
-
 
 class AnswerBlock(BaseModel):
     """Semantic content blocks; the bot owns all Markdown and code fences."""
@@ -657,10 +650,8 @@ def render_answer(
             if note not in emitted_observation_notes:
                 blocks.append(note)
                 emitted_observation_notes.add(note)
-        # Overview/analysis may deliberately display query summaries only. Missing
-        # summaries fall back to selected rows, preserving evidence without repair.
-        if reference in draft.presentation.result_refs and (draft.presentation.include_rows or (
-            not draft.content.facts and not any(result.get("summaries", {}).values()))):
+        # Respect the declared row view; an evidence reference need not be a table.
+        if reference in draft.presentation.result_refs and draft.presentation.include_rows:
             rows = result["rows"]
             keys = list(dict.fromkeys(key for row in rows for key in row))
             selected_keys = result.get("display_columns") or keys

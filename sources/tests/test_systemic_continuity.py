@@ -6,13 +6,11 @@ from unittest.mock import AsyncMock
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from nerdush.agent.answer_contract import unsupported_numeric_claims
 from nerdush.memory.outbox import PersistenceWorker
 from nerdush.observability.request_timing import RequestTimingRegistry
 from nerdush.telegram.app import schedule_poll
 from nerdush.telegram.paging import _compact_grid
 from nerdush.topology2.merge import reindex
-from nerdush.infrastructure_query.requirements import infer_requirements, requirement_errors
 
 from test_cypher import service as service
 from test_infrastructure_engine import settings as settings
@@ -65,26 +63,10 @@ async def test_worker_recovery_cannot_duplicate_active_poll():
     assert not worker.health()['running'] and worker.health()['last_completed_at']
 
 
-def draft(text):
-    return SimpleNamespace(content=SimpleNamespace(paragraphs=[text]))
 
 
-def test_os_number_cannot_confirm_cpu_count_or_another_hosts_count():
-    result = {'rows':[{'host':'first', 'os_version':'13', 'cpu_cores':32},
-                      {'host':'second', 'cpu_cores':13}]}
-    assert unsupported_numeric_claims(draft('first has 13 CPU cores.'), {'r':result})
-    assert not unsupported_numeric_claims(draft('first has 32 CPU cores.'), {'r':result})
 
 
-def test_request_threshold_os_major_and_coverage_are_valid_in_their_own_roles():
-    result = {'rows':[{'host':'unit', 'os':'CentOS', 'version':'6.6', 'disks':143}],
-              'coverage':{'unknown_filters':13}}
-    assert not unsupported_numeric_claims(draft('These servers have more than 50 disks.'), {'r':result},
-                                         user_text='Find servers with more than 50 disks.')
-    assert not unsupported_numeric_claims(draft('CentOS 6.'), {'r':result})
-    assert not unsupported_numeric_claims(draft('13 unknown filters.'), {'r':result})
-    assert unsupported_numeric_claims(draft('These servers have 50 disks.'), {'r':result},
-                                     user_text='Find servers with more than 50 disks.')
 
 
 async def test_public_cypher_resolves_host_alias_literals_parameters_and_properties(service, environment):
@@ -100,16 +82,6 @@ async def test_public_cypher_resolves_host_alias_literals_parameters_and_propert
         assert result['rows'] == [{'host':host.name}]
 
 
-def test_monitoring_word_is_contextual_and_target_kind_is_enforced(environment):
-    host = next(iter(environment[2].hosts.values()))
-    host.aliases = ['monitoring']
-    reindex(environment[2])
-    repository = environment[0].repository
-    assert not infer_requirements('Check monitoring problems across the infrastructure', repository)['target_assets']
-    requirements = infer_requirements('Show monitoring’s interfaces', repository)
-    assert requirements['target_assets'] == {host.name:host.asset}
-    result = {'target_coverage':[host.name], 'column_semantics':{'name':{'owner_kinds':['MonitoringTarget']}}}
-    assert 'resolved_host_requires_host_selection' in requirement_errors(requirements, {'r':result}, SimpleNamespace())
 
 
 def test_semantic_profile_preserves_reported_cpu_unknown_topology_and_network_serial():
@@ -138,7 +110,7 @@ def test_interface_subnets_survive_missing_network_id_and_ambiguous_lldp_alias()
     assert [(row.address, row.cidr, row.source) for row in rows] == [('192.0.2.12','192.0.2.0/24','interface_address_prefix')]
 
 
-async def test_budget_failure_after_acquisition_delivers_verified_rows(runtime, monkeypatch):
+async def test_budget_failure_after_acquisition_does_not_choose_a_substitute_answer(runtime, monkeypatch):
     agent, model, _, _ = runtime
     model.query = True
     original = type(model)._generate
@@ -152,16 +124,12 @@ async def test_budget_failure_after_acquisition_delivers_verified_rows(runtime, 
         return original(self, *args, **kwargs)
     monkeypatch.setattr(type(model), '_generate', generate)
     answer = await agent.respond('budget:retained', 'Show hosts in a table', request_id='retained-budget')
-    assert all(host in answer for host in ('alpha','beta','gamma'))
-    assert sum(table.rows for table in answer.tables) == 3
-    assert agent.request_timings.thread_summary('budget:retained')['contract_failed'] == 0
+    assert not answer.tables and not answer.result_refs
+    assert all(host not in answer for host in ('alpha','beta','gamma'))
+    assert agent.request_timings.thread_summary('budget:retained')['contract_failed'] == 1
+    assert attempts == 2
 
 
-def test_category_count_cannot_be_confirmed_by_a_cpu_count():
-    result = {'rows':[{'device_type':'switch','cpu_cores':5}, {'device_type':'switch','cpu_cores':8}],
-              'query_complete':True}
-    assert unsupported_numeric_claims(draft('There are 5 switches.'), {'r':result})
-    assert not unsupported_numeric_claims(draft('There are 2 switches.'), {'r':result})
 
 
 async def test_semantic_query_retains_canonical_target_coverage(service):
@@ -183,8 +151,6 @@ async def test_group_count_keeps_entity_grain_instead_of_counting_display_groups
     result = await service.query('MATCH (h:Host) RETURN h.device_type AS device_type,count(h) AS count', scope='count')
     assert result['rows'] == [{'device_type':'server','count':4}]
     assert result['column_semantics']['count']['aggregation']['kind'] == 'Host'
-    assert not unsupported_numeric_claims(draft('There are 4 servers.'), {'r':result})
-    assert unsupported_numeric_claims(draft('There is 1 server.'), {'r':result})
 
 
 def test_failed_request_usage_is_included_once_in_existing_registry():

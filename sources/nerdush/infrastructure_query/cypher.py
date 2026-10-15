@@ -184,7 +184,7 @@ class CypherRequest:
         if name == "infrastructure.metricSchema":
             if args:
                 raise QueryError("invalid_procedure_arity")
-            from .requirements import metric_definitions
+            from nerdush.semantic_catalog import metric_definitions
             self.catalog_result = {key: {"description": definition.description, "unit": definition.unit,
                                         **definition.performance.model_dump()} for key, definition in metric_definitions().items()}
             return {"rows": [{"catalog": self.catalog_result}], "columns": ["catalog"], "query_complete": True}
@@ -358,7 +358,6 @@ class CypherRequest:
         result["source_dependencies"] = [{"result_ref": item.get("result_ref", item.get("source_result_ref")), "source": item.get("source")}
                                          for item in self.inputs]
         result["metric_coverage"] = {host: metrics for item in self.inputs for host, metrics in item.get("metric_coverage", {}).items()}
-        result["request_contract"] = getattr(self.service.graph, "request_requirements", {}).get(self.scope, {})
         if any(item.get("selection_reuse") for item in self.inputs):
             result["selection_reuse"] = {"kind": "session"}
         if self.resident and self.uses_resident:

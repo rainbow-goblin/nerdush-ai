@@ -23,7 +23,6 @@ from nerdush.observability import (
     record_route_decision,
 )
 from nerdush.presentation.answer import render_answer
-from nerdush.infrastructure_query.requirements import infer_requirements, previous_requirements
 from nerdush.prompts import prompt_component
 from nerdush.observability.llm_logging import prompt_component_context
 
@@ -208,9 +207,6 @@ class E0Nodes:
         return [{**part, "section": "system"} for part in parts]
 
     async def _prepare_prompt_node(self, state: dict) -> dict:
-        requirements = infer_requirements(state["user_text"], self.topology2,
-                                          previous_requirements(self.query_service, graph_scope()))
-        self.query_service.request_requirements[graph_scope()] = requirements
         level, candidates, system_prompt = self._execution_policy(state)
         decision = dict(state.get("route_decision", {}))
         decision["profile"] = level
@@ -238,8 +234,6 @@ class E0Nodes:
         if self.settings.max_model_output_tokens:
             options["max_tokens"] = self.settings.max_model_output_tokens
         dynamic_parts = [
-            ("request_contract", self.settings.e0_declaration.runtime_messages["request_contract"].format(
-                data=json.dumps(requirements, ensure_ascii=False))),
             ("response_language", self._response_language_block(state)),
             (
                 "execution_level",
@@ -406,24 +400,12 @@ class E0Nodes:
                     ):
                         raise ValueError("empty_answer_draft")
                     draft = await self.infrastructure_service.finalize_answer(draft, scope=graph_scope())
-                    errors = validate_answer(draft, self.query_service, scope=graph_scope(),
-                                             user_text=state["user_text"],
-                                             formats=self.settings.e0.presentation.message_formats,
-                                             presentation_settings=self.settings.e0.presentation)
+                    errors = validate_answer(draft, self.query_service, scope=graph_scope())
                     if errors:
                         raise ValueError(";".join(errors))
                 completion_status = "repaired" if repair else "valid"
                 break
-            except ModelInputBudgetExceeded:
-                # Finish from exact retained selections, never from a lossy
-                # preview or unvalidated intermediate. All ordinary contracts
-                # still apply, including requested target and measurement.
-                candidate = self._retained_answer(state)
-                if candidate is None:
-                    raise
-                draft, completion_status = candidate, "repaired"
-                break
-            except (ValueError, TypeError, StructuredOutputError) as exc:
+            except (ValueError, TypeError, StructuredOutputError, ModelInputBudgetExceeded) as exc:
                 if isinstance(exc, AnswerStructureError):
                     messages = exc.messages
                     selected = selected_model_candidate(messages)
@@ -438,15 +420,15 @@ class E0Nodes:
                     "E0_OUTPUT_REPAIR request_id=%s attempt=%s error_type=%s errors=%s",
                     current_request_id(), repair + 1, type(exc).__name__, error,
                 )
-                if repair == self.settings.e0.max_draft_repairs:
-                    retained = self._retained_answer(state)
-                    if retained is not None:
-                        draft, completion_status = retained, "repaired"
-                        break
+                if repair == self.settings.e0.max_draft_repairs or isinstance(exc, ModelInputBudgetExceeded):
+                    # A technical failure cannot choose the meaning or evidence
+                    # of a substitute answer. Preserve an explicit failure notice
+                    # instead of attaching the most recent query arbitrarily.
                     draft = standard.normalize_answer({"content": {"caveats": [
                         self.settings.e0.presentation.message_formats.label(
                             "observations.answer_unavailable", state.get("detected_language", "en")
                         )]}, "diagnostics": [{"code": "answer_contract_failed", "path": "", "value": error}]})
+                    break
                 else:
                     with progress_operation("retry_wait", reason="answer_structure", attempt=repair + 2,
                                             delay_seconds=0):
@@ -471,29 +453,6 @@ class E0Nodes:
             },
         }
 
-    def _retained_answer(self, state):
-        """Reuse complete results and the current answer contract without a model."""
-        from nerdush.presentation.intent import request_matches
-        policy = self.settings.e0.presentation.message_formats.table_rendering
-        requirements = self.query_service.request_requirements.get(graph_scope(), {})
-        if not (request_matches(state["user_text"], [*policy.require_rows_patterns, *policy.preserve_columns_patterns])
-                or requirements.get("metrics") or requirements.get("requested_fields")):
-            return None
-        catalog = selection_catalog(self.query_service, graph_scope())
-        references = [item["result_ref"] for item in catalog if item.get("rows", 0) >= 0
-                      and item.get("execution_status") != "failed"]
-        for reference in reversed(references):
-            result = self.query_service.result(reference, scope=graph_scope())
-            if result.get("catalog") or not result.get("source_backed", True):
-                continue
-            candidate = self.settings.e0_declaration.standard.normalize_answer({
-                "content": {}, "presentation": {"kind": "table", "result_refs": [reference]}})
-            if not validate_answer(candidate, self.query_service, scope=graph_scope(),
-                                   user_text=state["user_text"], formats=self.settings.e0.presentation.message_formats,
-                                   presentation_settings=self.settings.e0.presentation):
-                return candidate
-        return None
-
     async def _execute_action_node(self, state: dict) -> dict:
         """Execute compiled routes through the model's shared query service."""
         from nerdush.infrastructure_query.actions import InfrastructureActions
@@ -505,32 +464,12 @@ class E0Nodes:
             ).execute(state["route_plan"], language=state.get("detected_language", "en"), scope=graph_scope())
         return {"draft": draft.model_dump(), "response_plan": {"selected_model": []}}
 
-    def _apply_presentation_policy(self, draft, state: dict) -> None:
-        """Use the original request and YAML preferences for model and NLP answers."""
-        from nerdush.presentation.intent import authorize_delivery, request_matches
-
-        formats = self.settings.e0.presentation.message_formats
-        draft.presentation.delivery = authorize_delivery(
-            state["user_text"], formats, self.settings.e0.presentation.delivery_policy)
-        explicit_table = request_matches(state["user_text"], formats.table_rendering.preserve_columns_patterns)
-        rows_requested = explicit_table or request_matches(state["user_text"], formats.table_rendering.require_rows_patterns)
-        draft.presentation.preserve_columns |= explicit_table
-        explicit_details = request_matches(state["user_text"], formats.table_rendering.detail_request_patterns)
-        if draft.presentation.purpose == "details" and not explicit_details:
-            draft.presentation.purpose = "overview"
-        elif explicit_details:
-            draft.presentation.purpose = "details"
-        if rows_requested and draft.presentation.result_refs:
-            draft.presentation.kind = "table"
-            draft.presentation.include_rows = True
-
     async def _present_answer_node(self, state: dict) -> dict:
         draft = self.settings.e0_declaration.standard.normalize_answer(state["draft"])
         # Compatible legacy views execute through the same infrastructure
         # service as every other data operation. The renderer
         # receives a reader of retained projections and cannot contact sources.
         draft = await self.infrastructure_service.finalize_answer(draft, scope=graph_scope())
-        self._apply_presentation_policy(draft, state)
         answer = render_answer(draft, self.query_service, scope=graph_scope(),
                                settings=self.settings.e0.presentation,
                                language=state.get("detected_language", "en"),

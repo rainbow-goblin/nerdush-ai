@@ -6,11 +6,9 @@ import yaml
 import pytest
 
 from nerdush.config import load_settings
-from nerdush.presentation.intent import authorize_delivery
-from nerdush.presentation.delivery import DeliveryPolicy
-from nerdush.message_formats import default_message_formats
 from nerdush.telegram.handlers import _continue_reply, _deliver_reply
 from test_telegram_paging import environment, table
+from test_agent_service import runtime as runtime  # noqa: PLC0414
 
 
 def test_main_config_controls_delivery_without_presentation_catalog_changes(tmp_path, monkeypatch):
@@ -20,8 +18,9 @@ def test_main_config_controls_delivery_without_presentation_catalog_changes(tmp_
     assert settings.telegram.delivery.default_table_delivery == "page"
     assert settings.agent.e0.presentation.delivery_policy is settings.telegram.delivery
     formats = settings.telegram.message_formats
-    assert authorize_delivery("Show the inventory", formats, settings.telegram.delivery) == "page"
-    assert authorize_delivery("Show the entire table", formats, settings.telegram.delivery) == "all"
+    standard = settings.agent.interface_standard
+    assert standard.normalize_answer({}).presentation.delivery == "page"
+    assert standard.normalize_answer({"presentation": {"delivery": "all"}}).presentation.delivery == "all"
 
     data = yaml.safe_load((sources / "config.yml").read_text())
     data["telegram"]["delivery"].update(default_table_delivery="all", auto_continue_all=False,
@@ -32,7 +31,9 @@ def test_main_config_controls_delivery_without_presentation_catalog_changes(tmp_
     changed = load_settings(path)
     policy = changed.telegram.delivery
     assert changed.agent.e0.presentation.delivery_policy is policy
-    assert authorize_delivery("Show the inventory", changed.telegram.message_formats, policy) == "all"
+    changed_standard = changed.agent.interface_standard
+    assert changed_standard.normalize_answer({}).presentation.delivery == "all"
+    assert changed_standard.normalize_answer({"presentation": {"delivery": "page"}}).presentation.delivery == "page"
     assert (policy.auto_continue_all, policy.max_messages_per_batch, policy.large_result_rows) == (False, 2, 12)
     assert changed.telegram.message_formats == formats
 
@@ -60,7 +61,11 @@ async def test_page_limit_includes_rows_in_every_retained_table():
     ("Mostre todos os servidores em uma tabela", "Mostre todas as linhas"),
     ("הצג את כל המארחים בטבלה", "הצג את כל השורות"),
 ])
-def test_complete_entity_scope_does_not_authorize_full_delivery(selection, full_output):
-    formats, policy = default_message_formats(), DeliveryPolicy()
-    assert authorize_delivery(selection, formats, policy) == "page"
-    assert authorize_delivery(full_output, formats, policy) == "all"
+async def test_delivery_follows_model_declaration_across_languages(runtime, selection, full_output):
+    agent, model, _, _ = runtime
+    model.query = True
+    for index, (question, delivery) in enumerate(((selection, "page"), (full_output, "all"))):
+        model.answer_presentation = {"delivery": delivery}
+        answer = await agent.respond(f"delivery:{index}", question, request_id=f"delivery:{index}")
+        assert answer.delivery == delivery
+        assert sum(table.rows for table in answer.tables) == 3

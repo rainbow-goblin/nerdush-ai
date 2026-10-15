@@ -58,7 +58,6 @@ class AnswerForms:
             default_kind=_lookup(standard.defaults, presentation["kind_default"]),
             default_purpose=_lookup(standard.defaults, presentation["purpose_default"]),
             default_delivery=_lookup(standard.defaults, presentation["delivery_default"]),
-            include_rows_for=deepcopy(presentation["include_rows_for"]),
             legacy_detail=deepcopy(presentation["legacy_detail"]),
             renderer_capabilities=deepcopy(presentation["renderer_capabilities"]),
         )
@@ -231,8 +230,6 @@ class InterfaceStandard:
                 raise ValueError(f"{group} renderer capabilities must cover declared kinds")
         presentation = forms["presentation"]
         purposes = set(self.choices(presentation["purpose_enum"]))
-        if not set(presentation["include_rows_for"]) <= purposes:
-            raise ValueError("Row-forcing purposes must be declared")
         if not set(presentation["legacy_detail"].values()) <= purposes:
             raise ValueError("Legacy purposes must map to declared purposes")
 
@@ -451,8 +448,6 @@ class InterfaceStandard:
                     normalized["content"] = content
         normalized["diagnostics"] = [*normalized.get("diagnostics", []), *diagnostics]
         draft = self.answer_model.model_validate(normalized)
-        if draft.presentation.purpose in self.forms.presentation.include_rows_for:
-            draft.presentation.include_rows = True
         for column in [*draft.presentation.columns, *draft.content.facts,
                        *(item for group in draft.presentation.summary_columns.values() for item in group)]:
             if column.display_unit is not None and column.unit is None:

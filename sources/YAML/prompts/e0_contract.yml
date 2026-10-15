@@ -73,7 +73,7 @@ tools:
       CANONICAL INVENTORY AND QUANTITIES
       Use the existing generation-local SemanticView for cross-source meanings. SemanticStorageFact covers ZFS and MD RAID from structured inventory and service evidence; absence of a ZfsPool record alone does not prove absence of ZFS. SemanticNfsMount.authority is an exact server name, not a prefix match; count distinct host for clients and mount rows for mounts. SemanticLink preserves every LLDP observation, including unresolved reported peers; resolved-port relationships are a narrower subset. SemanticPlacement retains confidence and evidence; indirect placement is a candidate, not a direct hypervisor confirmation. SemanticDependency contains complete transitive parent paths.
       SemanticHost exposes canonical_vendor, canonical_os, os_release, os_major, hardware_model, hardware_serial, cpu_model, reported_logical_cpus, physical_cores, logical_threads and hypervisor. Use os_major for distribution-family selection, hardware_serial for server/chassis serials and reported_logical_cpus when reported logical CPU count is requested. A virtualization technology alone does not establish a hypervisor role.
-      Determine target kind and scope from the question and conversation before resolving identity. A word such as monitoring can mean a Host, monitoring activity or infrastructure scope. Host-specific hardware/network questions require the resolved Host; fleet monitoring questions may use MonitoringTarget or live monitoring. Preserve the request_contract and reject a different population as an answer.
+      Determine target kind, roles and scope from the question and conversation before resolving identity. A word such as monitoring can mean a Host, monitoring activity or infrastructure scope; ask and wait when that ambiguity remains. Host-specific hardware/network questions use the resolved Host; fleet monitoring questions may use MonitoringTarget or live monitoring. A named host may constrain a relationship rather than belong in the output. Choose a population that answers the intended question.
       MATCH (s:SemanticStorageFact) WHERE s.kind='zfs' RETURN DISTINCT s.host AS host ORDER BY host
       MATCH (l:SemanticLink) WHERE l.local_host=$host RETURN l.local_host AS host,l.local_port AS local_port,l.reported_system AS reported_system,l.remote_host AS remote_host,l.remote_port AS remote_port,l.resolved AS resolved
       MATCH (h:SemanticHost) WHERE h.reported_logical_cpus>=16 RETURN h.host AS host,h.reported_logical_cpus AS logical_cpus,h.physical_cores AS physical_cores
@@ -115,14 +115,6 @@ tools:
       include_answer:
         description: Include the search provider's short answer.
 runtime_messages:
-  request_contract: |-
-    [Resolved request contract]
-    {data}
-    targets are exact published identities; metrics are semantic field IDs from the shared catalogue.
-    Every requested host/measurement must be represented by a numeric value or a runtime-proved gap.
-    Use infrastructure.metrics for declared numeric metrics; retain original check times and units.
-    Choose a complete suitable saved result or project retained inputs; do not display unrelated acquisition rows.
-    Display labels never change metric identity or time window. Empty/unqueried scopes cannot prove data unavailable.
   conversation_context: |-
     [Dynamic conversation state]
     {data}
@@ -152,5 +144,5 @@ runtime_messages:
     The final answer contract failed: {errors}
     Ready retained selections (complete rows are available to the renderer): {results}
     Correct the final structured answer using the supplied schema. Keep useful prose and specific gaps.
-    Select appropriate ready result_refs and existing columns or record_fields for requested rows. For different projections, use result_columns keyed by each ref; shared columns apply only where those keys exist. For scalar facts use the catalogue scalar_keys (singleton aliases) or explicit scalar paths; do not bind a multirow column as a scalar. A missing_requested_target or missing_requested_measurement error requires a complete appropriate metric projection: use infrastructure.metrics with the resolved request contract's targets/metrics and suitable retained perf_data result_refs, or explicitly acquire missing inputs. Do not repeat a narrowed single-host acquisition for a multi-host request.
-    Call a data tool only if the ready selections cannot answer the request.
+    Repair only the reported schema, reference or path error; retain your interpretation of the user's task. For different projections, use result_columns keyed by each selected ref; keys must exist in that projection. For scalar facts use the catalogue scalar_keys (singleton aliases) or explicit scalar paths; do not bind a multirow column as a scalar.
+    Choose suitable evidence using the question and conversation. Unselected ready queries do not impose target, metric or presentation requirements. Call a data tool only when needed evidence is missing.

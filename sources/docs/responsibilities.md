@@ -6,7 +6,7 @@ loop. Presentation reads ready results and delivers them to the user.
 
 | Component | Owns | Does not own |
 |---|---|---|
-| Model and prompt layers | User intent and context; requested scope and freshness; logical LQL plan; explanation, hypotheses and recommendations | Source implementation or order, joining preview rows, execution budgets or delivery-time calculations |
+| Model and prompt layers | User intent and context; entity roles and relationships; requested scope and freshness; logical Cypher plan; answer substance and presentation declaration | Source implementation, joining preview rows, execution budgets or delivery-time calculations |
 | `infrastructure_query` | Request parsing, identity resolution, source eligibility and priority, acquisition, full-selection transformations, observation provenance and result completeness | Conversational prose or Telegram layout |
 | Runtime / LangGraph | Conversation state, tool calls, structural answer normalization, model-visible delivery bounds, E0 execution policy, budgets, model/provider fallback, retries and progress | Infrastructure query semantics or final data transformations |
 | Presentation and Telegram delivery | Reading exact retained references and fields, labels, display units, layout and paging | Collecting sources, executing queries, filtering or combining selections, changing retained values |
@@ -23,6 +23,14 @@ rendering, `InfrastructureQueryService.finalize_answer` handles compatible legac
 single-result `GET result` views through the query engine and records the outcome
 in diagnostics. New answers request transformations explicitly through the tool;
 comparison purpose alone does not merge results during presentation.
+
+Since 1.1.05, deterministic answer repair checks only technical structure:
+scoped result references, existing columns/summaries and scalar fact paths.
+It does not infer a second meaning from the question, check prose numbers,
+require mentioned hosts as rows, or override declared presentation from keywords.
+Fact references do not implicitly select rows, and a technical failure cannot
+choose a substitute answer from the last query. Semantic quality is improved
+through the existing YAML prompts, supplied evidence and model evaluations.
 
 ## Standards and configuration
 
@@ -127,4 +135,5 @@ available during migration. New shared modules reuse their tested behavior behin
 one query service. Legacy standalone tool and prompt files can remain until their
 last consumer is removed. They are not registered as model tools merely because
 the files still exist.
+
 

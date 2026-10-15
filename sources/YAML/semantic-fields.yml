@@ -1,11 +1,5 @@
 schema: nerdush-semantic-fields/v1
-catalog_version: 6
-request_context:
-  followup_patterns:
-  - '\b(?:same|again|instead|those|these|printing?|printin|one\s+per\s+line|all\s+(?:three|of\s+them))\b'
-  - '^\s*i\s+want\s+[\w.-]+\s*,\s*[\w.-]+'
-  - '(?:то\s+же|так\s+же|эти\s+же|повтори|по\s+одному\s+в\s+строке)'
-  fleet_patterns: ['\ball\s+(?:hosts|servers|machines)\b', '(?:все\s+хосты|всех\s+хостов|все\s+серверы|по\s+всей\s+инфраструктуре)']
+catalog_version: 7
 fields:
   host.cpu.logical_count:
     description: Number of logical processors visible to the host.
@@ -169,8 +163,6 @@ fields:
     performance:
       metric: load1
       family: host.cpu.load_average
-      family_aliases: [load average, load averages, cpu load, system load, средняя нагрузка, нагрузка CPU]
-      request_patterns: ['\b(?:1|one)[ -]?(?:min(?:ute)?s?|minute)[ -]?(?:average|load)?\b', '\b1[ -]?(?:минут\w*|мин)\b']
       window_seconds: 60
       services: [CPU load]
     information_kinds: [current_state]
@@ -192,8 +184,6 @@ fields:
     performance:
       metric: load5
       family: host.cpu.load_average
-      family_aliases: [load average, load averages, cpu load, system load, средняя нагрузка, нагрузка CPU]
-      request_patterns: ['\b(?:5|five)[ -]?(?:min(?:ute)?s?|minute)\b', '\b5[ -]?(?:минут\w*|мин)\b']
       window_seconds: 300
       services: [CPU load]
     bindings:
@@ -210,8 +200,6 @@ fields:
     performance:
       metric: load15
       family: host.cpu.load_average
-      family_aliases: [load average, load averages, cpu load, system load, средняя нагрузка, нагрузка CPU]
-      request_patterns: ['\b(?:15|fifteen)[ -]?(?:min(?:ute)?s?|minute)\b', '\b15[ -]?(?:минут\w*|мин)\b']
       window_seconds: 900
       services: [CPU load]
     bindings:

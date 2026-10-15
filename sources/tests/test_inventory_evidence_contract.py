@@ -4,9 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from nerdush.agent.answer_contract import unsupported_numeric_claims
-from nerdush.config import PresentationSettings
-from nerdush.infrastructure_query.requirements import infer_requirements, requirement_errors
 from nerdush.message_formats import default_message_formats
 from nerdush.presentation.answer import render_answer
 from nerdush.telegram.paging import PendingReply, render_table
@@ -21,24 +18,10 @@ from test_infrastructure_engine import settings as settings
 from test_topology2_query import environment as environment
 
 
-def draft_text(text):
-    return SimpleNamespace(content=SimpleNamespace(paragraphs=[text]))
 
 
-@pytest.mark.parametrize('bad',['49 ports on 8 hosts.','The usable RAM is 155.89 GiB.','There are 48 CPU threads.','Threads: 48.','The offset is -999.'])
-def test_numeric_claims_cannot_use_invented_counts_or_rounded_values(bad):
-    selections={'r':{'rows':[{'host':'host-49','usable_bytes':167326515200,'cores':12,'threads':24}],
-                     'facts':{'selected_rows':201,'distinct':{'host':42}}}}
-    assert unsupported_numeric_claims(draft_text(bad),selections)
 
 
-def test_numeric_claims_allow_renderer_conversion_and_literal_identifiers():
-    result={'rows':[{'usable_bytes':167326515200,'ip':'192.168.55.181','os':'Debian 12'}],
-            'facts':{'selected_rows':1}}
-    assert unsupported_numeric_claims(draft_text('155.83 GiB; Debian 12; 192.168.55.181.'),{'r':result})==[]
-    settings=PresentationSettings(quantity_decimal_places=3,quantity_max_decimal_places=3)
-    assert unsupported_numeric_claims(draft_text('155.835 GiB.'),{'r':result},settings)==[]
-    assert unsupported_numeric_claims(draft_text('155.83 GiB.'),{'r':result},settings)
 
 
 def test_cpu_derived_quantities_preserve_unknown_and_reported_vcpu():
@@ -96,22 +79,8 @@ def test_identity_view_uses_full_reverse_index_and_retains_all_candidates(enviro
     assert result['rows']==[{'reference':'shared-name','hosts':['alpha','beta','gamma'],'candidates':3}]
 
 
-def test_exact_published_name_is_required_for_inventory_and_resolution(environment):
-    for text in ['Show hardware inventory for alpha.','Find alpha by its hostname, alias and IP.']:
-        requirements=infer_requirements(text,environment[0].repository)
-        assert requirements['targets']==['alpha']
-        presentation=SimpleNamespace(purpose='overview')
-        assert requirement_errors(requirements,{'r':{'target_coverage':['ping']}},presentation)==['missing_requested_target:alpha']
 
 
-def test_canonical_requirement_rejects_source_patch_and_unaddressed_provenance():
-    requirements={'canonical_view':True,'field_provenance':True}
-    presentation=SimpleNamespace(purpose='comparison')
-    result={'rows':[{'value':1}],'column_semantics':{'value':{'source_scope':'source_patch'}}}
-    errors=requirement_errors(requirements,{'r':result},presentation)
-    assert errors==['canonical_view_contains_source_patch','provenance_requires_field_locator']
-    result['column_semantics']={'field':{'kind':'SourceOrigin','field':'key','source_scope':'canonical'}}
-    assert requirement_errors(requirements,{'r':result},presentation)==[]
 
 
 def test_conditional_count_nulls_are_not_missing_aggregate_operands(environment):
@@ -203,10 +172,6 @@ def test_primary_columns_keep_other_retained_fields_in_details(settings):
     assert 'complete-serial' in '\n'.join(page.text for page in pending.pages(None))
 
 
-def test_canonical_host_audit_cannot_substitute_monitoring_targets():
-    result={'rows':[{'name':'alert-object'}],'column_semantics':{'name':{'owner_kinds':['MonitoringTarget']}}}
-    errors=requirement_errors({'canonical_view':True},{'r':result},SimpleNamespace(purpose='overview'))
-    assert errors==['canonical_inventory_requires_hosts']
 
 
 async def test_cpu_derived_values_keep_the_origins_of_every_factor(service, environment):
@@ -227,7 +192,7 @@ async def test_cpu_derived_values_keep_the_origins_of_every_factor(service, envi
     assert {origin["source_observed_at"] for origin in origins if origin.get("source_observed_at")} == {old}
 
 
-def test_budget_reduction_keeps_full_selection_and_request_contract(settings):
+def test_budget_reduction_keeps_full_selection_and_source_scope(settings):
     import json
     from nerdush.agent.infrastructure_delivery import retained_result_delivery
     from nerdush.tool_runtime import remember_entry, tool_request_scope
@@ -238,7 +203,7 @@ def test_budget_reduction_keeps_full_selection_and_request_contract(settings):
         "rows": [{"host": "alpha", "detail": "x" * 100000}],
         "total_rows": 230, "preview_complete": False, "query_complete": True,
         "facts": {"selected_rows": 230, "matched_rows": 1269},
-        "target_coverage": ["alpha"], "request_contract": {"targets": ["alpha"]},
+        "target_coverage": ["alpha"],
         "coverage": {"objects": "complete", "fields": "complete", "predicates": "complete"},
         "observations": {"selection": {"matched_rows": 1269, "selected_rows": 230}},
     })
@@ -252,7 +217,6 @@ def test_budget_reduction_keeps_full_selection_and_request_contract(settings):
     assert delivered["preview"]["complete"] is False
     assert delivered["facts"] == result["facts"]
     assert delivered["observations"]["selection"] == result["observations"]["selection"]
-    assert delivered["request_contract"] == result["request_contract"]
     assert delivered["target_coverage"] == ["alpha"]
     assert delivered["coverage"]["objects"] == "complete"
     assert entry.payload == payload
@@ -267,16 +231,7 @@ def test_wrapped_source_record_keeps_scope_and_owner_contract():
             "record_fields": {"vendor": {"kind": "Server", "field": "vendor"}},
         }},
     }
-    assert requirement_errors({"canonical_view": True}, {"r": result},
-                              SimpleNamespace(purpose="overview")) == ["canonical_view_contains_source_patch"]
     from nerdush.presentation.records import record_view
     rows, path = record_view(result["rows"], result["column_semantics"])
     assert rows == [{"vendor": "reported-vendor"}] and path == "arbitrary_alias"
     assert record_view(result["rows"])[1] == ""
-
-
-def test_numeric_claims_share_configured_rounding_for_non_byte_measurements():
-    result = {"rows": [{"load": 50.061}], "facts": {"selected_rows": 1}}
-    assert unsupported_numeric_claims(draft_text("Load is 50.06 percent."), {"r": result}) == []
-    precise = PresentationSettings(quantity_decimal_places=3, quantity_max_decimal_places=3)
-    assert unsupported_numeric_claims(draft_text("Load is 50.06 percent."), {"r": result}, precise)

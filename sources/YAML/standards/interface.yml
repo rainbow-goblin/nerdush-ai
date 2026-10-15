@@ -115,14 +115,12 @@ model_delivery:
   - query_language
   - execution_metrics
   - selection_limited
-  - request_contract
   - metric_coverage
   - target_coverage
   - source_backed
   required_fields:
   - query_complete
   - facts
-  - request_contract
   - target_coverage
   - source_backed
   - issues
@@ -169,9 +167,6 @@ forms:
     kind_default: answer.presentation.kind
     purpose_default: answer.presentation.purpose
     delivery_default: answer.presentation.delivery
-    include_rows_for:
-    - list
-    - details
     legacy_detail:
       summary: overview
       full: details
@@ -359,7 +354,7 @@ schemas:
       include_rows:
         type: boolean
         default: answer.presentation.include_rows
-        description: Display selected record evidence. False hides rows only when summary_columns explicitly selects a nonempty returned summary; selection-level facts also select their retained rows.
+        description: Display the selected retained rows when true. Set false for evidence references or scalar explanations without a table; this does not discard the saved data. Fact references alone do not select rows.
       show_references:
         type: boolean
         default: answer.presentation.show_references
@@ -367,6 +362,7 @@ schemas:
         type: string
         enum: delivery
         default: answer.presentation.delivery
+        description: Use the configured default unless the user's request calls for a different delivery. Selection scope and output length are separate; all hosts does not necessarily mean all rows in one delivery.
       preserve_columns:
         type: boolean
         default: answer.presentation.preserve_columns

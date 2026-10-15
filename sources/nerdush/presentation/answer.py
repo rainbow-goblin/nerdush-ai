@@ -21,7 +21,7 @@ from nerdush.presentation.delivery import RenderedAnswer, TablePolicy
 from nerdush.presentation.observations import observation_notes
 from nerdush.presentation.records import projected_semantics, record_view
 from nerdush.presentation.overview import overview_projection
-from nerdush.presentation.selection import selected_row_references, selected_rows_visible
+from nerdush.presentation.selection import selected_row_references
 from nerdush.presentation.units import BYTE_FACTORS as _BYTE_FACTORS
 from nerdush.topology2.query import QueryError
 
@@ -735,10 +735,9 @@ def render_answer(
             if note not in emitted_observation_notes:
                 blocks.append(note)
                 emitted_observation_notes.add(note)
-        # The shared evidence-selection rule also covers count-only references.
-        # Displayed records come from the complete retained projection, regardless
-        # of how many rows the model preview contained.
-        if reference in presentation.result_refs and selected_rows_visible(presentation, result):
+        # The declared row view uses the complete retained projection, regardless
+        # of preview size. A fact reference alone does not request a table.
+        if reference in presentation.result_refs and presentation.include_rows:
             rows = result.get("rows", [])
             values.detail_headers, values.detail_rows = (), ()
             # A sole record projection exposes its real fields to display
