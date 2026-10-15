@@ -1,8 +1,8 @@
 # Three-tier context management (L1 / L2 / L3)
 
-**Implementation reference:** Nerdush AI **1.1.03**, tag **v1.1.03**.
+**Implementation reference:** Nerdush AI **1.1.04**, tag **v1.1.04**.
 **Reviewed:** 2026-10-15.
-**Status:** specification of the 1.1.03 code and checked-in configuration;
+**Status:** specification of the 1.1.04 code and checked-in configuration;
 publication requires the complete release workflow to pass.
 Production deployment, cache efficiency and response quality after this release
 have not been verified by this document's code audit.
@@ -114,14 +114,15 @@ answer cache.
 There is no guaranteed 100% cache-hit rate, fixed Fireworks discount, or hardcoded
 Nemotron reasoning policy in this specification.
 
-## 4. Input budget and freeze / ready / switch
+## 4. Model budget, source segments and the hot window
 
-The effective input budget is calculated from the resolved model context.
-There is no separate application ceiling on a model call:
+Model calls use the resolved model context; since 1.1.03 there is no separate
+application context ceiling. Preparation uses the smallest declared context
+among its candidates; each candidate is checked again in the accumulated tool
+loop. Settings `context_length` is the fallback when no model context is supplied.
 
 ```text
-effective_context = resolved_model_context
-input_budget = effective_context
+input_budget = resolved_model_context
              - system_prompt_tokens
              - tool_schema_tokens
              - output_reserve
@@ -129,48 +130,64 @@ input_budget = effective_context
              - safety_margin_tokens
 ```
 
-Prompt preparation uses the smallest context among its resolved candidates.
-The per-call model middleware checks the actual candidate and accumulated tool
-loop again. Capsule, retrieval, runtime context and dialogue consume the input
-budget together. Token counts are estimates based on `chars_per_token` plus
-message/schema overhead, not an exact provider tokenizer count.
+Token counts use `chars_per_token` and message/schema overhead estimates, not an
+exact provider tokenizer. Existing tool-result compaction, final-only delivery
+and ordinary answer-contract checks still apply. An impossible complete input
+has the model-budget diagnostic; background archive status cannot authorize an
+answer or reject an otherwise fitting request.
 
-Since 1.1.02, the same middleware removes acquisition tools when the remaining
-input room falls below the configured tool-result reserve, keeping the final
-answer schema. If the loop exhausts its budget, the existing answer-contract
-path can deliver a retained infrastructure selection only after it passes the
-ordinary target, field and display checks. Otherwise it returns a distinct
-budget failure. This does not mark incomplete archival extraction as READY,
-authorize a window switch, or discard conversation source.
+Since 1.1.04, two independent soft history targets replace the model-utilization
+freeze/switch/hard ratios:
 
-Since 1.1.03, the artificial per-call context ceiling has been removed.
-Preparation and each provider call use the resolved model window; settings
-`context_length` is the fallback when no model context is supplied. Output,
-tool-result, schema and safety reserves still apply. Freeze and switch ratios
-therefore scale with the available model input budget and occur later for larger
-windows. There is no fixed 80k–100k L1 allocation or 15,000-token freeze trigger.
+| Responsibility | Checked-in target | Meaning |
+| --- | --- | --- |
+| Source segment | 15,000 estimated tokens | Queue the oldest complete-turn range reaching this target |
+| Raw hot history | 100,000 estimated tokens | Prefer replacing only the oldest prepared prefix needed to reach this target |
+| Continuity capsule | 8,192 estimated tokens | Existing bounded representation of the replaced source prefix |
 
-The existing ConversationSegmentManager coordinates the lifecycle:
+These targets do not cap a model call. Several complete archived segments can
+remain raw in the hot window. One unusually large turn stays whole; extraction
+pages can slice it without changing the source journal.
 
-1. **OPEN:** load the committed working window and prepare the new request.
-2. **FREEZING:** at estimated input utilization **0.65**, atomically capture the
-   unarchived source range and enqueue its reference. The working-window start
-   remains unchanged. New turns continue in the same source journal.
-3. **READY:** the worker extracts the frozen range, stores its passport, reduces
-   the ordered prefix and publishes a complete pending capsule. Extraction or
-   validation failure remains retryable and cannot authorize a switch.
-4. **Switch:** at utilization **0.80**, if READY, install the pending capsule and
-   move the working start. Keep the configured **two complete turns** around the
-   boundary and **every message added after the frozen watermark**. The thread
-   ID remains unchanged.
-5. **Hard pressure:** at utilization **0.95**, a FREEZING request may wait up to
-   **two seconds**. Optional query-specific retrieval can be omitted if needed.
-   If the capsule and retained dialogue still do not fit, return a controlled
-   continuity failure and preserve the source journal.
+The existing ConversationSegmentManager coordinates the following operations:
 
-Closing a segment removes its older text from the active prompt after a ready
-replacement is installed; it does not delete that text from SessionRepository.
-The configured preservation mode disables conversation retention cleanup.
+1. After a committed turn, enqueue a bounded immutable source range in the
+   existing outbox. Preparation repeats this short scheduling check to recover
+   a crash between source persistence and enqueue. No extraction or embedding is
+   invoked by this scheduling path.
+2. The worker extracts the referenced range and stores its canonical passport.
+   Only a complete passport and reducer prefix advance `archived_seq_to`.
+   Completion retires the pending job reference independently of window movement
+   and can enqueue the next complete range from a delayed tail.
+3. Preparation continues with raw history while extraction is pending, delayed,
+   disabled or failing. There is no global FREEZING gate, sleep/poll wait for
+   readiness, or synchronous extraction fallback in an interactive request or
+   session close. The existing agent-turn lease still serializes interactive
+   writers; the archive worker does not acquire that conversation lease.
+4. When raw history exceeds its soft target, or the actual input budget is under
+   pressure, inspect complete canonical passports. Reduce exactly the prefix to
+   replace, not the later archived segments which are still hot. Install its
+   capsule/hash/coverage and the new window cursor atomically. Preserve two
+   complete overlap turns and every message after the selected watermark.
+5. Choose a boundary that reduces the complete prompt cost. If no useful complete
+   replacement is available, or its mandatory state cannot fit the capsule,
+   retain the source window and continue whenever the actual model budget allows.
+   The raw window can temporarily exceed 100,000 tokens. A genuine model-budget
+   overflow fails explicitly and preserves the journal.
+
+The installed capsule is fixed between window switches. Its prompt-projection
+revision advances on a switch; the full session reducer has its own existing
+revision. Source coverage and manifest hash identify exactly what each rendering
+represents. Background completion never rewrites the active capsule by itself.
+
+Automatic retrieval omits segments wholly present in the raw hot window. Exact
+history tools remain available for explicit requests. Optional automatic excerpts
+can be omitted under input pressure. Answer repairs replace their previous derived
+catalog/error block, keeping one current copy while preserving user messages and
+tool exchanges.
+
+Closing a source segment does not remove its text from the prompt or delete it
+from SessionRepository. The preservation setting disables retention cleanup.
 
 ## 5. L2 extraction, corrections and session state
 
@@ -196,7 +213,7 @@ message 1. It retains source manifests, provenance, superseded events and
 conflicts. Replaying the same manifest keeps the revision; a changed source
 manifest or session closed/open state changes it.
 
-The capsule selects active, blocked or conflicting state outside `one_turn`
+The capsule for the replaced prefix selects active, blocked or conflicting state outside `one_turn`
 scope. Goals, constraints, decisions and actions are mandatory; remaining events
 are selected within the prompt budget. If mandatory state alone exceeds the
 budget, capsule creation fails explicitly. Archive storage is not truncated to
@@ -206,8 +223,8 @@ At session close, the source watermark is sealed promptly and finalization runs
 in the existing outbox. It extracts the sealed tail and reduces the completed
 prefix. An optional narrative is generated from the bounded reducer view; it
 cannot rewrite event status or invalidate an otherwise complete event aggregate.
-Resume validates the session and restores the latest complete projection plus
-the uncovered source tail. A delayed finalizer does not close a resumed session.
+Resume validates the session and restores the committed capsule and raw window,
+including archived segments still retained hot. A delayed finalizer does not close a resumed session.
 
 Two limits must remain explicit:
 
@@ -309,8 +326,8 @@ This generation boundary protects the new source/provenance contracts, but leave
 a continuity gap for older conversations. A future compatibility reader or
 validated migration must be specified explicitly; it is not a shipped feature.
 
-`/chat_status` exposes continuity state, segment number, revision, watermarks,
-extraction lag and retrieval/source-page counts alongside actual provider cache
+`/chat_status` exposes archive-job status, open segment number, capsule revision,
+archived/window/coverage watermarks, extraction lag and retrieval/source-page counts alongside actual provider cache
 usage. In 1.1.02 it also exposes worker activity, last poll age and errors, and
 failed request usage is recorded through the existing session metadata and
 request-timing registry. Archive preparation, model input budget and provider
@@ -321,7 +338,7 @@ details are in the linked conversation-continuity contract below.
 ## 9. Checked-in configuration
 
 These are effective values from `sources/config.yml` and settings-schema defaults
-at v1.1.03, not a claim about live production overrides. Unless otherwise qualified, paths are relative to
+at v1.1.04, not a claim about live production overrides. Unless otherwise qualified, paths are relative to
 `agent.conversation_segments`.
 
 | Setting | Checked-in value |
@@ -330,7 +347,7 @@ at v1.1.03, not a claim about live production overrides. Unless otherwise qualif
 | max_output_tokens | 16,384; E0 agent.max_model_output_tokens is 4,096 and overrides prompt preparation in this configuration |
 | tool_result_reserve_tokens / safety_margin_tokens | 4,096 / 2,048 |
 | max_model_tool_result_tokens | 16,384 |
-| freeze_utilization_ratio / rollover_utilization_ratio / hard_limit_ratio | 0.65 / 0.80 / 0.95 |
+| segment_target_tokens / hot_history_target_tokens | 15,000 / 100,000; soft source-history targets |
 | overlap_turns | 2 |
 | automatic_retrieval_k / retrieval_candidate_k | 3 / 20 |
 | continuity.max_prompt_tokens | 8,192 |
@@ -338,10 +355,12 @@ at v1.1.03, not a claim about live production overrides. Unless otherwise qualif
 | continuity.automatic_raw_excerpts | true |
 | continuity.max_raw_excerpt_tokens / transcript_page_tokens | 4,096 / 4,096 |
 | continuity.allow_previous_sessions | true |
-| continuity.hard_wait_seconds | 2 |
 | embedding_route / schema_version | knowledge / v2 |
 | chars_per_token | 3.0 |
 
+Retired settings `catalog_budget_ratio`, `fallback_title_max_chars`, utilization
+freeze/switch/hard ratios and `continuity.hard_wait_seconds` have no replacement
+compatibility alias. The two soft history targets own scheduling/eviction policy.
 Conversation retention cleanup is disabled in the checked-in lifecycle settings.
 Checkpoint and infrastructure-selection retention remain separate concerns.
 Model/provider selection and reasoning flags belong to `llm.models` and candidate
@@ -351,17 +370,21 @@ running model.
 
 ## 10. Verification and remaining work
 
-The release includes regressions for freeze/ready/switch tail preservation,
-fixed-capsule stability, reducer corrections/conflicts, retries, scope isolation,
+The release includes regressions for real agent answers while an archive model
+is paused, failed/retried worker delivery, several archived segments retained hot,
+exact-prefix eviction, capsule failure/raw fallback, true model-window overflow,
+resume, old v2 READY markers, and replacement of repeated repair catalogs. Existing
+coverage includes reducer corrections/conflicts, leases, retries, scope isolation,
 raw-message pagination and model-visible history operations. These establish
 tested behavior; they do not establish that the new implementation is faster or
 cheaper in production than its predecessor.
 
 The 1.1.02 regressions also cover execution of overdue polls, exclusive worker
 recovery and verified retained-selection delivery after input-budget exhaustion.
-Live topology100 and inventory42 acceptance requires two complete long
-conversations on the deployed 1.1.02 revision, with a captured graph generation
-and archive progress; publishing the release does not establish those results.
+The 1.1.02 live runs verified archive progress but still exposed budget and answer
+contract defects. The 42/100 suites have not yet been rerun on 1.1.04. Acceptance
+requires one complete long conversation per suite on a verified deployed revision,
+with a captured graph generation; publishing alone does not establish those results.
 
 Future changes should preserve these architectural criteria:
 
@@ -386,23 +409,23 @@ These items are planned evaluation/design requirements, not implemented claims.
 
 ## 11. Authoritative references
 
-- [Release 1.1.03](https://github.com/rainbow-goblin/nerdush-ai/releases/tag/v1.1.03)
-- [Canonical source journal and transactions](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/nerdush/memory/sessions.py)
-- [Passport contracts, extraction, reducer and search storage](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/nerdush/memory/conversation_segments.py)
-- [Window lifecycle, automatic retrieval and finalization](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/nerdush/memory/segment_manager.py)
-- [Prompt assembly and canonical checkpoint repair](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/nerdush/agent/e0_core.py)
-- [Provider prefix construction](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/nerdush/agent/service.py)
-- [History tools](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/nerdush/agent/segment_tools.py)
-- [Tool-loop compaction and per-candidate input checks](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/nerdush/agent/model_pipeline.py)
-- [Input-budget calculation](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/nerdush/context_budget.py)
-- [Persistence worker and leases](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/nerdush/memory/outbox.py)
-- [Current topology identity resolution](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/nerdush/topology2/repository.py)
-- [Provider token/cache accounting](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/nerdush/observability/llm_logging.py)
-- [Checked-in configuration](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/config.yml) and [settings schemas](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/nerdush/config.py)
-- [Detailed continuity/recovery contract](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/docs/conversation-segment-memory.md)
-- [Audited implementation plan](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/docs/plans/1.1.01.md)
+- [Release 1.1.03](https://github.com/rainbow-goblin/nerdush-ai/releases/tag/v1.1.04)
+- [Canonical source journal and transactions](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/nerdush/memory/sessions.py)
+- [Passport contracts, extraction, reducer and search storage](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/nerdush/memory/conversation_segments.py)
+- [Window lifecycle, automatic retrieval and finalization](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/nerdush/memory/segment_manager.py)
+- [Prompt assembly and canonical checkpoint repair](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/nerdush/agent/e0_core.py)
+- [Provider prefix construction](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/nerdush/agent/service.py)
+- [History tools](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/nerdush/agent/segment_tools.py)
+- [Tool-loop compaction and per-candidate input checks](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/nerdush/agent/model_pipeline.py)
+- [Input-budget calculation](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/nerdush/context_budget.py)
+- [Persistence worker and leases](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/nerdush/memory/outbox.py)
+- [Current topology identity resolution](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/nerdush/topology2/repository.py)
+- [Provider token/cache accounting](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/nerdush/observability/llm_logging.py)
+- [Checked-in configuration](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/config.yml) and [settings schemas](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/nerdush/config.py)
+- [Detailed continuity/recovery contract](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/docs/conversation-segment-memory.md)
+- [Audited implementation plan](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/docs/plans/1.1.01.md)
 
 The maintained specification is `other/Three-tier-context-management.md` in
 the repository. `Three-tier-context-management-updated.md` is a compatibility
 pointer to this document, rather than a second specification to update separately.
-- [1.1.02 recovery and semantic acceptance plan](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.03/sources/docs/plans/1.1.02.md)
+- [1.1.02 recovery and semantic acceptance plan](https://github.com/rainbow-goblin/nerdush-ai/blob/v1.1.04/sources/docs/plans/1.1.02.md)

@@ -4,11 +4,7 @@ from langchain.agents import AgentState
 from langchain.agents.middleware import AgentMiddleware
 
 from nerdush.config import ConversationSegmentSettings
-from nerdush.context_budget import messages_tokens, tool_schema_tokens
-
-
-class ModelInputBudgetExceeded(RuntimeError):
-    pass
+from nerdush.context_budget import ModelInputBudgetExceeded, messages_tokens, tool_schema_tokens
 
 
 class ModelInputBudgetMiddleware(AgentMiddleware):

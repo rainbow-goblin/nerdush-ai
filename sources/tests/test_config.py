@@ -124,6 +124,8 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert not hasattr(settings.agent, "delegation")
     assert not hasattr(settings.agent, "conversation_memory")
     assert settings.agent.conversation_segments.context_length == 1_000_000
+    assert settings.agent.conversation_segments.segment_target_tokens == 15_000
+    assert settings.agent.conversation_segments.hot_history_target_tokens == 100_000
     assert settings.agent.conversation_segments.max_output_tokens == 16_384
     assert (
         settings.agent.conversation_segments.segment_summary.summary_max_tokens == 8192

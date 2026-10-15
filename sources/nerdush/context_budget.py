@@ -11,6 +11,10 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from nerdush.config import ConversationSegmentSettings
 
 
+class ModelInputBudgetExceeded(RuntimeError):
+    """The complete request does not fit the selected model's actual window."""
+
+
 # Format the content text from content.
 def content_text(content: object) -> str:
     if isinstance(content, str):
@@ -179,26 +183,6 @@ def _unfinished_tool_start(messages: Sequence[BaseMessage]) -> int | None:
     return start if pending else None
 
 
-def fit_fifo_catalog(
-    rendered_passports: Sequence[str],
-    *,
-    max_tokens: int,
-    chars_per_token: float,
-) -> list[str]:
-    """Keep the newest passports whose rendered size is within the exact budget."""
-
-    selected: list[str] = []
-    used = 0
-    for passport in reversed(rendered_passports):
-        cost = estimate_tokens(passport, chars_per_token=chars_per_token)
-        if used + cost > max_tokens:
-            break
-        selected.append(passport)
-        used += cost
-    selected.reverse()
-    return selected
-
-
 def input_budget_utilization(
     messages: Iterable[BaseMessage],
     extra_text: Iterable[str],
@@ -208,8 +192,8 @@ def input_budget_utilization(
 ) -> float:
     """Fraction of the effective input budget currently in use.
 
-    Used to trigger a segment rollover proactively, before the window
-    actually fails to fit, so the tool-calling loop always has headroom.
+    Report model-window pressure independently of the soft source-segment
+    and hot-history targets. It does not schedule or block archive work.
     """
     used = messages_tokens(
         messages,

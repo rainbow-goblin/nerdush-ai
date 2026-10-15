@@ -1,4 +1,4 @@
-"""One conversation lifecycle: freeze, publish, switch and background finalization."""
+"""One source journal, background segment extraction and independent hot history."""
 
 from __future__ import annotations
 
@@ -15,7 +15,10 @@ from dataclasses import dataclass
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
-from nerdush.context_budget import InputBudget, input_budget_utilization, prompt_fits
+from nerdush.context_budget import (
+    InputBudget, ModelInputBudgetExceeded, estimate_tokens,
+    input_budget_utilization, messages_tokens, prompt_fits,
+)
 from .conversation_segments import (
     SegmentSummarizer,
     TopologyReference,
@@ -210,17 +213,6 @@ class ConversationSegmentManager:
                 outbox=self.outbox,
                 lock_token=self.lock_token(thread_id),
             )
-            if result and self.outbox is None:
-                meta = await self.sessions.metadata(thread_id)
-                await self.process_session_finalize(
-                    {
-                        "schema_version": "v2",
-                        "epoch": meta.get("epoch", ""),
-                        "thread_id": thread_id,
-                        "message_seq_to": int(meta.get("sealed_seq_to", 0)),
-                        "reason": reason,
-                    }
-                )
             return thread_id if result else None
 
         if self.lock_token(thread_id):
@@ -256,36 +248,10 @@ class ConversationSegmentManager:
                 await self.close_session(
                     conversation_id, expected_thread_id=current, reason="new_session"
                 )
-            thread_id = candidate["thread_id"]
-            state = (
-                await self.session_passport_store.get(session_id)
-                if self.session_passport_store
-                else None
-            )
-            if state and state.archive_status == "complete":
-                capsule = state.continuity_capsule(
-                    self.settings.continuity.max_prompt_tokens,
-                    self.settings.chars_per_token,
-                )
-                await self.sessions.redis.hset(
-                    self.sessions._meta_key(thread_id),
-                    mapping={
-                        "active_capsule": capsule,
-                        "active_capsule_hash": hashlib.sha256(
-                            capsule.encode()
-                        ).hexdigest(),
-                        "active_capsule_revision": str(state.revision),
-                        "window_start_seq": str(
-                            max(
-                                1,
-                                state.message_seq_to
-                                - 2 * self.settings.overlap_turns
-                                + 1,
-                            )
-                        ),
-                        "segment_state": candidate.get("segment_state", "OPEN"),
-                    },
-                )
+            # Resuming a session restores its committed hot window, including
+            # segments archived since its last switch. The latest reducer may
+            # cover much more source and must not silently evict that raw tail.
+            self._capsule(candidate)
             return await self.sessions.resume_thread(conversation_id, session_id)
         finally:
             await self.sessions.release_creation_lock(conversation_id, token)
@@ -301,89 +267,184 @@ class ConversationSegmentManager:
             )
         return value
 
+    def _tokens(self, messages):
+        """Use the shared estimate for both archive and hot-history targets."""
+        return messages_tokens(
+            messages, chars_per_token=self.settings.chars_per_token,
+            per_message_overhead_tokens=self.settings.per_message_overhead_tokens,
+        )
+
+    def _segment_end(self, records, *, force=False):
+        """Close at a complete turn; a single large turn remains indivisible."""
+        used, last_complete = 0, None
+        for row in records:
+            used += estimate_tokens(row.content, chars_per_token=self.settings.chars_per_token)
+            used += self.settings.per_message_overhead_tokens
+            if row.role == "assistant":
+                last_complete = row.seq
+                if used >= self.settings.segment_target_tokens:
+                    return row.seq
+        return last_complete if force else None
+
+    async def queue_completed_turn(self, thread_id, *, force=False):
+        """Best-effort scheduling only: this path never invokes a model or worker.
+
+        Run after persistence and again on preparation to recover a crash between
+        the source commit and enqueue. The immutable journal is authoritative;
+        scheduling failure cannot invalidate an already committed user answer.
+        """
+        if self.outbox is None:
+            return None
+        try:
+            meta = await self.sessions.metadata(thread_id)
+            if meta.get("state") != "active":
+                return None
+            if meta.get("segment_state") == "READY":
+                await self.sessions.queue_segment_archive(
+                    thread_id, reason="context_budget", outbox=self.outbox,
+                    to_seq=int(meta.get("archived_seq_to", 0)),
+                    lock_token=self.lock_token(thread_id),
+                )
+                meta = await self.sessions.metadata(thread_id)
+            if meta.get("freeze_job"):
+                return None
+            records = await self.sessions.load_records(
+                thread_id, int(meta.get("archived_seq_to", 0)), -1
+            )
+            end = self._segment_end(records, force=force)
+            if end is None:
+                return None
+            payload = await self.sessions.queue_segment_archive(
+                thread_id, reason="context_budget", outbox=self.outbox, to_seq=end,
+                lock_token=self.lock_token(thread_id),
+            )
+            if payload:
+                logger.info("SEGMENT_ARCHIVE_QUEUED chunk_id=%s seq_from=%s seq_to=%s",
+                            payload["chunk_id"], payload["message_seq_from"], payload["message_seq_to"])
+            return payload
+        except Exception:
+            logger.exception("SEGMENT_ARCHIVE_SCHEDULING_FAILED thread_id=%s", thread_id)
+            return None
+
+    async def _evict_ready_prefix(self, thread_id, *, meta, proposed, dynamic_context, budget):
+        """Reduce a complete source prefix without waiting for background work.
+
+        Several archived segments remain raw in the hot window. Select the
+        oldest prepared boundary that reaches the soft target and fits the
+        actual model; never put future raw-tail events into the replacement.
+        """
+        identity = session_identity(thread_id, meta)
+        chunks = await self.store.session_chunks(
+            identity.tenant_id, identity.user_id, identity.session_id
+        )
+        records = await self.sessions.load_records(
+            thread_id, int(meta.get("window_start_seq", 1)) - 1, -1
+        )
+        by_id = {row.id: row.seq for row in records}
+        prefix, best = [], None
+        old_cost = self._tokens(proposed) + estimate_tokens(
+            self._capsule(meta), chars_per_token=self.settings.chars_per_token
+        )
+        best_cost = old_cost
+        for chunk in chunks:
+            if (chunk.chunk_no != len(prefix) + 1
+                    or chunk.message_seq_from != (prefix[-1].message_seq_to + 1 if prefix else 1)
+                    or chunk.archive_status != "complete"
+                    or chunk.message_seq_to > int(meta.get("archived_seq_to", 0))):
+                break
+            prefix.append(chunk)
+            start = max(1, chunk.message_seq_to - 2 * self.settings.overlap_turns + 1)
+            if start <= int(meta.get("window_start_seq", 1)):
+                continue
+            tail = [message for message in proposed
+                    if message.id not in by_id or by_id[message.id] >= start]
+            state = await asyncio.to_thread(reduce_passports, list(prefix))
+            # This is the existing prompt projection's revision, independent of
+            # the latest full-session reducer revision retained in its store.
+            state.revision = int(meta.get("active_capsule_revision", 0)) + 1
+            try:
+                capsule = state.continuity_capsule(
+                    self.settings.continuity.max_prompt_tokens, self.settings.chars_per_token
+                )
+            except ValueError:
+                logger.warning("SEGMENT_CAPSULE_DEFERRED chunk_id=%s", chunk.chunk_id, exc_info=True)
+                continue
+            cost = self._tokens(tail) + estimate_tokens(
+                capsule, chars_per_token=self.settings.chars_per_token
+            )
+            if cost >= old_cost:
+                continue
+            fits = prompt_fits(tail, [dynamic_context, capsule], budget=budget, settings=self.settings)
+            if cost < best_cost:
+                best, best_cost = (chunk, capsule, state.revision), cost
+            if fits and self._tokens(tail) <= self.settings.hot_history_target_tokens:
+                best = (chunk, capsule, state.revision)
+                break
+        if best is None:
+            return False
+        chunk, capsule, revision = best
+        moved = await self.sessions.switch_segment(
+            thread_id, message_seq_to=chunk.message_seq_to, chunk_no=chunk.chunk_no,
+            capsule=capsule, revision=revision, epoch=meta.get("epoch", ""),
+            expected_window_start_seq=int(meta.get("window_start_seq", 1)),
+            overlap_turns=self.settings.overlap_turns, lock_token=self.lock_token(thread_id),
+        )
+        if moved:
+            logger.info("SEGMENT_SWITCHED thread_id=%s prefix_seq=%s revision=%s",
+                        thread_id, chunk.message_seq_to, revision)
+        return moved
+
     async def prepare(
         self, thread_id, user_text, *, current_messages, dynamic_context, budget
     ):
+        """Prepare an answer without awaiting archival extraction or readiness."""
         meta = await self.sessions.metadata(thread_id)
-        identity = session_identity(thread_id, meta)
         capsule = self._capsule(meta)
-        retrieval = await self._automatic_retrieval(
-            user_text=user_text, identity=identity
-        )
         user_message = HumanMessage(content=user_text)
         proposed = [*current_messages, user_message]
-        extras = [dynamic_context, capsule, retrieval]
+        rolled = False
+        pressure = not prompt_fits(proposed, [dynamic_context, capsule], budget=budget, settings=self.settings)
+        # A smaller model can need an under-target source range prepared. Queue
+        # that existing history for a later retry; never await its extraction.
+        await self.queue_completed_turn(thread_id, force=pressure)
+        if (self._tokens(proposed) > self.settings.hot_history_target_tokens
+                or pressure):
+            try:
+                rolled = await self._evict_ready_prefix(
+                    thread_id, meta=meta, proposed=proposed,
+                    dynamic_context=dynamic_context, budget=budget,
+                )
+            except Exception:
+                # An unavailable archive/reducer is optional while the raw
+                # source still fits. Integrity of an installed capsule is not.
+                logger.exception("SEGMENT_EVICTION_DEFERRED thread_id=%s", thread_id)
+            if rolled:
+                proposed = [*await self.working_messages(thread_id), user_message]
+                meta = await self.sessions.metadata(thread_id)
+                capsule = self._capsule(meta)
+        if not prompt_fits(proposed, [dynamic_context, capsule], budget=budget, settings=self.settings):
+            # Use the existing model-budget diagnostic, never a background
+            # state such as FREEZING as a reason to reject an interactive turn.
+            raise ModelInputBudgetExceeded("conversation input exceeds the selected model window; history_preserved")
+        retrieval = ""
+        try:
+            retrieval = await self._automatic_retrieval(
+                user_text=user_text, identity=session_identity(thread_id, meta),
+                before_seq=int(meta.get("window_start_seq", 1)),
+            )
+        except Exception:
+            logger.exception("SEGMENT_RETRIEVAL_UNAVAILABLE thread_id=%s", thread_id)
+        if not prompt_fits(proposed, [dynamic_context, capsule, retrieval], budget=budget, settings=self.settings):
+            retrieval = ""
         usage = input_budget_utilization(
-            proposed, extras, budget=budget, settings=self.settings
+            proposed, [dynamic_context, capsule, retrieval], budget=budget, settings=self.settings
         )
         await self.sessions.redis.hset(
-            self.sessions._meta_key(thread_id),
-            mapping={
+            self.sessions._meta_key(thread_id), mapping={
                 "effective_input_budget": str(budget.effective_input_budget),
                 "input_utilization_ratio": str(usage),
             },
         )
-        if current_messages and usage >= self.settings.freeze_utilization_ratio:
-            if meta.get("segment_state", "OPEN") == "OPEN":
-                if self.outbox:
-                    payload = await self.sessions.queue_segment_archive(
-                        thread_id,
-                        reason="context_budget",
-                        outbox=self.outbox,
-                        lock_token=self.lock_token(thread_id),
-                    )
-                    if payload:
-                        logger.info(
-                            "SEGMENT_FREEZE_STARTED chunk_id=%s seq_to=%s",
-                            payload["chunk_id"],
-                            payload["message_seq_to"],
-                        )
-                else:
-                    await self.archive_open_segment(thread_id, reason="context_budget")
-        meta = await self.sessions.metadata(thread_id)
-        if (
-            usage >= self.settings.hard_limit_ratio
-            and meta.get("segment_state") == "FREEZING"
-        ):
-            deadline = time.monotonic() + self.settings.continuity.hard_wait_seconds
-            while (
-                time.monotonic() < deadline and meta.get("segment_state") == "FREEZING"
-            ):
-                await asyncio.sleep(0.05)
-                meta = await self.sessions.metadata(thread_id)
-        rolled = False
-        if (
-            usage >= self.settings.rollover_utilization_ratio
-            and meta.get("segment_state") == "READY"
-        ):
-            rolled = await self.sessions.switch_segment(
-                thread_id,
-                overlap_turns=self.settings.overlap_turns,
-                lock_token=self.lock_token(thread_id),
-            )
-            if rolled:
-                # Reload the committed window. This includes EVERY post-freeze
-                # message; two-turn overlap is merely an additional prefix.
-                proposed = [*await self.working_messages(thread_id), user_message]
-                meta = await self.sessions.metadata(thread_id)
-                capsule = self._capsule(meta)
-                extras = [dynamic_context, capsule, retrieval]
-                logger.info(
-                    "SEGMENT_SWITCHED thread_id=%s freeze_seq=%s switch_seq=%s revision=%s",
-                    thread_id,
-                    meta.get("last_freeze_seq"),
-                    meta.get("last_switch_seq"),
-                    meta.get("active_capsule_revision"),
-                )
-        if not prompt_fits(proposed, extras, budget=budget, settings=self.settings):
-            # Query-specific excerpts may be postponed; canonical state and the
-            # current working history cannot be silently removed to make it fit.
-            retrieval = ""
-            extras = [dynamic_context, capsule]
-        if not prompt_fits(proposed, extras, budget=budget, settings=self.settings):
-            raise ConversationContinuityUnavailable(
-                "continuity_replacement_not_ready_or_current_turn_too_large; history_preserved"
-            )
         return PreparedConversation(proposed, capsule, retrieval, rolled, budget)
 
     async def _topology_refs(self, records):
@@ -455,8 +516,12 @@ class ConversationSegmentManager:
             else None
         )
         meta = await self.sessions.metadata(chunks[0].thread_id)
-        state = reduce_passports(
-            chunks, previous, closed=closed or meta.get("state") == "ended"
+        state = await asyncio.to_thread(
+            reduce_passports, chunks, previous,
+            closed=closed or (
+                meta.get("state") == "ended"
+                and chunks[-1].message_seq_to >= int(meta.get("sealed_seq_to", 0))
+            ),
         )
         if self.session_passport_store:
             state = await self.session_passport_store.upsert(state)
@@ -526,6 +591,9 @@ class ConversationSegmentManager:
                 topology_refs=await self._topology_refs(records),
             )
             passport = await self.store.upsert(passport, records)
+        state = await self._refresh_state(identity)
+        if passport.archive_status != "complete" or not state or state.archive_status != "complete":
+            raise RuntimeError("segment_extraction_retry_pending")
         archived_to = int(meta.get("archived_seq_to", 0))
         if archived_to < seq_to:
             committed = await self.sessions.commit_segment_archive(
@@ -540,64 +608,20 @@ class ConversationSegmentManager:
                 refreshed = await self.sessions.metadata(thread_id)
                 if int(refreshed.get("archived_seq_to", 0)) < seq_to:
                     raise RuntimeError("segment_archive_cursor_cas_failed")
-        state = await self._refresh_state(identity)
-        if state and state.archive_status == "complete":
-            capsule = state.continuity_capsule(
-                self.settings.continuity.max_prompt_tokens,
-                self.settings.chars_per_token,
-            )
-            await self.sessions.ready_segment(
-                thread_id,
-                chunk_id=chunk_id,
-                capsule=capsule,
-                revision=state.revision,
-                epoch=payload.get("epoch", ""),
-            )
-            logger.info(
-                "SEGMENT_PASSPORT_READY chunk_id=%s revision=%s seq_to=%s",
-                chunk_id,
-                state.revision,
-                seq_to,
-            )
+        await self.sessions.ready_segment(
+            thread_id, chunk_id=chunk_id, revision=state.revision,
+            epoch=payload.get("epoch", ""),
+        )
+        logger.info("SEGMENT_PASSPORT_READY chunk_id=%s revision=%s seq_to=%s",
+                    chunk_id, state.revision, seq_to)
+        # Drain a delayed tail in bounded whole-turn segments through the same
+        # outbox, without tying the next segment to a prompt-window switch.
+        await self.queue_completed_turn(thread_id)
         await self._queue_projection(self.store, passport, kind="segment")
         if state and self.session_passport_store:
             await self._queue_projection(
                 self.session_passport_store, state, kind="session"
             )
-        if passport.archive_status != "complete":
-            raise RuntimeError("segment_extraction_retry_pending")
-
-    async def archive_open_segment(self, thread_id, *, reason):
-        """Synchronous fallback uses the same frozen-range processor."""
-        meta = await self.sessions.metadata(thread_id)
-        pending = json.loads(meta.get("freeze_job", "{}"))
-        if not pending:
-            records = await self.sessions.load_records(
-                thread_id, int(meta.get("archived_seq_to", 0)), -1
-            )
-            if not records:
-                return None
-            identity = session_identity(thread_id, meta)
-            chunk_no = int(meta.get("next_chunk_no", 1))
-            pending = {
-                "schema_version": "v2",
-                "epoch": meta.get("epoch", ""),
-                "thread_id": thread_id,
-                "chunk_no": chunk_no,
-                "chunk_id": f"{identity.session_id}:{chunk_no:04d}",
-                "message_seq_from": records[0].seq,
-                "message_seq_to": records[-1].seq,
-                "reason": reason,
-            }
-            await self.sessions.redis.hset(
-                self.sessions._meta_key(thread_id),
-                mapping={
-                    "segment_state": "FREEZING",
-                    "freeze_job": json.dumps(pending),
-                },
-            )
-        await self.process_segment_archive(pending)
-        return await self.store.get(pending["chunk_id"])
 
     async def process_session_finalize(self, payload):
         """Seal-based finalization reuses segment extraction and the reducer."""
@@ -612,8 +636,12 @@ class ConversationSegmentManager:
         if pending and int(meta.get("archived_seq_to", 0)) < pending["message_seq_to"]:
             raise RuntimeError("session_finalization_waiting_for_frozen_segment")
         archived = int(meta.get("archived_seq_to", 0))
-        if archived < sealed_to:
+        while archived < sealed_to:
             identity = session_identity(thread_id, meta)
+            records = await self.sessions.load_records(thread_id, archived, sealed_to - 1)
+            end = self._segment_end(records, force=True)
+            if end is None:
+                raise RuntimeError("sealed_session_has_no_complete_turn")
             chunk_no = int(meta.get("next_chunk_no", 1))
             await self.process_segment_archive(
                 {
@@ -623,10 +651,17 @@ class ConversationSegmentManager:
                     "chunk_no": chunk_no,
                     "chunk_id": f"{identity.session_id}:{chunk_no:04d}",
                     "message_seq_from": archived + 1,
-                    "message_seq_to": sealed_to,
+                    "message_seq_to": end,
                     "reason": payload["reason"],
                 }
             )
+            meta = await self.sessions.metadata(thread_id)
+            advanced = int(meta.get("archived_seq_to", 0))
+            if meta.get("epoch", "") != payload.get("epoch", ""):
+                return
+            if advanced <= archived:
+                raise RuntimeError("session_finalization_archive_not_progressing")
+            archived = advanced
         identity = session_identity(thread_id, meta)
         current_meta = await self.sessions.metadata(thread_id)
         closed = (
@@ -691,8 +726,8 @@ class ConversationSegmentManager:
             "inactive_skipped": len(candidates) - closed,
         }
 
-    async def _automatic_retrieval(self, *, user_text, identity):
-        if self.settings.automatic_retrieval_k <= 0:
+    async def _automatic_retrieval(self, *, user_text, identity, before_seq=None):
+        if self.settings.automatic_retrieval_k <= 0 or before_seq == 1:
             return ""
         if not await self.store.session_chunks(
             identity.tenant_id, identity.user_id, identity.session_id
@@ -705,11 +740,15 @@ class ConversationSegmentManager:
                 user_id=identity.user_id,
                 session_id=identity.session_id,
                 conversation_id=identity.conversation_id,
-                limit=self.settings.automatic_retrieval_k,
+                limit=(self.settings.retrieval_candidate_k if before_seq is not None
+                       else self.settings.automatic_retrieval_k),
             )
         except Exception:
             logger.exception("CONVERSATION_RETRIEVAL_UNAVAILABLE")
             return ""
+        if before_seq is not None:
+            items = [item for item in items if item.message_seq_from < before_seq]
+            items = items[:self.settings.automatic_retrieval_k]
         if not items:
             return ""
         excerpts = []
@@ -736,6 +775,8 @@ class ConversationSegmentManager:
                         item.message_seq_from
                     ]
                     for seq in seqs:
+                        if before_seq is not None and seq >= before_seq:
+                            continue
                         try:
                             page = await self.sessions.read_message_page(
                                 item.thread_id,

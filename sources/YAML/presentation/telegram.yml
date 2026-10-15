@@ -99,8 +99,8 @@ templates:
   commands.answer_contract: 'Answer contract on this worker: {failed} failed; last {status}; repairs {repairs}; rendered rows {rows}'
   commands.worker_health: 'Archive worker: last poll {poll_age:.1f}s ago; running {running}; job {active_job}; error {error}. Recent worker requests, including failures: {calls} LLM calls, {tokens} tokens.'
   commands.continuity: |-
-    History: segment {segment_no} {segment_state}; revision {revision}; archived through message {archived_seq}; active from {window_start}
-    Freeze/switch: {freeze_seq}/{switch_seq}; pending {pending_seconds:.1f}s; retrieved {retrieved} segments, {excerpt_pages} source pages
+    History: open segment {segment_no}; archive {archive_status}; capsule revision {revision}; archived through message {archived_seq}; active from {window_start}
+    Archive range ends at {queued_seq}; capsule covers through {covered_seq}; pending {pending_seconds:.1f}s; retrieved {retrieved} segments, {excerpt_pages} source pages
   elapsed.seconds: '{seconds:.1f}s'
   elapsed.minutes: '{minutes}m {seconds}s'
   elapsed.hours: '{hours}h {minutes}m {seconds}s'

@@ -5,8 +5,6 @@ from nerdush.config import ConversationSegmentSettings, SessionPassportSettings
 from nerdush.context_budget import (
     calculate_input_budget,
     complete_turn_overlap,
-    estimate_tokens,
-    fit_fifo_catalog,
     prompt_fits,
 )
 from nerdush.agent.budget_middleware import (
@@ -54,14 +52,6 @@ def test_preparation_and_call_guard_use_the_resolved_model_window(context_length
     else:
         with pytest.raises(ModelInputBudgetExceeded):
             guard.check_messages(messages)
-
-
-# Regression case: fifo catalog never exceeds token budget.
-def test_fifo_catalog_never_exceeds_token_budget() -> None:
-    values = ["a" * 9, "b" * 9, "c" * 9]
-    selected = fit_fifo_catalog(values, max_tokens=18, chars_per_token=1)
-    assert selected == values[-2:]
-    assert sum(estimate_tokens(item, chars_per_token=1) for item in selected) == 18
 
 
 # Regression case: overlap keeps ai tool call and tool message together.

@@ -622,6 +622,8 @@ class AgentService(E0Nodes):
         self.request_timings.add(
             state["request_id"], "persist", time.perf_counter() - started
         )
+        if self.segment_manager:
+            await self.segment_manager.queue_completed_turn(state["thread_id"])
         return {
             "context": persisted_context,
             "route_decision": {},

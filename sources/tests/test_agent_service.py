@@ -168,15 +168,16 @@ async def test_e0_real_loop_renders_all_rows_after_first_page(runtime):
 
 
 async def test_real_e0_loop_searches_history_and_reads_canonical_source(runtime):
-    from test_segment_manager import system, turn, freeze
+    from test_segment_manager import system, turn, freeze, switch
     from nerdush.agent.segment_tools import build_conversation_segment_tools
 
     s = await system()
     await turn(s, 1, "Exact command: zpool status -v")
     for number in range(2, 5):
         await turn(s, number)
-    await s.manager.process_segment_archive(await freeze(s))
-    await s.sessions.switch_segment(s.thread, overlap_turns=1)
+    job = await freeze(s)
+    await s.manager.process_segment_archive(job)
+    await switch(s, job)
     original, _, _, service = runtime
 
     class HistoryModel(ScriptedModel):
@@ -283,6 +284,66 @@ async def test_invalid_model_contract_does_not_escape_as_markup(runtime):
     assert "not the requested contract" not in answer
     assert len(model._seen) == 3  # two bounded repairs, then explicit failure
     sessions.append_turn.assert_awaited_once()
+
+
+async def test_repeated_answer_repairs_replace_catalog_and_keep_source_and_tool_messages(runtime):
+    agent, model, _, _ = runtime
+    model.query = model.malformed = True
+    await agent.respond("telegram:1:2:repair-catalog", "RAM inventory", request_id="catalog-repairs")
+    attempts = [messages for messages in model._seen if any(
+        message.additional_kwargs.get("nerdush_context") == "answer_repair"
+        for message in messages)]
+    assert len(attempts) >= 2
+    for messages in attempts:
+        repairs = [message for message in messages
+                   if message.additional_kwargs.get("nerdush_context") == "answer_repair"]
+        assert len(repairs) == 1 and repairs[0].additional_kwargs["derived_context"]
+        assert "result_ref" in repairs[0].content
+        assert sum(isinstance(m, HumanMessage) and m.content == "RAM inventory" for m in messages) == 1
+        assert any(isinstance(m, ToolMessage) and m.name == "query_infrastructure" for m in messages)
+
+
+async def test_real_agent_answers_while_archive_model_is_waiting(runtime):
+    import asyncio
+    from test_segment_manager import system, turn
+    from nerdush.memory.outbox import PersistenceWorker
+
+    s = await system()
+    s.settings.segment_target_tokens = 100
+    s.settings.hot_history_target_tokens = 200
+    await turn(s, 0, "historical source " * 100)
+    await s.manager.queue_completed_turn(s.thread)
+    entered, release = asyncio.Event(), asyncio.Event()
+    result = s.summarizer.summarize.return_value
+
+    async def slow_model(_):
+        entered.set()
+        await release.wait()
+        return result
+
+    s.summarizer.summarize.side_effect = slow_model
+    worker = PersistenceWorker(
+        s.outbox, {"segment_archive": s.manager.process_segment_archive},
+        batch_size=1, reclaim_idle_seconds=1, max_attempts=3,
+    )
+    await worker.initialize()
+    task = asyncio.create_task(worker.run_once())
+    original, model, _, service = runtime
+    agent = AgentService(settings=original.settings, models=Models(model), sessions=s.sessions,
+        tools=original.tools, topology2=original.topology2, query_service=service,
+        infrastructure_service=original.infrastructure_service, segment_manager=s.manager)
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        for number in range(2):
+            answer = await asyncio.wait_for(agent.respond(
+                s.thread, "hello", request_id=f"while-archiving-{number}"), 5)
+            assert answer == "Привет."
+            assert not task.done()
+        assert len(await s.sessions.load_records(s.thread)) == 6
+        assert (await s.sessions.metadata(s.thread))["window_start_seq"] == "1"
+    finally:
+        release.set()
+        await asyncio.wait_for(task, 3)
 
 
 async def test_result_scope_ttl_and_cleanup(runtime, monkeypatch):

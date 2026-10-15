@@ -827,7 +827,9 @@ agent:
     max_output_tokens: 16384
     tool_result_reserve_tokens: 4096
     safety_margin_tokens: 2048
-    catalog_budget_ratio: 0.10
+    # Soft history targets, independent of the selected model's context window.
+    segment_target_tokens: 15000
+    hot_history_target_tokens: 100000
     overlap_turns: 2
     chars_per_token: 3.0
     per_message_overhead_tokens: 8
@@ -837,9 +839,6 @@ agent:
     hnsw_ef_construction: 200
     hnsw_ef_runtime: 50
     checkpoint_ttl_minutes: 43200
-    freeze_utilization_ratio: 0.65
-    rollover_utilization_ratio: 0.80
-    hard_limit_ratio: 0.95
     continuity:
       max_prompt_tokens: 8192
       extraction_input_tokens: 8192
@@ -847,7 +846,6 @@ agent:
       max_raw_excerpt_tokens: 4096
       transcript_page_tokens: 4096
       allow_previous_sessions: true
-      hard_wait_seconds: 2.0
     index_namespace: conversation-segments
     key_namespace: conversation-segment
     schema_version: v2
@@ -879,7 +877,6 @@ agent:
       summary_max_tokens: 8192
       summary_retry_max_tokens: 16384
       fallback_title: Conversation segment
-      fallback_title_max_chars: 120
       fallback_summary: "Summary backend unavailable. Use the referenced raw transcript for authoritative conversation context."
       summary_schema:
         title_max_chars: 160

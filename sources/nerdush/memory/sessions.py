@@ -66,8 +66,14 @@ class SessionRepository:
         reason: str,
         outbox: PersistenceOutbox,
         lock_token: str | None = None,
+        to_seq: int | None = None,
     ):
-        """Freeze and enqueue atomically; the archive and working cursors stay put."""
+        """Enqueue one immutable source range without changing the working window.
+
+        Only the short Redis transaction is serialized with an interactive
+        writer. Extraction never acquires the conversation lifecycle lease.
+        One pending range reuses the existing job reference, including retries.
+        """
         meta_key, messages_key = self._meta_key(thread_id), self._key(thread_id)
         for _ in range(4):
             try:
@@ -83,11 +89,27 @@ class SessionRepository:
                         != lock_token
                     ):
                         raise RuntimeError("session_lifecycle_lease_lost")
-                    if meta.get("segment_state") in {"FREEZING", "READY"}:
-                        return json.loads(meta["freeze_job"])
+                    pending = json.loads(meta.get("freeze_job", "{}"))
                     archived_to = int(meta.get("archived_seq_to", "0"))
-                    seq_to = int(await pipe.llen(messages_key))
+                    # A pre-1.1.04 READY job may already have left the outbox.
+                    # Its canonical passport is durable; retire only that old
+                    # scheduling marker, never move the hot-history cursor.
+                    legacy_ready = (
+                        meta.get("segment_state") == "READY"
+                        and pending
+                        and archived_to >= pending["message_seq_to"]
+                    )
+                    if pending and not legacy_ready:
+                        return pending
+                    end = int(await pipe.llen(messages_key))
+                    seq_to = min(to_seq, end) if to_seq is not None else end
                     if seq_to <= archived_to:
+                        if legacy_ready:
+                            pipe.multi()
+                            pipe.hdel(meta_key, "freeze_job", "segment_state",
+                                      "pending_capsule", "pending_capsule_hash",
+                                      "pending_capsule_revision")
+                            await pipe.execute()
                         return None
                     chunk_no = int(meta.get("next_chunk_no", "1"))
                     session_id = meta.get("session_id") or thread_id.rsplit(":", 1)[-1]
@@ -105,13 +127,14 @@ class SessionRepository:
                     pipe.hset(
                         meta_key,
                         mapping={
-                            "segment_state": "FREEZING",
                             "freeze_seq_to": str(seq_to),
                             "freeze_started_at": str(time.time()),
                             "freeze_job": json.dumps(payload, sort_keys=True),
                             "archive_status": "queued",
                         },
                     )
+                    pipe.hdel(meta_key, "segment_state", "pending_capsule",
+                              "pending_capsule_hash", "pending_capsule_revision")
                     self._pipeline_touch(pipe, meta_key)
                     outbox.enqueue(
                         pipe,
@@ -128,9 +151,9 @@ class SessionRepository:
         raise RuntimeError("segment_freeze_concurrency_limit")
 
     async def ready_segment(
-        self, thread_id: str, *, chunk_id: str, capsule: str, revision: int, epoch: str
+        self, thread_id: str, *, chunk_id: str, revision: int, epoch: str
     ) -> bool:
-        """Publish a verified replacement before any working-window reduction."""
+        """Finish a background range independently of prompt-window eviction."""
         key = self._meta_key(thread_id)
         for _ in range(4):
             try:
@@ -149,15 +172,13 @@ class SessionRepository:
                     pipe.hset(
                         key,
                         mapping={
-                            "segment_state": "READY",
                             "passport_ready_at": str(time.time()),
-                            "pending_capsule": capsule,
-                            "pending_capsule_hash": hashlib.sha256(
-                                capsule.encode()
-                            ).hexdigest(),
-                            "pending_capsule_revision": str(revision),
+                            "ledger_revision": str(revision),
+                            "archive_status": "committed",
                         },
                     )
+                    pipe.hdel(key, "freeze_job", "segment_state", "pending_capsule",
+                              "pending_capsule_hash", "pending_capsule_revision")
                     await pipe.execute()
                 return True
             except WatchError:
@@ -165,9 +186,16 @@ class SessionRepository:
         raise RuntimeError("segment_ready_concurrency_limit")
 
     async def switch_segment(
-        self, thread_id: str, *, overlap_turns: int, lock_token: str | None = None
+        self, thread_id: str, *, message_seq_to: int, chunk_no: int,
+        capsule: str, revision: int, epoch: str, expected_window_start_seq: int,
+        overlap_turns: int, lock_token: str | None = None,
     ) -> bool:
-        """Commit the new window and fixed capsule together; post-freeze turns remain."""
+        """Install a capsule for a verified prefix and keep the complete raw tail.
+
+        Archive progress and window progress are separate cursors. A later
+        archive job may be running while an earlier prepared prefix is evicted.
+        The caller reduces only canonical, complete passports for this prefix.
+        """
         key = self._meta_key(thread_id)
         for _ in range(4):
             try:
@@ -177,7 +205,14 @@ class SessionRepository:
                         keys.append(self._lifecycle_lock_key(thread_id))
                     await pipe.watch(*keys)
                     meta = await pipe.hgetall(key)
-                    if meta.get("segment_state") != "READY":
+                    start = max(1, message_seq_to - 2 * overlap_turns + 1)
+                    current_start = int(meta.get("window_start_seq", 1))
+                    if (
+                        meta.get("epoch", "") != epoch
+                        or current_start != expected_window_start_seq
+                        or start <= current_start
+                        or int(meta.get("archived_seq_to", 0)) < message_seq_to
+                    ):
                         return False
                     if (
                         lock_token
@@ -185,29 +220,22 @@ class SessionRepository:
                         != lock_token
                     ):
                         raise RuntimeError("session_lifecycle_lease_lost")
-                    capsule = meta.get("pending_capsule", "")
-                    if not capsule or hashlib.sha256(
-                        capsule.encode()
-                    ).hexdigest() != meta.get("pending_capsule_hash"):
-                        raise RuntimeError("continuity_capsule_integrity_failed")
-                    job = json.loads(meta["freeze_job"])
-                    seq_to = int(job["message_seq_to"])
+                    if not capsule:
+                        raise ValueError("continuity_capsule_required")
                     switch_to = int(await pipe.llen(self._key(thread_id)))
                     pipe.multi()
                     pipe.hset(
                         key,
                         mapping={
-                            "segment_state": "OPEN",
                             "active_capsule": capsule,
-                            "active_capsule_hash": meta["pending_capsule_hash"],
-                            "active_capsule_revision": meta["pending_capsule_revision"],
-                            "window_start_seq": str(
-                                max(1, seq_to - 2 * overlap_turns + 1)
-                            ),
-                            "active_segment_no": str(int(job["chunk_no"]) + 1),
+                            "active_capsule_hash": hashlib.sha256(capsule.encode()).hexdigest(),
+                            "active_capsule_revision": str(revision),
+                            "active_capsule_seq_to": str(message_seq_to),
+                            "window_start_seq": str(start),
+                            "active_segment_no": str(chunk_no + 1),
                             "last_switch_seq": str(switch_to),
-                            "last_freeze_seq": str(seq_to),
-                            "last_rollover_reason": job["reason"],
+                            "last_freeze_seq": str(message_seq_to),
+                            "last_rollover_reason": "history_target",
                             "last_rollover_at": str(time.time()),
                             "rollover_cached_tokens_before": meta.get(
                                 "llm_last_cached_prompt_tokens", "0"
@@ -216,13 +244,6 @@ class SessionRepository:
                                 "llm_last_prompt_tokens", "0"
                             ),
                         },
-                    )
-                    pipe.hdel(
-                        key,
-                        "pending_capsule",
-                        "pending_capsule_hash",
-                        "pending_capsule_revision",
-                        "freeze_job",
                     )
                     await pipe.execute()
                 return True
@@ -710,10 +731,12 @@ class SessionRepository:
         reason: str,
         outbox: PersistenceOutbox,
         lock_token: str | None = None,
+        to_seq: int | None = None,
     ):
         """The existing public entry point now performs a safe v2 freeze."""
         return await self.freeze_segment(
-            thread_id, reason=reason, outbox=outbox, lock_token=lock_token
+            thread_id, reason=reason, outbox=outbox, lock_token=lock_token,
+            to_seq=to_seq,
         )
 
     # Mark segment archive completed.
@@ -761,7 +784,6 @@ class SessionRepository:
                     "archived_seq_to": "0",
                     "schema_version": "v2",
                     "epoch": uuid.uuid4().hex,
-                    "segment_state": "OPEN",
                     "active_segment_no": "1",
                     "window_start_seq": "1",
                 },

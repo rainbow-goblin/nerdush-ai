@@ -1040,7 +1040,6 @@ class ContinuitySettings(BaseModel):
     max_raw_excerpt_tokens: int = Field(default=4096, ge=512, le=32768)
     transcript_page_tokens: int = Field(default=4096, ge=512, le=32768)
     allow_previous_sessions: bool = True
-    hard_wait_seconds: float = Field(default=2.0, ge=0.0, le=10.0)
 
 
 class SegmentSummarySettings(BaseModel):
@@ -1068,7 +1067,6 @@ class SegmentSummarySettings(BaseModel):
     summary_retry_max_tokens: int = Field(default=8192, ge=64, le=32_768)
     summary_schema: SummarySchemaSettings = Field(default_factory=SummarySchemaSettings)
     fallback_title: str = "Conversation segment"
-    fallback_title_max_chars: int = Field(default=120, ge=16, le=1024)
     fallback_summary: str = (
         "Summary backend unavailable. Use the referenced raw transcript for "
         "authoritative conversation context."
@@ -1119,7 +1117,6 @@ class SessionPassportSettings(BaseModel):
         default_factory=SessionSummarySchemaSettings
     )
     fallback_title: str = "Conversation session"
-    fallback_title_max_chars: int = Field(default=120, ge=16, le=1024)
     fallback_summary: str = (
         "Summary backend unavailable. Use the referenced raw transcript for "
         "authoritative session context."
@@ -1144,7 +1141,9 @@ class ConversationSegmentSettings(BaseModel):
     max_output_tokens: int = Field(default=2400, ge=256, le=65_536)
     tool_result_reserve_tokens: int = Field(default=4096, ge=0, le=65_536)
     safety_margin_tokens: int = Field(default=2048, ge=0, le=65_536)
-    catalog_budget_ratio: float = Field(default=0.10, ge=0.01, le=0.50)
+    # Soft source-history targets; neither limits a complete model/tool call.
+    segment_target_tokens: int = Field(default=15_000, ge=64, le=1_000_000)
+    hot_history_target_tokens: int = Field(default=100_000, ge=128, le=1_000_000)
     overlap_turns: int = Field(default=2, ge=1, le=3)
     chars_per_token: float = Field(default=3.0, ge=1.0, le=8.0)
     per_message_overhead_tokens: int = Field(default=8, ge=0, le=128)
@@ -1154,12 +1153,6 @@ class ConversationSegmentSettings(BaseModel):
     hnsw_ef_construction: int = Field(default=200, ge=16, le=2000)
     hnsw_ef_runtime: int = Field(default=50, ge=10, le=2000)
     checkpoint_ttl_minutes: int = Field(default=43_200, ge=1)
-    # Proactive rollover threshold. The window is frozen and archived once
-    # utilization reaches this fraction of the effective input budget,
-    # rather than waiting for a hard overflow.
-    rollover_utilization_ratio: float = Field(default=0.80, ge=0.5, le=0.99)
-    freeze_utilization_ratio: float = Field(default=0.65, ge=0.1, lt=0.99)
-    hard_limit_ratio: float = Field(default=0.95, ge=0.5, lt=1.0)
     continuity: ContinuitySettings = Field(default_factory=ContinuitySettings)
     # RedisSearch index/key namespacing. Changing schema_version starts a new
     # index generation; the embedding descriptor suffix is appended by the
@@ -1190,9 +1183,9 @@ class ConversationSegmentSettings(BaseModel):
             raise ValueError(
                 "agent.conversation_segments reserves must be smaller than context_length"
             )
-        if not self.freeze_utilization_ratio < self.rollover_utilization_ratio < self.hard_limit_ratio:
+        if self.segment_target_tokens >= self.hot_history_target_tokens:
             raise ValueError(
-                "conversation freeze < switch < hard ratios must be strictly ordered"
+                "segment_target_tokens must be smaller than hot_history_target_tokens"
             )
         return self
 

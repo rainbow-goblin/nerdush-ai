@@ -100,22 +100,37 @@ async def freeze(s):
     )
 
 
-async def test_freeze_ready_switch_preserves_entire_tail_and_fixed_capsule():
+async def switch(s, job, *, overlap_turns=1):
+    """Install the exact prepared prefix through the repository's atomic CAS."""
+    meta = await s.sessions.metadata(s.thread)
+    chunks = await s.store.session_chunks("telegram", "42", s.thread.rsplit(":", 1)[-1])
+    prefix = [chunk for chunk in chunks if chunk.message_seq_to <= job["message_seq_to"]]
+    state = reduce_passports(prefix)
+    state.revision = int(meta.get("active_capsule_revision", 0)) + 1
+    return await s.sessions.switch_segment(
+        s.thread, message_seq_to=state.message_seq_to, chunk_no=prefix[-1].chunk_no,
+        capsule=state.continuity_capsule(8192, 3), revision=state.revision,
+        epoch=meta["epoch"], expected_window_start_seq=int(meta["window_start_seq"]),
+        overlap_turns=overlap_turns,
+    )
+
+
+async def test_prepared_prefix_switch_preserves_entire_tail_and_fixed_capsule():
     s = await system()
     for number in range(4):
         await turn(s, number)
     job = await freeze(s)
     meta = await s.sessions.metadata(s.thread)
     assert meta["archived_seq_to"] == "0" and meta["window_start_seq"] == "1"
-    assert meta["segment_state"] == "FREEZING"
+    assert meta["archive_status"] == "queued" and "segment_state" not in meta
     assert await freeze(s) == job
     assert await s.raw.xlen(s.outbox.STREAM_KEY) == 1
     for number in range(4, 9):
         await turn(s, number)
     await s.manager.process_segment_archive(job)
-    assert (await s.sessions.metadata(s.thread))["segment_state"] == "READY"
+    assert "freeze_job" not in await s.sessions.metadata(s.thread)
     assert len(await s.manager.working_messages(s.thread)) == 18
-    assert await s.sessions.switch_segment(s.thread, overlap_turns=1)
+    assert await switch(s, job)
     assert [m.content for m in await s.manager.working_messages(s.thread)] == [
         text for n in range(3, 9) for text in (f"question {n}", f"answer {n}")
     ]
@@ -127,7 +142,7 @@ async def test_freeze_ready_switch_preserves_entire_tail_and_fixed_capsule():
     ]
     assert len(await s.manager.working_messages(s.thread)) == 14
     await s.manager.process_segment_archive(job)
-    assert (await s.sessions.metadata(s.thread))["segment_state"] == "OPEN"
+    assert "freeze_job" not in await s.sessions.metadata(s.thread)
     assert s.summarizer.summarize.await_count == 1
 
 
@@ -142,7 +157,8 @@ async def test_extraction_failure_keeps_raw_window_and_retries_same_range():
     job = await freeze(s)
     with pytest.raises(RuntimeError, match="retry_pending"):
         await s.manager.process_segment_archive(job)
-    assert (await s.sessions.metadata(s.thread))["segment_state"] == "FREEZING"
+    failed = await s.sessions.metadata(s.thread)
+    assert failed["archive_status"] == "queued" and failed["archived_seq_to"] == "0"
     assert len(await s.manager.working_messages(s.thread)) == 2
     assert (await s.store.get(job["chunk_id"])).archive_status == "summary_unavailable"
     s.summarizer.summarize.return_value = (
@@ -151,7 +167,7 @@ async def test_extraction_failure_keeps_raw_window_and_retries_same_range():
         "complete",
     )
     await s.manager.process_segment_archive(job)
-    assert (await s.sessions.metadata(s.thread))["segment_state"] == "READY"
+    assert "freeze_job" not in await s.sessions.metadata(s.thread)
     assert (await s.store.get(job["chunk_id"])).revision == 2
 
 

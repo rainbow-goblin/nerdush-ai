@@ -452,9 +452,14 @@ class E0Nodes:
                                             delay_seconds=0):
                         pass
                     messages = [
-                        *messages,
+                        # Replace the previous derived repair context. Keep
+                        # user text and tool exchanges intact; only one current
+                        # catalog/error block belongs in this request's loop.
+                        *(message for message in messages if message.additional_kwargs.get(
+                            "nerdush_context") != "answer_repair"),
                         HumanMessage(content=self.settings.e0_declaration.runtime_messages["answer_repair"].format(
-                            errors=error, results=json.dumps(selection_catalog(self.query_service, graph_scope()), ensure_ascii=False))),
+                            errors=error, results=json.dumps(selection_catalog(self.query_service, graph_scope()), ensure_ascii=False)),
+                            additional_kwargs={"derived_context": True, "nerdush_context": "answer_repair"}),
                     ]
         return {
             "draft": draft.model_dump(),

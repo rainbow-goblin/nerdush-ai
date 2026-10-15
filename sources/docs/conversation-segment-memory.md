@@ -1,4 +1,4 @@
-# Conversation continuity v2 (1.1.02)
+# Conversation continuity v2 (1.1.04)
 
 ## Ownership
 
@@ -42,29 +42,42 @@ The current topology resolves them using its own indexes. Reused names without
 strong hardware identity across generations remain unverified. Expired selection
 references require the existing infrastructure acquisition path.
 
-## Freeze, publish and switch
+## Background segments and an independent hot window
 
-1. The distributed session lease covers the actual agent turn. Persisted source
-   messages, UI context, usage, receipt, request marker and outbox jobs commit in
-   one transaction. Stable IDs and a completion marker make retries idempotent.
-2. At the freeze ratio, WATCH/CAS captures the unarchived range and queues its
-   reference in the same transaction. `archived_seq_to` and `window_start_seq`
-   remain unchanged. New turns continue into the canonical transcript.
-3. The worker extracts and saves the passport independently of embeddings, then
-   CAS-advances the archive cursor. Partial extraction stays retryable and cannot
-   authorize a working-window switch. A complete reducer projection publishes a
-   pending capsule/hash/revision and transitions FREEZING → READY.
-4. At the switch ratio, one transaction installs the fixed capsule and moves the
-   working start to the frozen watermark minus complete-turn overlap. Every
-   post-freeze source message remains. The thread ID does not change.
-5. The capsule's bytes remain fixed within the active segment. Query-specific
-   retrieval is separate, marked derived data and bounded. If a complete capsule
-   and retained working history cannot fit, the request fails explicitly and keeps
-   the source history. Critical state exceeding its own capsule budget also fails.
+1. The distributed session lease covers the actual interactive agent turn.
+   Persisted source messages, UI context, usage, receipt and request marker commit
+   atomically. Stable IDs and a completion marker make retries idempotent.
+2. After commit, a best-effort scheduling check selects the oldest complete-turn
+   source range reaching `segment_target_tokens` (15,000). A short WATCH/CAS
+   transaction fixes its boundaries and enqueues its reference in the existing
+   outbox. Preparation repeats this check after a crash or enqueue failure.
+   One pending range reuses its existing job reference; no raw transcript copy is
+   placed in the queue. A single large turn stays whole.
+3. The worker extracts and saves a canonical passport independently of embeddings.
+   Only a complete passport and ordered reducer prefix advance `archived_seq_to`.
+   Its completion clears that job reference and can enqueue the next bounded range
+   from the backlog. It does not move `window_start_seq` or rewrite the active
+   capsule. The archive worker never acquires the interactive session lease.
+4. Several already archived segments remain raw in the hot window. Above the soft
+   `hot_history_target_tokens` target (100,000), or under actual model pressure,
+   inspect complete passports and reduce exactly the prefix chosen for eviction.
+   Prefer the oldest useful boundary that reaches the target. A transaction
+   installs its capsule/hash/revision/covered sequence and advances the window,
+   retaining two complete overlap turns and every later source message.
+5. There is no global FREEZING gate, polling sleep or synchronous model fallback
+   in request preparation or session close. Unready, failed, disabled or unavailable
+   archival processing leaves the raw history active. A failed/oversized capsule
+   defers eviction while the complete input still fits. Crossing the soft history
+   target is not a model-call failure. Actual model-window overflow has the shared
+   budget diagnostic and preserves all source.
 
-The hard ratio permits a short wait for extraction; it never silently drops source
-history. The behavioral prefix remains stable. Cache benefits are validated using
-provider-reported prompt/cached tokens, not promised for every request.
+The capsule remains byte-stable between window switches. Its projection revision
+advances when installed; the full-session reducer revision remains separate.
+Coverage and source-manifest hashes identify each rendered prefix. Query-specific
+retrieval is derived and bounded; automatic retrieval avoids segments already raw
+in the hot window. Exact history tools can still read them explicitly. Answer
+repair replaces its prior derived catalog/error block rather than appending copies.
+Cache benefits are measured with provider-reported prompt/cached tokens.
 
 ## Background work and session lifecycle
 
@@ -84,11 +97,11 @@ last error and last batch statistics. Restart resumes pending stream jobs withou
 resetting history; dead-stream jobs need the explicit recovery described below.
 
 Close atomically seals the source watermark and clears the active pointer. A
-session finalizer waits for a frozen prefix, extracts the sealed tail and reduces
-it. Optional narrative failure does not invalidate an already complete ledger.
-Resume validates the candidate before closing the current session, rehydrates the
-latest complete projection, retains every source message after that projection
-and restores the working window. A delayed finalizer cannot close a resumed session.
+session finalizer waits in the background for a pending prefix, extracts the
+sealed tail in bounded complete-turn ranges and reduces it. Optional narrative failure does not invalidate an already complete ledger.
+Resume validates the candidate before closing the current session and restores its
+committed capsule and working cursor. It retains archived segments that are still
+hot, as well as every unarchived tail message. A delayed finalizer cannot close a resumed session.
 Checkpoint message state is a projection and is repaired from canonical records.
 
 Exhausted retries go to the existing outbox dead stream. After correcting the
@@ -118,8 +131,13 @@ and tool-call pairing; omitted previews never claim full source coverage.
 
 ## Settings and status
 
-The shipped freeze/switch/hard ratios are `0.65 / 0.80 / 0.95`. Relevant settings
-under `agent.conversation_segments.continuity`:
+Under `agent.conversation_segments`, `segment_target_tokens: 15000` and
+`hot_history_target_tokens: 100000` are independent soft source-history targets.
+They do not replace the actual selected model's context budget. Retired settings
+are the model-utilization freeze/switch/hard ratios, `catalog_budget_ratio`,
+`fallback_title_max_chars` and `continuity.hard_wait_seconds`.
+
+Relevant settings under `agent.conversation_segments.continuity`:
 
 | Setting | Default |
 | --- | --- |
@@ -129,12 +147,11 @@ under `agent.conversation_segments.continuity`:
 | max_raw_excerpt_tokens | 4096 |
 | transcript_page_tokens | 4096 |
 | allow_previous_sessions | true |
-| hard_wait_seconds | 2 |
 
 Provider context, static prompt, tool schemas, output reserve, tool reserve and
-safety margin still govern the effective model input. Status reports segment
-state/number, active revision, archived/window/freeze/switch watermarks, extraction
-lag, retrieval counts and existing actual prompt-cache usage.
+safety margin still govern the effective model input. Status reports the open
+segment number, archive-job status, capsule revision, archived/window/coverage
+watermarks, pending age, retrieval counts and actual prompt-cache usage.
 It also reports worker progress and includes failed model-call usage in the
 existing accounting. Input-budget exhaustion has a separate diagnostic and can
 finish from an already-retained infrastructure selection only if the ordinary
@@ -147,6 +164,10 @@ Canonical v2 keys are independent of embedding identity:
 `nerdush:session-passport:v2:<sha256(session_id)>`. Search keys/indexes add the
 embedding suffix; a model change does not orphan the canonical passport.
 The existing session catalogue tracks source threads and segment manifests.
+Upgrading v2 needs no reset or reindex. Pending old v2 archive jobs retain their
+original range and are processed by the same handler. A legacy READY scheduling
+marker is retired without shortening the hot window; its active capsule, if any,
+remains valid. FREEZING is never used as an interactive readiness gate.
 No v1 conversational migration runs. Old active v1 sessions start a fresh v2
 session; old conversation background jobs are retired. v1 archives remain outside
 the v2 runtime until explicitly removed. Preservation mode keeps raw history.
@@ -168,4 +189,4 @@ This command is supplied with the release; publication does not execute a reset.
 
 See [the v2 ownership and lifecycle plan](plans/1.1.01.md),
 [the 1.1.02 recovery and semantics plan](plans/1.1.02.md) and
-[release notes](releases/1.1.02.md).
+[release notes](releases/1.1.04.md).
