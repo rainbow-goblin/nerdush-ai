@@ -1,4 +1,4 @@
-"""Exercise selected monitoring evidence through the real model, formatter and buttons."""
+"""Exercise declared monitoring views through the scripted model cycle and buttons."""
 
 import json
 from datetime import UTC, datetime
@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import ToolMessage
 
 from nerdush.presentation.answer import render_answer
 from nerdush.telegram.handlers import _deliver_reply, reply_page_callback
@@ -16,35 +16,33 @@ from test_telegram_paging import environment
 
 
 class MonitoringModel(ScriptedModel):
-    """Reproduce valid structured drafts which previously lost the problem records."""
+    """Declare row views, evidence-only references or prose without semantic repair."""
 
     mode: str = "selection_fact"
     preserve_columns: bool = False
 
     def _final_message(self, draft):
         ref = draft["presentation"]["result_refs"][0]
-        repaired = any(isinstance(message, HumanMessage) and
-                       "final answer contract failed" in str(message.content)
-                       for message in self._seen[-1])
-        if self.mode == "unreferenced" and not repaired:
+        if self.mode == "unreferenced":
             draft = {"content": {"paragraphs": ["Only the most urgent issues are mentioned."]}}
         else:
             draft = {
                 "content": {"paragraphs": ["Monitoring problems."], "facts": [
                     {"result_ref": ref, "key": "facts.selected_rows", "label": "Active problem records"}]},
-                "presentation": {"kind": "text", "purpose": "diagnosis", "include_rows": False,
+                "presentation": {"kind": "table" if self.mode == "records" else "text",
+                                 "purpose": "diagnosis", "include_rows": self.mode == "records",
                                  "preserve_columns": self.preserve_columns,
-                                 "result_refs": [ref] if self.mode == "hidden_rows" else []},
+                                 "result_refs": [ref] if self.mode in {"hidden_rows", "records"} else []},
             }
         return super()._final_message(draft)
 
 
-@pytest.mark.parametrize("mode", ["selection_fact", "hidden_rows", "unreferenced"])
+@pytest.mark.parametrize("mode", ["records", "selection_fact", "hidden_rows", "unreferenced"])
 @pytest.mark.parametrize("preserve_columns", [False, True])
 @pytest.mark.parametrize("user_text", ["Check for the problems in our company", "Проверь состояние мониторинга"])
 @pytest.mark.parametrize("projection", ["row", "row AS records", "row.host AS host, row.service AS service, "
     "row.state AS state, row.output AS output, row.last_state_change AS last_state_change, row.kind AS kind"])
-async def test_monitoring_cards_remain_paged_after_count_only_or_hidden_row_draft(runtime, mode, user_text, projection, preserve_columns, monkeypatch):
+async def test_monitoring_delivery_honors_declared_rows_without_losing_retained_evidence(runtime, mode, user_text, projection, preserve_columns, monkeypatch):
     agent, _, sessions, service = runtime
     changed = datetime.now(UTC).timestamp() - 20 * 86400
     rows = [{"host_name": f"host-{index:02d}", "description": "hidden-service-name",
@@ -64,15 +62,29 @@ async def test_monitoring_cards_remain_paged_after_count_only_or_hidden_row_draf
     agent.models.instance = model
     agent._agents.clear()
     answer = await agent.respond("monitoring:cards", user_text, request_id="monitoring-cards")
-    assert sum(table.rows for table in answer.tables) == 23 and answer.delivery == "page"
-    assert all(row["plugin_output"] in answer for row in rows)
-    assert len(model._seen) == (3 if mode == "unreferenced" else 2)
-    assert reader.await_count == 2  # one filtered services/hosts acquisition, including repair
+    assert answer.delivery == "page"
+    assert len(model._seen) == 2
+    assert reader.await_count == 2  # one filtered services/hosts acquisition
     payload = json.loads(next(message.content for message in model._seen[1]
                              if isinstance(message, ToolMessage) and message.name == "query_infrastructure"))
     assert payload["preview"]["returned_rows"] == 1 and payload["preview"]["total_rows"] == 23
     assert sessions.append_turn.await_args.args[2] == answer
     assert not service.results and not service.active_scopes
+    archive = await agent.selection_archive.load("monitoring:cards")
+    if mode == "unreferenced":
+        assert answer == "Only the most urgent issues are mentioned."
+        assert not answer.result_refs and not archive
+    else:
+        # Citing a fact or hiding rows preserves the complete source selection
+        # for follow-ups without automatically turning it into a record table.
+        saved = archive["results"][answer.result_refs[0]]
+        assert len(saved["rows"]) == 23
+    if mode != "records":
+        assert not answer.tables
+        assert all(row["plugin_output"] not in answer for row in rows)
+        return
+    assert sum(table.rows for table in answer.tables) == 23
+    assert all(row["plugin_output"] in answer for row in rows)
 
     message, update, context, container, runtime_state = environment()
     message.text = user_text
@@ -134,8 +146,8 @@ def test_record_card_detection_preserves_heterogeneous_or_extra_projections(runt
 
 
 @pytest.mark.parametrize("selected_summary", [False, True])
-def test_selected_records_require_an_explicit_nonempty_summary_to_hide_rows(runtime, selected_summary):
-    """The same selection rule applies outside monitoring and never changes data."""
+def test_hidden_record_view_respects_explicit_summary_selection(runtime, selected_summary):
+    """Rows stay hidden; an explicitly selected summary may still render a table."""
     agent, _, _, service = runtime
     service.begin_scope("selection-view")
     payload = service.retain_report({"rows": [{"evidence": "Complete record evidence"}],
@@ -145,8 +157,8 @@ def test_selected_records_require_an_explicit_nonempty_summary_to_hide_rows(runt
         "presentation": {"include_rows": False, "summary_columns": {"totals": []} if selected_summary else {}}})
     answer = render_answer(draft, service, scope="selection-view", settings=agent.settings.e0.presentation,
                            declaration=agent.settings.e0_declaration)
-    assert ("Complete record evidence" in answer) is not selected_summary
-    assert sum(table.rows for table in answer.tables) == 1
+    assert "Complete record evidence" not in answer
+    assert sum(table.rows for table in answer.tables) == (1 if selected_summary else 0)
     assert "**Records**: 1" in answer
     service.release("selection-view")
 
