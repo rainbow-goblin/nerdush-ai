@@ -157,6 +157,99 @@ def service(environment, settings):
 
 
 @pytest.mark.asyncio
+async def test_generation_failures_follow_query_dependencies_including_empty_inputs(service, environment):
+    """DNS enrichment cannot invalidate unrelated inventory or hide DNS gaps."""
+    snapshot = environment[2]
+    snapshot.source_failures = {'dns': 'resolver timeout'}
+    for query in ("MATCH (h:Host) WHERE h.name='alpha' RETURN h.name AS host",
+                  "MATCH (h:Host) WHERE h.name='missing' RETURN count(h) AS count"):
+        result = await service.query(query, scope='turn')
+        assert result['query_complete'] is True, result['issues']
+        assert not result['issues']
+    dns = await service.query('MATCH (d:DnsResolution) RETURN count(d) AS count', scope='turn')
+    assert dns['rows'] == [{'count': 0}] and dns['query_complete'] is False
+    assert any(issue['source'] == 'dns' for issue in dns['issues'])
+    assert dns['coverage']['objects'] == 'partial'
+    snapshot.source_failures = {'all_services': 'service read failed'}
+    independent = await service.query("MATCH (h:Host) RETURN h.name AS host", scope='turn')
+    assert independent['query_complete'] is True, independent['issues']
+    dependent = await service.query("MATCH (s:Service) RETURN count(s) AS count", scope='turn')
+    assert dependent['query_complete'] is False
+    snapshot.source_failures = {'all_hosts': 'transport unavailable'}
+    hosts = await service.query("MATCH (h:Host) WHERE h.name='missing' RETURN count(h) AS count", scope='turn')
+    assert hosts['query_complete'] is False
+
+
+@pytest.mark.parametrize('indexed', [False, True])
+def test_lldp_diagnostics_follow_traversed_owner_and_keep_zero_match_gaps(environment, indexed):
+    """A successful owner's links do not inherit another owner's unresolved link."""
+    from nerdush.topology2.records import Port, LldpNeighbor
+    from nerdush.topology2.merge import reindex
+    first, second, third = environment[2].hosts.values()
+    first.hardware.ports['a'] = Port(name='a', lldp_neighbors=[LldpNeighbor(system='beta', port='b')])
+    second.hardware.ports['b'] = Port(name='b')
+    third.hardware.ports['c'] = Port(name='c', lldp_neighbors=[LldpNeighbor(system='missing', port='z')])
+    if indexed:
+        reindex(environment[2])
+    query = "MATCH (h:Host)-[:HAS_PORT]->(p:Port)-[:LLDP]->(q:Port) WHERE h.name=$host RETURN p.name AS port,q.name AS peer"
+    good = evaluate(environment, query, {'host': 'alpha'})
+    assert good['rows'] == [{'port': 'a', 'peer': 'b'}]
+    assert not good['issues'] and good['query_complete'] is True
+    gap = evaluate(environment, query, {'host': 'gamma'})
+    assert gap['rows'] == [] and gap['query_complete'] is False
+    assert {issue['host'] for issue in gap['issues']} == {'gamma'}
+
+
+@pytest.mark.asyncio
+async def test_saved_cypher_keeps_generation_and_original_selection_evidence(service, environment):
+    """A local constant projection still depends on its original filtered scope."""
+    old = '2026-10-01T00:00:00+00:00'
+    environment[2].inventory_origins = {('alpha', 'hardware'): {
+        'memory.usable_bytes': {'source': 'ansible_facts', 'attempted_at': old, 'observed_at': old, 'state': 'ok'}}}
+    selected = await service.query('MATCH (h:Host) WHERE h.hardware.memory.usable_bytes>300 RETURN h.name AS host', scope='turn')
+    saved = service.result(selected['result_ref'], scope='turn')
+    again = await service.query('CALL topology.result($ref) YIELD row RETURN 1 AS value',
+                               parameters={'ref': selected['result_ref']}, scope='turn')
+    assert again['generation'] == selected['generation'] == 'g1'
+    assert again['source_dependencies'][0]['generation'] == 'g1'
+    full = service.result(again['result_ref'], scope='turn')
+    ids = full['observations']['selection']['evidence_ids']
+    assert ids and all(key in full['observations']['groups'] for key in ids)
+    assert set(saved['observations']['selection']['evidence_ids']) <= set(ids)
+    assert {full['observations']['groups'][key]['source_observed_at'] for key in ids} == {old}
+
+
+@pytest.mark.asyncio
+async def test_saved_generations_remain_explicit_across_republication_and_joins(service, environment):
+    """A saved selection is not refreshed by publishing a later resident generation."""
+    from nerdush.topology2.repository import ResidentGraph
+    first = await service.query('MATCH (h:Host) RETURN h.name AS host', scope='turn')
+    environment[1]._resident = ResidentGraph(environment[2], 'g2', 'later-publication')
+    second = await service.query('MATCH (h:Host) RETURN h.name AS host', scope='turn')
+    again = await service.query('CALL topology.result($ref) YIELD row RETURN row.host AS host',
+                                parameters={'ref': first['result_ref']}, scope='turn')
+    assert again['generation'] == 'g1'
+    joined = await service.query('CALL topology.result($left) YIELD row AS a CALL topology.result($right) YIELD row AS b WHERE a.host=b.host RETURN a.host AS host',
+                                 parameters={'left': first['result_ref'], 'right': second['result_ref']}, scope='turn')
+    assert 'generation' not in joined
+    assert {item['generation'] for item in joined['source_dependencies']} == {'g1', 'g2'}
+
+
+def test_lldp_incoming_gaps_keep_possible_destination_scope(environment):
+    """Reverse traversal keeps unresolved incoming observations for the queried peer."""
+    from nerdush.topology2.records import Port, LldpNeighbor
+    first, second, third = environment[2].hosts.values()
+    first.hardware.ports['a'] = Port(name='a', lldp_neighbors=[LldpNeighbor(system='beta', port='missing-port')])
+    second.hardware.ports['b'] = Port(name='b')
+    third.hardware.ports['c'] = Port(name='c')
+    query = "MATCH (h:Host)-[:HAS_PORT]->(p:Port)<-[:LLDP]-(q:Port) WHERE h.name=$host RETURN count(q) AS count"
+    gap = evaluate(environment, query, {'host': 'beta'})
+    assert gap['rows'] == [{'count': 0}] and gap['query_complete'] is False
+    unrelated = evaluate(environment, query, {'host': 'gamma'})
+    assert unrelated['rows'] == [{'count': 0}] and unrelated['query_complete'] is True
+
+
+@pytest.mark.asyncio
 async def test_public_population_and_complete_retained_result(service):
     result = await service.query("MATCH (h:Host) RETURN h.name AS host ORDER BY host", scope="turn")
     assert result["execution_status"] == "complete", result

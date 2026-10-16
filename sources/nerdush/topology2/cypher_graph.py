@@ -167,6 +167,7 @@ class GraphView:
         self.snapshot, self.schema, self.budget = snapshot, schema, budget
         self.nodes, self.labels, self.outgoing, self.incoming = {}, {}, {}, {}
         self.issues, self.metrics, self._lldp_ready = [], {"indexed_fields": [], "label_access": {}}, False
+        self._reference_issues = {}
         self.root = self.node("Snapshot", snapshot, (), None, "", None)
 
     def node(self, kind, value, uid, key=None, path="", host=None, origin=None):
@@ -481,10 +482,17 @@ class GraphView:
                     if len(peers) == 1 and len(peers_ports) == 1:
                         self.edge(port, peers_ports[0], kind, index, plain(observed))
                     else:
-                        self.issues.append({"source": "topology", "code": "unresolved_lldp_peer", "stage": "resolve",
+                        issue = {"source": "topology", "code": "unresolved_lldp_peer", "stage": "resolve",
                                             "message": "LLDP observation has no unique registered host and port",
                                             "host": member(host.value, "name"), "port": member(port.value, "name"), "label": label,
-                                            "observation": plain(observed)})
+                                             "observation": plain(observed)}
+                        self._reference_issues.setdefault((port.uid, "out"), []).append(issue)
+                        # An unresolved incoming observation can affect a query
+                        # starting at its possible destination as well.
+                        possible = peers_ports or [candidate for peer in peers for candidate in ports.get(peer, ())]
+                        for candidate in possible:
+                            self.budget.check()
+                            self._reference_issues.setdefault((candidate.uid, "in"), []).append(issue)
 
     def neighbors(self, node, kinds, direction):
         """Return directed adjacency; reverse containment is built once per type."""
@@ -495,6 +503,12 @@ class GraphView:
                 raise QueryError(f"unknown_relationship_type: {kind}")
             if kind in {"LLDP", "IN_SUBNET"}:
                 self._references(kind, node.kind)
+            if kind == "LLDP":
+                for side in ("out", "in"):
+                    if direction != ("in" if side == "out" else "out"):
+                        for issue in self._reference_issues.get((node.uid, side), ()):
+                            if issue not in self.issues:
+                                self.issues.append(issue)
             if direction != "in":
                 result.extend((rel, rel.end) for rel in self.containment(node, kind))
             if direction != "out":

@@ -88,9 +88,29 @@ def _rows(payload: dict, spec: dict, source_spec: dict) -> list[tuple[str, dict]
             if isinstance(value, dict) else []
     if mode == "interfaces":
         result = []
-        for name in payload.get("ansible_interfaces", []):
-            row = payload.get("ansible_" + str(name).replace("-", "_"))
+        address_only_fields = set(spec.get("address_only_fields", []))
+        records = [(str(name), payload.get("ansible_" + str(name).replace("-", "_")))
+                   for name in payload.get("ansible_interfaces", [])]
+        address_owners = {}
+        for name, row in records:
+            if isinstance(row, dict) and set(row) - address_only_fields:
+                addresses, _ = _addresses(row)
+                for ip, value in addresses.items():
+                    address_owners.setdefault((ip, value["prefix"]), set()).add(name)
+        for name, row in records:
             if isinstance(row, dict):
+                if row and set(row) <= address_only_fields:
+                    addresses, issues = _addresses(row)
+                    owners = set()
+                    if addresses and not issues:
+                        owners = set.intersection(*(address_owners.get((ip, value["prefix"]), set())
+                                                    for ip, value in addresses.items()))
+                    if len(owners) == 1:
+                        # The full source record already carries every exact
+                        # address/prefix. Keep this redundant address-only fact
+                        # in sources.raw without inventing another interface or
+                        # inferring identity from a label suffix/shared MAC.
+                        continue
                 row = {**row, "name": str(name), "physical_evidence": bool(row.get("pciid") or row.get("physical_evidence"))}
                 result.append((str(name), row))
         return result

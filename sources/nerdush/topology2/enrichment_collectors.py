@@ -55,6 +55,11 @@ def load_standard(path: str, declaration) -> dict:
                 "record", "map", "interfaces", "rows", "modules", "chassis", "root_mount", "lldp",
             }:
                 raise ValueError(f"{source}: unsupported projection mode")
+            if "address_only_fields" in projection and (
+                    projection.get("mode") != "interfaces" or not isinstance(projection["address_only_fields"], list)
+                    or not projection["address_only_fields"]
+                    or any(not isinstance(name, str) or not name for name in projection["address_only_fields"])):
+                raise ValueError(f"{source}: invalid address-only interface fields")
             selection = projection.get("select")
             if selection is not None and (not isinstance(selection, dict)
                     or set(selection) != {"field", "values"}

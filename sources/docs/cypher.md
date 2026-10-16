@@ -28,6 +28,21 @@ The compatibility `query_complete` flag still includes quality/completeness
 checks and can be false for a successfully executed query. Source acquisition
 failures remain explicit; hard execution bounds fail rather than discard rows.
 
+Generation acquisition failures are selected from the query's actual read and
+population dependencies, including predicates and empty inputs. Collection
+dependencies come from the existing query catalogue; source-owned record kinds
+declare their source in `schema.yml`. An unrelated DNS enrichment failure does
+not invalidate a hardware/name selection. A DNS selection still reports its DNS
+gap, even when it returns zero rows. Unknown failure scopes remain conservative.
+LLDP diagnostics belong to traversed endpoints and possible incoming peers;
+resolving the generation's adjacency does not attach unrelated owners' issues.
+
+Network adapter queries correlate `Port` and `Interface` under the same `Host`
+using their exact canonical `.key`, with an optional L3 match. Display names and
+MACs are not unique keys. `Port` supplies MTU/driver; `Interface` supplies address
+and prefix evidence. The executable adapter example is maintained only in the
+tool contract below. Routes, configured DNS and LLDP use their own row entities.
+
 Schema version 15 declares enum `unknown_values`, currently `unknown` for
 `Host.machine_type` and `Host.platform`. Field counts report `present`,
 `missing` and `uncertain`, with `known = present - uncertain` and
@@ -118,6 +133,14 @@ continues to return the original shape. For a grouped overview,
 original records without source acquisition. Unknown options, non-boolean
 option values and Details on a selection without embedded originals fail
 explicitly. Grouping a limited selection does not establish a global count.
+
+Cypher saved-result transformations preserve original selection evidence,
+coverage, limits and generation in their existing source dependencies. A single
+input generation remains exposed at the result level even after the repository
+publishes a newer generation. Combining different generations keeps each input's
+generation explicit without claiming one common generation. Query execution or
+table formatting does not refresh observations or fill fields omitted by an
+earlier selection; select missing resident fields before presenting them.
 
 ## Local saved-result combinations
 

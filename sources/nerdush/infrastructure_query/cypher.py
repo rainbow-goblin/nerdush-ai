@@ -358,28 +358,39 @@ class CypherRequest:
             for source in item.get("source_attempts", []))) or (["resident"] if self.uses_resident else [])
         result["source_backed"] = self.uses_resident or any(
             item.get("source_backed", bool(item.get("source_attempts"))) for item in self.inputs)
-        result["source_dependencies"] = [{"result_ref": item.get("result_ref", item.get("source_result_ref")), "source": item.get("source")}
-                                         for item in self.inputs]
+        result["source_dependencies"] = [
+            {**{key: deepcopy(item[key]) for key in ("source", "generation", "collected_at", "observed_at", "static_cache")
+                if key in item}, "result_ref": item.get("result_ref", item.get("source_result_ref"))}
+            for item in self.inputs]
         result["metric_coverage"] = {host: metrics for item in self.inputs for host, metrics in item.get("metric_coverage", {}).items()}
         if any(item.get("selection_reuse") for item in self.inputs):
             result["selection_reuse"] = {"kind": "session"}
+        generations = {item["generation"] for item in self.inputs if item.get("generation")}
         if self.resident and self.uses_resident:
-            result["generation"] = self.resident.generation
-            failures = getattr(self.resident.snapshot, "source_failures", {})
-            for source, failure in failures.items():
-                result["issues"].append({"source": source, "code": "retained_source_failure", "message": str(failure)})
+            generations.add(self.resident.generation)
+            failures = self.source_failures(executor)
+            result["issues"].extend(failures)
+            if failures:
+                result["coverage"]["objects"] = "partial"
+        if len(generations) == 1:
+            result["generation"] = next(iter(generations))
+        if self.inputs and not self.uses_resident:
+            for key in ("collected_at", "observed_at", "static_cache"):
+                if key in self.inputs[0] and all(item.get(key) == self.inputs[0][key] for item in self.inputs):
+                    result[key] = deepcopy(self.inputs[0][key])
         for item in self.inputs:
             result["issues"].extend(item.get("issues", []))
             result["selection_limited"] = result["selection_limited"] or bool(item.get("selection_limited"))
             for dimension in ("objects", "fields", "predicates"):
                 if item.get("coverage", {}).get(dimension) != "complete":
                     result["coverage"][dimension] = "partial"
-        if result["issues"] or any(result["coverage"][key] != "complete" for key in ("objects", "fields", "predicates")):
+        if (result["issues"] or any(item.get("query_complete") is False for item in self.inputs)
+                or any(result["coverage"][key] != "complete" for key in ("objects", "fields", "predicates"))):
             result["query_complete"] = False
         if any(item.get("execution_status") in {"failed", "partial"} for item in self.inputs):
             result["execution_status"] = "partial"
         result = normalize_result(result, self.service.graph.observation_policy)
-        self.evidence(result, frames)
+        self.evidence(result, frames, executor.dependency_reads)
         if self.catalog_result is not None:
             result["catalog"] = self.catalog_result
         if len(self.inputs) == 1 and self.inputs[0].get("counts") and "kind" in result["columns"]:
@@ -394,7 +405,64 @@ class CypherRequest:
                 result["counts"], result["filters"] = original["counts"], original.get("filters", {})
         return result
 
-    def evidence(self, result, frames):
+    def source_failures(self, executor):
+        """Select acquisition failures from declared paths and actual operands.
+
+        Label dependencies also cover empty populations and failed predicates;
+        successful output rows alone cannot prove acquisition completeness.
+        The existing catalogue remains authoritative for collection queries.
+        """
+        failures = getattr(self.resident.snapshot, "source_failures", {})
+        if not failures:
+            return []
+        catalogue = self.service.graph.repository.reader.catalogue
+        sources, paths = set(), set()
+        host_scope = False
+        for label in executor.scanned_labels:
+            if label == "*":
+                host_scope = True
+                paths.add("")
+                sources.update(spec.get("source") for spec in self.schema.kinds.values())
+                continue
+            sources.add(self.schema.kinds.get(label, {}).get("source"))
+            locations, _ = self.view.label_paths(label, True)
+            for path in locations or ():
+                if path == "hosts" or path.startswith("hosts."):
+                    host_scope = True
+                    if path != "hosts":
+                        paths.add(path.removeprefix("hosts."))
+        for node, field in executor.dependency_reads:
+            if node.origin is not None:
+                continue
+            spec = self.schema.kinds.get(node.kind, {})
+            sources.add(spec.get("source"))
+            field_spec = spec.get("fields", {}).get(field, {})
+            declared = field_spec.get("type", "").removesuffix("?")
+            from nerdush.topology2.query_schema import collection_type
+            child = collection_type(declared)
+            if (child[1] if child else declared) == "Host":
+                host_scope = True
+            sources.add(self.schema.kinds.get(child[1] if child else declared, {}).get("source"))
+            for _, path in self.view.canonical_origins(node, field):
+                host_scope = True
+                paths.add(path)
+        queries = {spec["query"] for path, spec in catalogue.document.get("paths", {}).items()
+                   if any(not path or not selected or path == selected or path.startswith(selected + ".")
+                          or selected.startswith(path + ".") for selected in paths)}
+        if host_scope:
+            queries.update(spec["query"] for spec in catalogue.collection.values() if spec["required"])
+        known = set(catalogue.queries) | {spec.get("source") for spec in self.schema.kinds.values()}
+        result = []
+        for source, failure in failures.items():
+            role = source.split(":", 1)[0]
+            query = catalogue.collection.get(role, {}).get("query", source)
+            # An unknown failure scope remains conservative until its producer
+            # declares it; do not silently certify incomplete source data.
+            if source in sources or query in queries or query not in known:
+                result.append({"source": source, "code": "retained_source_failure", "message": str(failure)})
+        return result
+
+    def evidence(self, result, frames, dependency_reads=()):
         """Preserve every operand's origin through filtering, joining and aggregation."""
         observations = result["observations"]
         observations.setdefault("row_overrides", {})
@@ -425,7 +493,9 @@ class CypherRequest:
                             base += "." + branch
                         for leaf, origin in origins_mapping(coverage.origins).items():
                             origins.setdefault(host.name, {})[f"{base}.{leaf}".strip(".")] = origin
-        static_cells, selection_ids = {}, []
+        static_cells = {}
+        selection_ids = [reference for item in self.inputs
+                         for reference in item.get("observations", {}).get("selection", {}).get("evidence_ids", [])]
 
         def references(reads):
             """Resolve external cell evidence and resident leaf contributions."""
@@ -457,6 +527,15 @@ class CypherRequest:
                                 retained[repr(contribution)] = contribution
             return list(dict.fromkeys(ids)), list(retained.values())
 
+        ids, retained = references(dependency_reads)
+        selection_ids.extend(ids)
+        if retained:
+            # Reuse the existing attachment contract to retain predicate and
+            # zero-row evidence without fabricating an output record.
+            selection_result = {"observations": {"groups": {}, "row_overrides": {}}}
+            attach(selection_result, self.service.graph.observation_policy, {"0": {"selection": retained}})
+            observations["groups"].update(selection_result["observations"]["groups"])
+            selection_ids.extend(selection_result["observations"]["row_overrides"]["0"]["cells"]["selection"]["evidence_ids"])
         for index, frame in enumerate(frames):
             for column, reads in frame.reads.items():
                 ids, retained = references(reads)

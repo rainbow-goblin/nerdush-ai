@@ -403,6 +403,7 @@ class Executor:
         self.unknown_operands = 0
         self.aggregate_coverage = {}
         self._matched_frames = []
+        self.dependency_reads, self.scanned_labels = set(), set()
 
     def evaluate(self, expr, frame, group=None):
         """Evaluate pure expressions with explicit null and type semantics."""
@@ -753,6 +754,7 @@ class Executor:
         self.current_reads = []
         value = self.evaluate(expr, frame, group)
         reads = list(dict.fromkeys(self.current_reads))
+        self.dependency_reads.update(reads)
         self.current_reads = previous
         return value, reads
 
@@ -817,6 +819,7 @@ class Executor:
         for key, expression in pattern.properties:
             wanted = self.evaluate(expression, frame)
             value = self.graph.property(node, key)
+            self.dependency_reads.add((node, key))
             if value is None or wanted is None or value != wanted:
                 return False
         return True
@@ -825,6 +828,7 @@ class Executor:
         """Use property postings before scanning rows when equality is indexable."""
         if pattern.name in frame.values:
             return [frame.values[pattern.name]]
+        self.scanned_labels.update(pattern.labels or ("*",))
         candidates = self.graph.scan(pattern.labels[0] if pattern.labels else None)
         constraints = [(key, expression, False) for key, expression in pattern.properties]
         def equalities(expr):
@@ -883,9 +887,27 @@ class Executor:
         """Enumerate complete pattern matches with relationship-unique paths."""
         first = pattern.nodes[0]
         results = []
+        def rejected(row, expression):
+            """Push down only fully bound conjuncts; retain unknown predicate inputs.
+
+            This is an execution optimization over the supplied expression,
+            independent of domain, names and the model's interpretation.
+            """
+            if expression is None:
+                return False
+            if expression.op == "binary" and expression.value == "AND":
+                return any(rejected(row, item) for item in expression.args)
+            nodes = tuple(walk(expression))
+            if any(item.op in {"exists", "aggregate"} or
+                   item.op == "variable" and item.value not in row.values for item in nodes):
+                return False
+            return self.measured(expression, row)[0] is False
+
         def advance(position, current, row, nodes, rels, used):
             """Expand adjacency with an explicit work deadline and no silent quota."""
             self.budget.check()
+            if rejected(row, predicate):
+                return
             if position == len(pattern.relationships):
                 if pattern.name:
                     row = row.bind(pattern.name, GraphPath(tuple(nodes), tuple(rels)))

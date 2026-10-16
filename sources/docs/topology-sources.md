@@ -80,6 +80,15 @@ issues with their owning source; it does not recount mirrored patch issues.
 Acquisition failures remain in `source_failures`, and required missing canonical
 fields remain in `quality.missing_fields`.
 
+Ansible's interface projection declares `address_only_fields` for supplemental
+address records. If such a row contains only valid address/prefix facts already
+present on exactly one full source interface, it remains in `sources.raw` rather
+than becoming a second canonical interface. Names, suffixes and shared MACs do
+not determine ownership. Unmatched, ambiguous, conflicting or independently
+described rows remain separate observations. This normalization applies on the
+next normal graph build; upgrading does not recollect or mutate the published
+generation.
+
 ## Live data
 
 Live is a virtual graph view, including `host.live`, `service.live` and declared

@@ -1499,7 +1499,7 @@ kinds:
       behavior: component_live
 
   Port:
-    description: "Hardware port inventory with LLDP observations; Live may bind to a Checkmk interface service."
+    description: "Hardware port inventory with MTU, driver, capacity and LLDP observations. Correlate to L3 Interface by the same Host and exact virtual .key; display names/MACs can repeat. Retain ports without addresses. Live may bind to a Checkmk interface service."
     fields:
       snmp_type: {type: int, description: "Reported IANA ifType used as classification evidence."}
       name:              {type: str, description: "Name identifying this object in its containing graph branch."}
@@ -1665,7 +1665,7 @@ kinds:
       mutable: true
 
   Interface:
-    description: "L3 interface inventory with addresses and optional subnet reference; separate from a hardware port."
+    description: "L3 interface inventory with addresses and optional subnet reference; separate from a hardware Port, which holds MTU/driver. Corresponding source observations share the same Host and virtual .key. Names/MACs alone do not establish identity; address-only observations are not additional physical adapters."
     fields:
       snmp_type: {type: int, description: "Reported IANA ifType used as classification evidence."}
       name:              {type: str, description: "Name identifying this object in its containing graph branch."}
@@ -3327,6 +3327,7 @@ kinds:
       forward_confirmed: {type: bool, description: "For PTR only: whether a forward query through the same resolver includes the original IP. Unknown means the confirmation was unavailable."}
 
   DnsLookup:
+    source: dns
     description: "One DNS question through one configured resolver, preserving its view and acquisition outcome."
     fields:
       query_name: {type: str, description: "Normalized requested name or IP; PTR converts an IP into the reverse namespace on the wire."}
@@ -3351,6 +3352,7 @@ kinds:
       path: {type: text, description: "Exact path to the candidate in the retained graph/source payload."}
 
   DnsResolution:
+    source: dns
     description: "Cross-source DNS association with existing graph assets; DNS alone cannot create or merge a Host."
     fields:
       target: {type: str, description: "Normalized candidate name or IP discovered from inventory or DNS."}
@@ -3363,6 +3365,7 @@ kinds:
       issues: {type: 'list[str]', default: [], description: "Acquisition, ambiguity, discovery or cross-check limits; no silent completeness claim."}
 
   DnsNameBinding:
+    source: dns
     description: "A DNS name associated with one existing asset through uniquely owned observed IPs; virtual key is the DNS name."
     fields:
       addresses: {type: 'list[ip]', default: [], description: "Forward answer addresses, each uniquely owned by this same existing asset."}

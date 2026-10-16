@@ -60,6 +60,40 @@ def test_source_address_gap_does_not_poison_physical_port_coverage():
     assert observations['hardware.ports'].state == 'ok'
 
 
+@pytest.mark.parametrize('ambiguous', [False, True])
+def test_address_only_duplicates_require_one_exact_owner_and_preserve_raw(ambiguous):
+    """Repeated address evidence is not another NIC; shared ownership stays unknown."""
+    secondary = {'address': '192.0.2.20', 'prefix': '24'}
+    full = {'device': 'eth0', 'pciid': '0000:01:00.0', 'module': 'virtio_net',
+            'ipv4_secondaries': [secondary], 'mtu': 1500}
+    payload = {'ansible_interfaces': ['eth0', 'arbitrary_label'], 'ansible_eth0': full,
+               'ansible_arbitrary_label': {'ipv4_secondaries': [secondary]}}
+    if ambiguous:
+        payload['ansible_interfaces'].append('eth1')
+        payload['ansible_eth1'] = {**full, 'device': 'eth1', 'pciid': '0000:02:00.0'}
+    before = deepcopy(payload)
+    observations = {o.path: o for o in project('ansible_facts', payload, STANDARD, SCHEMA,
+                    platform='linux', observed_at='2026-10-09T00:00:00Z')}
+    interfaces = observations['network'].value['interfaces']
+    assert ('arbitrary_label' in interfaces) is ambiguous
+    assert interfaces['eth0']['addresses'] == {'192.0.2.20': {'prefix': 24, 'dns_names': []}}
+    assert len(observations['hardware.ports'].value) == (2 if ambiguous else 1)
+    raw = capture('ansible_facts', payload, SCHEMA, '2026-10-09T00:00:00Z', standard=STANDARD)
+    assert 'ansible_arbitrary_label' in raw['objects']
+    assert payload == before
+
+
+@pytest.mark.parametrize('extra', [{'device': 'different'}, {'mtu': 1500}, {'ipv4_secondaries': [{'address': '192.0.2.20', 'prefix': '25'}]}])
+def test_distinct_or_conflicting_address_records_are_not_suppressed(extra):
+    address = {'address': '192.0.2.20', 'prefix': '24'}
+    payload = {'ansible_interfaces': ['eth0', 'eth0_0'],
+               'ansible_eth0': {'device': 'eth0', 'ipv4_secondaries': [address]},
+               'ansible_eth0_0': {'ipv4_secondaries': [address], **extra}}
+    observations = {o.path: o for o in project('ansible_facts', payload, STANDARD, SCHEMA,
+                    platform='linux', observed_at='2026-10-09T00:00:00Z')}
+    assert len(observations['network'].value['interfaces']) == 2
+
+
 @pytest.mark.parametrize('left,right,path,same', [
     (UUID, OTHER_ORDER, 'hardware.server.product_uuid', True),
     (UUID, '84cbee16-2df4-4379-9aa7-a949b150c4e8', 'hardware.server.product_uuid', False),

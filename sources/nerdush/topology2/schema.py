@@ -126,6 +126,8 @@ class Declaration:
                 if not isinstance(dependencies, list) or any(name not in kinds[owner]["fields"] and name != "key" for name in dependencies):
                     raise SchemaError(f"{owner}.{field}: invalid query alias dependencies")
         for name, kind in kinds.items():
+            if "source" in kind and (not isinstance(kind["source"], str) or not kind["source"].strip()):
+                raise SchemaError(f"{name}: source must be nonempty text")
             fields = kind.get("fields")
             if not isinstance(fields, dict):
                 raise SchemaError(f"{name}: no fields")

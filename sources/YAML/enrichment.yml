@@ -83,7 +83,7 @@ sources:
       hardware.gpus: {kind: Gpu, profile: ansible.gpu, mode: rows, from: ansible_gpus, key: pci_address}
       os: {kind: Os, profile: ansible.os}
       hardware.disks: {kind: Disk, profile: ansible.disk, mode: map, from: ansible_devices}
-      network.interfaces: {kind: Interface, profile: ansible.interface, mode: interfaces}
+      network.interfaces: {kind: Interface, profile: ansible.interface, mode: interfaces, address_only_fields: [ipv4_secondaries]}
       network: {kind: NetworkSection, profile: ansible.network, from: ansible_dns}
       storage.system_disk: {kind: SystemDisk, profile: inventory.root_mount, mode: root_mount, from: ansible_mounts}
       storage.mounts: {kind: Mount, profile: ansible.mount, mode: rows, from: ansible_mounts, key: mount, select: {field: fstype, values: [nfs, nfs4, cifs, smbfs]}}
