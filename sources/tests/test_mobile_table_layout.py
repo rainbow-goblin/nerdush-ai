@@ -24,7 +24,7 @@ def test_model_authored_problem_table_has_no_service_column_or_text_state():
     text = "| State | Host | Service | Details |\n|---|---|---|---|\n| CRIT | node2 | HTTPS Airflow | HTTP 502 Bad Gateway |\n| WARN | node3 | Filesystem / | Used 87% |"
     pending = reply(text)
     rendered = "\n".join(p.text for p in pending.pages(None))
-    assert "> 🔴 **node2**" in rendered and "> 🟡 **node3**" in rendered
+    assert "🔴 **node2**" in rendered and "🟡 **node3**" in rendered
     assert "HTTP 502 Bad Gateway" in rendered and "Used 87%" in rendered
     assert "Service" not in rendered and "HTTPS Airflow" not in rendered
     assert "CRIT" not in rendered and "WARN" not in rendered and "```" not in rendered
@@ -39,7 +39,7 @@ async def test_raw_model_table_is_formatted_at_actual_telegram_send_boundary():
         1000,
     )
     sent = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
-    assert "<blockquote>" in sent and "🔴" in sent and "HTTP 502" in sent
+    assert "<blockquote>" not in sent and "🔴" in sent and "HTTP 502" in sent
     assert "Airflow" not in sent and "CRIT" not in sent
 
 
@@ -72,7 +72,7 @@ def test_mixed_problems_and_healthy_checks_keep_source_order_and_exact_paging():
 def test_localized_headers_and_numeric_service_states_follow_same_policy():
     text = "| Статус | Хост | Сервис | Подробности |\n|---|---|---|---|\n| 2 | node2 | Disk | Полный текст |\n| 1 | node3 | Memory | Предупреждение |"
     output = "\n".join(p.text for p in reply(text).pages(None))
-    assert "> 🔴 **node2**" in output and "> 🟡 **node3**" in output
+    assert "🔴 **node2**" in output and "🟡 **node3**" in output
     assert "Полный текст" in output and "Сервис" not in output
 
 
@@ -86,7 +86,7 @@ def test_valid_markdown_without_outer_pipes_uses_same_formatting():
     text = "State | Host | Service | Details\n--- | --- | --- | ---\nCRIT | node2 | Airflow | HTTP 502"
     pending = reply(text)
     output = pending.pages(None)[0].text
-    assert pending.tabular and "> 🔴 **node2**" in output
+    assert pending.tabular and "🔴 **node2**" in output
     assert "HTTP 502" in output and "Airflow" not in output
 
 
@@ -119,7 +119,7 @@ async def test_host_reachability_returns_one_state_without_hardware_query():
         draft, service, scope="turn", settings=PresentationSettings()
     )
     output = "\n".join(p.text for p in reply(rendered).pages(None))
-    assert output.startswith("> 🟢 **node2**") and "0.078ms" in output
+    assert output.startswith("🟢 **node2**") and "0.078ms" in output
     assert "RAM" not in output and "CPU" not in output and "not reported" not in output
     query.assert_not_awaited()
     live.assert_awaited_once()

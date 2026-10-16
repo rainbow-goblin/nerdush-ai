@@ -100,6 +100,7 @@ def render_mobile_table(
     *,
     formats: MessageFormats,
     chunk_size: int,
+    preserve_columns: bool = False,
 ) -> list[str]:
     """Normalize raw model tables and bot-generated tables at the delivery boundary."""
     roles = [formats.column_role(header) for header in headers]
@@ -178,12 +179,13 @@ def render_mobile_table(
         for i, value in enumerate(row):
             if i in {identity_index, state_index, age_index}:
                 continue
-            if monitoring and roles[i] == "service":
+            if monitoring and roles[i] == "service" and not preserve_columns:
                 continue
             if (
                 monitoring
                 and roles[i] == "details"
                 and formats.monitoring.include_service
+                and not preserve_columns
                 and service_index is not None
             ):
                 service = row[service_index]

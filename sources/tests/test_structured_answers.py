@@ -110,7 +110,7 @@ async def test_explicit_all_delivers_78_rows_across_batches_without_repeating_pa
     sent = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
     assert "node-77" in sent and "78" in sent
     assert (
-        "Show all" not in sent and runtime.pending_reply("telegram:123:0:456") is None
+        "Show all" not in sent and runtime.pending_reply("telegram:123:0:456").complete
     )
 
 
@@ -123,6 +123,8 @@ async def test_large_explicit_all_request_completes_without_another_delivery_cho
     assert await _deliver_reply(
         update, context=context, container=container, text=answer
     )
-    assert runtime.pending_reply("telegram:123:0:456") is None
+    assert runtime.pending_reply("telegram:123:0:456").complete
     assert "node-1000" in "\n".join(call.args[0] for call in message.reply_text.await_args_list)
     assert "Show all" not in message.reply_text.await_args.args[0]
+    buttons = message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0]
+    assert len(buttons) == 1 and buttons[0].callback_data.endswith(":blocks")

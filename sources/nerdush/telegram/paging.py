@@ -758,7 +758,8 @@ class PendingReply:
             headers = [unit.headers[i] for i in columns]
             rows = [[item.row[i] for i in columns] for item in self.units[position:end]]
             if self.view_mode == "blocks":
-                pieces = render_mobile_table(headers, rows, formats=self.formats, chunk_size=self.chunk_size)
+                pieces = render_mobile_table(headers, rows, formats=self.formats,
+                                             chunk_size=self.chunk_size, preserve_columns=True)
                 pages.extend(Page(piece, end if i == len(pieces) - 1 else position)
                              for i, piece in enumerate(pieces))
             else:

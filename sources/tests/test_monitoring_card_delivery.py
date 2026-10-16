@@ -92,30 +92,55 @@ async def test_monitoring_delivery_honors_declared_rows_without_losing_retained_
     pending = runtime_state.pending_reply("telegram:123:0:456")
     assert (pending.total, pending.shown, pending.remaining) == (23, 10, 13)
     sent = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
-    assert "<blockquote>" in sent and "🔴" in sent and "🟡" in sent
-    assert "<b>host-00</b>" in sent and "20d" in sent
+    assert "<blockquote>" not in sent and "<pre><code>" in sent
+    assert "🔴" in sent and "🟡" in sent and "host-00" in sent and "20d" in sent
     assert "Complete detail 09" in sent and "Complete detail 10" not in sent
-    assert "hidden-service-name" not in sent and "```" not in sent
+    assert "hidden-service-name" in sent
     buttons = message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0]
-    assert len(buttons) == 2
+    assert len(buttons) == 3 and buttons[2].callback_data.endswith(":blocks")
 
-    # Use the actual next/all callback data emitted by the first page. Source
-    # evidence has already been released; delivery must use retained rows only.
-    query = SimpleNamespace(data=buttons[0].callback_data, answer=AsyncMock(),
+    # Switch the current row range before continuing it. Both representations
+    # keep the selected service field after the infrastructure scope is released.
+    query = SimpleNamespace(data=buttons[2].callback_data, answer=AsyncMock(),
                             edit_message_reply_markup=AsyncMock(), message=message)
     update.callback_query = query
     message.reply_text.reset_mock()
     await reply_page_callback(update, context)
+    sent = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    assert "<blockquote>" not in sent and "<pre>" not in sent
+    assert "<b>host-00</b>" in sent and "20d" in sent
+    assert "hidden-service-name" in sent and "Complete detail 09" in sent
+    assert "Complete detail 10" not in sent and pending.shown == 10
+    assert pending.view_mode == "blocks"
+
+    buttons = message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0]
+    query.data = buttons[0].callback_data
+    message.reply_text.reset_mock()
+    await reply_page_callback(update, context)
     assert (pending.shown, pending.remaining) == (20, 3)
     sent = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    assert "<pre>" not in sent and "<blockquote>" not in sent
     assert "Complete detail 10" in sent and "Complete detail 19" in sent
-    assert "Complete detail 20" not in sent
+    assert "Complete detail 20" not in sent and "hidden-service-name" in sent
+
+    buttons = message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0]
+    query.data = buttons[2].callback_data
+    message.reply_text.reset_mock()
+    await reply_page_callback(update, context)
+    sent = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+    assert "<pre><code>" in sent and "Complete detail 10" in sent
+    assert "Complete detail 19" in sent and "Complete detail 20" not in sent
+    assert pending.shown == 20 and pending.view_mode == "table"
+
+    buttons = message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0]
     query.data = buttons[1].callback_data
     message.reply_text.reset_mock()
     await reply_page_callback(update, context)
     sent = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
-    assert "Complete detail 22" in sent and pending.complete
-    assert runtime_state.pending_reply("telegram:123:0:456") is None
+    assert "<pre><code>" in sent and "Complete detail 22" in sent and pending.complete
+    assert runtime_state.pending_reply("telegram:123:0:456") is pending
+    buttons = message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0]
+    assert len(buttons) == 1 and buttons[0].callback_data.endswith(":blocks")
     assert reader.await_count == 2
     container.agent.respond.assert_not_awaited()
 
