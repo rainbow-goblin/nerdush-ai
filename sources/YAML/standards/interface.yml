@@ -286,6 +286,10 @@ schemas:
         type: string
         enum: display_unit
         nullable: true
+      compact:
+        type: boolean
+        nullable: true
+        description: False marks a supplementary display column that may be omitted when the full table exceeds the delivery width. True or null retains this column in the compact table. Source values remain retained; no domain or question classification is performed.
   GroupAggregate:
     extends: Column
     fields:

@@ -127,7 +127,8 @@ async def test_comparison_resolves_aliases_and_selects_both_hosts_before_calcula
     )
     query = service.calls[0][0]
     assert 'WHERE h.name IN ["node1", "node2"]' in query
-    assert "h.hardware.cpu.sockets * h.hardware.cpu.cores_per_socket AS cpu_cores" in query
+    assert "h.hardware.cpu.vcpus AS vcpus" in query
+    assert "AS cpu_cores" not in query and "AS cpu_threads" not in query
     assert "state" in query
     assert draft["presentation"]["purpose"] == "comparison"
 
@@ -263,7 +264,8 @@ async def test_real_engine_comparison_keeps_full_scoped_selection_and_computes_r
     assert draft.presentation.result_refs, draft.content.caveats
     full = service.result(draft.presentation.result_refs[0], scope="owner")
     assert [row["host"] for row in full["rows"]] == ["node1", "node2"]
-    assert all(row["cpu_cores"] == 16 and row["cpu_threads"] == 32 for row in full["rows"])
+    assert all(row["vcpus"] == 32 for row in full["rows"])
+    assert all("cpu_cores" not in row and "cpu_threads" not in row for row in full["rows"])
     if with_live:
         assert all(row["state"] == 0 for row in full["rows"])
     else:

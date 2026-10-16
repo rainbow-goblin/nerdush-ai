@@ -108,7 +108,7 @@ async def materialize_groupings(service, draft, *, scope):
         column_type = service.standard.models["Column"]
         presentation.result_columns.pop(reference, None)
         presentation.result_columns[selected] = [column_type(key=column.key, label=column.label or column.key.replace("_", " "),
-            unit=column.unit, display_unit=column.display_unit) for column in columns]
+            unit=column.unit, display_unit=column.display_unit, compact=column.compact) for column in columns]
         if reference in presentation.result_titles:
             presentation.result_titles[selected] = presentation.result_titles.pop(reference)
         for fact in draft.content.facts:

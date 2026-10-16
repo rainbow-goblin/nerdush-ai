@@ -37,6 +37,7 @@ class Column(BaseModel):
     label: str
     unit: Literal["bytes"] | None = None
     display_unit: ByteUnit | None = None
+    compact: bool | None = None
 
     @model_validator(mode="after")
     def declared_unit(self):

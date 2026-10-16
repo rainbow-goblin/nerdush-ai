@@ -4,9 +4,8 @@ host_selection:
   filter: ''
   or: ''
 fragments:
-  resource_columns: h.name AS host, h.hardware.memory.usable_bytes AS ram_bytes, h.hardware.cpu.model AS cpu_model, h.hardware.cpu.sockets
-    * h.hardware.cpu.cores_per_socket AS cpu_cores, h.hardware.cpu.sockets * h.hardware.cpu.cores_per_socket * h.hardware.cpu.threads_per_core
-    AS cpu_threads, h.hardware.cpu.vcpus AS vcpus, size(h.hardware.disks) AS inventoried_disks, size(h.storage.zfs) AS
+  resource_columns: h.name AS host, h.hardware.memory.usable_bytes AS ram_bytes, h.hardware.cpu.model AS cpu_model,
+    h.hardware.cpu.vcpus AS vcpus, size(h.hardware.disks) AS inventoried_disks, size(h.storage.zfs) AS
     inventoried_zfs_pools, size(h.hardware.gpus) AS inventoried_gpus
 combined_presentation:
   purpose: overview

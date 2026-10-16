@@ -327,20 +327,6 @@ record_overviews:
       he: דגם CPU
       es: Modelo de CPU
       pt: Modelo de CPU
-  - path: cpu.sockets
-    labels:
-      en: CPU sockets
-      ru: Сокеты CPU
-      he: שקעי CPU
-      es: Sockets CPU
-      pt: Sockets CPU
-  - path: cpu.cores_per_socket
-    labels:
-      en: Cores per socket
-      ru: Ядра на сокет
-      he: ליבות לכל שקע
-      es: Núcleos por socket
-      pt: Núcleos por socket
   - path: cpu.vcpus
     labels:
       en: vCPUs
@@ -390,6 +376,21 @@ record_overviews:
       es: Puertos físicos inventariados
       pt: Portas físicas inventariadas
     operation: count
+  Cpu:
+  - path: model
+    labels:
+      en: CPU model
+      ru: Модель CPU
+      he: דגם CPU
+      es: Modelo de CPU
+      pt: Modelo de CPU
+  - path: vcpus
+    labels:
+      en: vCPU
+      ru: vCPU
+      he: vCPU
+      es: vCPU
+      pt: vCPU
   Os:
   - path: product
     labels:

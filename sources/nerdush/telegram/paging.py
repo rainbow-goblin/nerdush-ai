@@ -72,7 +72,7 @@ def _display_width(value: str) -> int:
                else 2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1 for char in value)
 
 
-def _compact_projection(headers, rows, formats, policy, width_chars, preserve_columns=False):
+def _compact_projection(headers, rows, formats, policy, width_chars, preserve_columns=False, compact_columns=None):
     """Measure a complete retained table before hiding fields or factoring identifiers."""
     all_columns = tuple(range(len(headers)))
     missing_values = {"", formats.unknown_value, *formats.labels["answers.not_reported"].values()}
@@ -88,6 +88,10 @@ def _compact_projection(headers, rows, formats, policy, width_chars, preserve_co
     widths = {index: max(_display_width(value) for value in
                         [headers[index], *(row[index] for row in rows)]) for index in columns}
     width = sum(widths.values()) + 2 * max(0, len(columns) - 1)
+    if width > width_chars and compact_columns:
+        columns = tuple(index for index in columns if index in compact_columns)
+        widths = {index: widths[index] for index in columns}
+        width = sum(widths.values()) + 2 * max(0, len(columns) - 1)
     prefixes = []
     if width > width_chars and policy.compact_table_common_prefix_min_chars:
         options = []
@@ -521,7 +525,8 @@ class PendingReply:
             roles = [formats.column_role(header) for header in headers]
             monitoring = "host" in roles and "details" in roles and any(role in {"state", "host_state"} for role in roles)
             compact_columns, compact_prefixes, empty_columns, compact = _compact_projection(
-                headers, rows, formats, delivery_policy, width_chars, bool(policy and policy.force_grid))
+                headers, rows, formats, delivery_policy, width_chars, bool(policy and policy.force_grid),
+                policy.compact_columns if policy else None)
             compact = compact and not monitoring
             units.extend(Unit(headers=headers, row=row, row_index=i + 1,
                               table_total=len(rows), table_id=table_id, shared_host=shared_host,

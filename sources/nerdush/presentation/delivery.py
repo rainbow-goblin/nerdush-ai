@@ -34,6 +34,7 @@ class TablePolicy:
     force_grid: bool = False
     detail_headers: tuple[str, ...] = ()
     detail_rows: tuple[tuple[tuple[str, ...], ...], ...] = ()
+    compact_columns: tuple[int, ...] | None = None
 
 
 class RenderedAnswer(str):
