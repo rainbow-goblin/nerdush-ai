@@ -23,6 +23,7 @@ from .handlers import (
     handle_message,
     hello_command,
     live_crit_command,
+    live_discovery_command,
     new_command,
     profile_command,
     reply_page_callback,
@@ -332,6 +333,9 @@ def build_telegram_application(container: Container) -> Application:
     )
     application.add_handler(
         CommandHandler("live_crit", live_crit_command, filters=authorized)
+    )
+    application.add_handler(
+        CommandHandler("live_discovery", live_discovery_command, filters=authorized)
     )
     application.add_handler(
         CommandHandler("profiling", profile_command, filters=authorized)

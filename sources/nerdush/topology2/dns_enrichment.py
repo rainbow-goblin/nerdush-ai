@@ -8,7 +8,7 @@ import logging
 import re
 import time
 
-from nerdush.dns_resolution import normalize_target, is_address, epoch_time
+from nerdush.dns_resolution import consistent_forward, normalize_target, is_address, epoch_time
 
 logger = logging.getLogger(__name__)
 _NAME = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9_][A-Za-z0-9_-]*\.)+[A-Za-z][A-Za-z0-9_-]*(?![\w.-])")
@@ -125,7 +125,8 @@ def discover(snapshot, settings):
             visited.add(id(value))
             if is_dataclass(value):
                 items = ((field.name, getattr(value, field.name)) for field in fields(value)
-                         if not field.name.startswith("_") and field.name not in {"resolution", "dns_names"})
+                         if not field.name.startswith("_") and field.name != "resolution"
+                         and (field.name != "dns_names" or value is not host))
             elif isinstance(value, dict):
                 items = value.items()
             elif isinstance(value, (list, tuple, set, frozenset)):
@@ -159,6 +160,10 @@ def fresh_names(host, *, now=None):
 
 
 def reference_is_current(host, value, connection_address=None):
+    from .discovery_enrichment import fresh_addresses, reported_address
+    if (value in host.network.discovered_addresses and value not in fresh_addresses(host)
+            and not reported_address(host, value, connection_address)):
+        return False
     dns_names = getattr(host, "dns_names", {})
     if value not in dns_names or value in fresh_names(host):
         return True
@@ -203,23 +208,61 @@ async def enrich(snapshot, resolver, declaration):
         snapshot.source_failures["dns"] = str(exc)
         return
     issues += answers["issues"]
-    snapshot.dns_lookups = {key: from_mapping(DnsLookup, value) for key, value in answers["lookups"].items()}
+    snapshot.dns_lookups.update({key: from_mapping(DnsLookup, value) for key, value in answers["lookups"].items()})
     address_owners = {address: set(assets) for address, assets in snapshot.by_ip.items()}
+    # A registered exact name can reveal another IP of the same existing asset.
+    # Collect every claim before assigning, so shared names/addresses remain
+    # ambiguous independently of resolver or input order.
+    from .discovery_enrichment import attach_address
+    claims = {}
+    for name, item in answers["names"].items():
+        assets = set(snapshot.by_name.get(name, ()))
+        if len(assets) != 1 or not consistent_forward(item, resolver.servers):
+            continue
+        for address in item.get("addresses", []):
+            try:
+                normalize_target(address)
+            except ValueError:
+                continue
+            claims.setdefault(address, set()).update(assets)
+    for address, assets in claims.items():
+        if address in address_owners:
+            continue
+        address_owners[address] = assets
+        if len(assets) != 1:
+            continue
+        asset = next(iter(assets))
+        keys = {key for name, item in answers["names"].items()
+                if snapshot.by_name.get(name) == {asset} and address in item.get("addresses", [])
+                and consistent_forward(item, resolver.servers) for key in item["lookup_keys"]}
+        positives = [snapshot.dns_lookups[key] for key in keys if address in snapshot.dns_lookups[key].addresses]
+        if not positives:
+            continue
+        observed = min(value.observed_at for value in positives)
+        expires = min(value.expires_at for value in positives)
+        attach_address(snapshot.hosts[asset], address, [], {
+            "source": "dns", "observed_at": observed, "attempted_at": min(value.attempted_at for value in positives),
+            "state": "ok", "freshness_max_age_seconds": max(0, epoch_time(expires) - epoch_time(observed)),
+            "contributors": [lookup_origin(value) for value in positives]})
     for host in snapshot.hosts.values():
         host.dns_names = {}
-    for target in dict.fromkeys([*references, *answers["names"]]):
+    for target in dict.fromkeys([*references, *answers["names"],
+                                *(value["query_name"] for value in answers["lookups"].values())]):
         item = answers["names"].get(target, {})
         addresses = item.get("addresses", [target] if is_address(target) else [])
         assets = set().union(*(address_owners.get(address, set()) for address in addresses)) if addresses else set()
         keys = item.get("lookup_keys", [key for key, value in answers["lookups"].items() if value["query_name"] == target])
         complete = bool(keys) and all(answers["lookups"][key]["complete"] for key in keys) and not issues
         uniquely_owned = bool(addresses) and len(assets) == 1 and all(len(address_owners.get(address, ())) == 1 for address in addresses)
-        status = ("conflict" if item.get("conflict") else "ambiguous" if len(assets) > 1
+        named_assets = set(snapshot.by_name.get(target, ())) if not is_address(target) else set()
+        name_conflict = bool(named_assets and assets and named_assets != assets)
+        target_issues = [*issues, *( ["dns_name_asset_conflict"] if name_conflict else [])]
+        status = ("conflict" if item.get("conflict") or name_conflict else "ambiguous" if len(assets) > 1
                   else "resolved" if uniquely_owned else "unmatched" if addresses else "unavailable")
         snapshot.dns_resolutions[target] = from_mapping(DnsResolution, {
             "target": target, "addresses": addresses, "candidate_assets": sorted(assets),
             "status": status, "lookup_keys": keys, "references": references.get(target, []),
-            "complete": complete, "issues": issues,
+            "complete": complete, "issues": target_issues,
         })
         if is_address(target) or status != "resolved":
             continue
@@ -229,6 +272,19 @@ async def enrich(snapshot, resolver, declaration):
         observed_at = min(value.observed_at for value in positive)
         expires_at = min(value.expires_at for value in positive)
         host = snapshot.hosts[next(iter(assets))]
+        for address in addresses:
+            discovered = host.network.discovered_addresses.get(address)
+            if discovered:
+                host.network.discovered_addresses[address] = replace(discovered,
+                    dns_names=sorted(set(discovered.dns_names) | {target}))
+                from .records import to_mapping
+                branch = host.resolution.branches["network.discovered_addresses"]
+                original = branch.origins.get(address + ".dns_names") or branch.origins[address]
+                source = to_mapping(original)
+                contributors = [*(source.get("contributors") or [source]),
+                                *(lookup_origin(value) for value in positive)]
+                branch.origins[address + ".dns_names"] = from_mapping(SourceOrigin, {
+                    **source, "contributors": contributors})
         host.dns_names[target] = from_mapping(DnsNameBinding, {"addresses": addresses, "lookup_keys": keys,
             "observed_at": observed_at, "expires_at": expires_at, "complete": complete})
         branch = host.resolution.branches.setdefault("dns_names", ResolutionBranch(origins={}))

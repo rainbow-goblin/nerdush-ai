@@ -938,6 +938,11 @@ async def live_discovery_command(
                 formats.render('commands.live_discovery.deep_ttl_value_s', value_1=deep_result['deep_cache_ttl_seconds']),
             ]
             lines.extend(_format_nmap_networks(deep_result["networks"], formats=formats))
+            repository = getattr(container, "topology2", None)
+            if repository is not None:
+                # Publish cached observations through the normal staged build;
+                # never mutate a generation already pinned by a query.
+                await repository.refresh()
 
         else:
             fping_cache = await container.network_discovery.get_cached_fping(network_id)

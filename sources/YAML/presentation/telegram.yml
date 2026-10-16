@@ -962,6 +962,8 @@ command_menu:
   description: End the active conversation
 - command: live_crit
   description: Show actionable critical problems
+- command: live_discovery
+  description: Run staged fping/nmap discovery or inspect its caches
 - command: profiling
   description: Control on-demand Python profiling
 - command: persona

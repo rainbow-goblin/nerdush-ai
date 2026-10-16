@@ -26,7 +26,8 @@ def test_only_current_graph_is_wired(container):
         set(container.agent.infrastructure_service.adapters) | {"web_search"}
     )
     assert not hasattr(container, "topology_repository")
-    assert not hasattr(container, "network_discovery")
+    assert container.topology2.network_discovery is container.network_discovery
+    assert container.network_discovery.redis is container.redis.runtime
     assert not hasattr(container, "semantic_catalog")
 
 def test_persistence_and_checkpointing_are_shared(container):

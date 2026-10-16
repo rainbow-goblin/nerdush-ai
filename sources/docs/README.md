@@ -15,6 +15,10 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
+[1.1.09](releases/1.1.09.md) restores the staged network discovery command and
+associates retained scan/DNS evidence with existing assets. See
+[network discovery and DNS placement](topology-sources.md#restored-network-discovery).
+
 Version [1.0.94](releases/1.0.94.md) restores initial-page table delivery with
 Next / All buttons and moves runtime delivery policy into `config.yml` under
 `telegram.delivery`. All displayed tables share the exact next-N row budget;

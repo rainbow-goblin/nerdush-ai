@@ -149,6 +149,7 @@ def test_command_menu_contains_only_the_public_operator_commands() -> None:
         "chat_new",
         "chat_end",
         "live_crit",
+        "live_discovery",
         "profiling",
         "persona",
     ]
@@ -510,6 +511,7 @@ def test_live_discovery_nmap_refreshes_only_expired_host_stages() -> None:
     update = SimpleNamespace(effective_message=message)
     container = SimpleNamespace(
         network_discovery=discovery,
+        topology2=SimpleNamespace(refresh=AsyncMock()),
         settings=SimpleNamespace(telegram=SimpleNamespace(reply_chunk_size=4000)),
     )
     context = SimpleNamespace(
@@ -537,6 +539,8 @@ def test_live_discovery_nmap_refreshes_only_expired_host_stages() -> None:
     assert "fast: refreshed" in first_response
     assert "Deep nmap stage complete" in second_response
     assert "deep: cached" in second_response
+
+    container.topology2.refresh.assert_awaited_once_with()
 
 
 # Regression case: live discovery does not start deep when fast reply cannot be

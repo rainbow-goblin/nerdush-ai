@@ -1,4 +1,4 @@
-version: 17
+version: 18
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -431,6 +431,11 @@ normalization:
         device: {from: [device]}
         filesystem: {from: [fstype]}
         size_bytes: {from: [size_total], steps: [{op: nonnegative_int}]}
+    ansible.network:
+      kinds: [NetworkSection]
+      fields:
+        dns_servers: {from: [nameservers]}
+        dns_search: {from: [search]}
     ansible.mount:
       kinds: [Mount]
       fields:
@@ -617,6 +622,7 @@ indexing:
   - hosts.hardware.controllers
   - hosts.hardware.memory.modules
   - hosts.hardware.memory.flash_devices
+  - hosts.network.discovered_addresses
   - hosts.network.interfaces
   - hosts.network.interfaces.addresses
   - hosts.network.interfaces.lldp_neighbors
@@ -1641,6 +1647,7 @@ kinds:
   NetworkSection:
     description: "Static network configuration, interfaces, routes and unresolved neighbor evidence."
     fields:
+      discovered_addresses: {type: 'map[str -> DiscoveredAddress]', key: {form: ip}, default: {}, description: "Addresses associated with this existing asset by network discovery or verified DNS. Interface and prefix remain unknown unless separately observed. Inspect resolution origins and expiry; these observations do not establish hardware identity."}
       monitored_interfaces:
         description: "Checkmk interface descriptors, including those without a static inventory match."
         type: map[str -> NetworkEndpoint]
@@ -1678,6 +1685,12 @@ kinds:
 
     construction:
       behavior: component_live
+
+  DiscoveredAddress:
+    description: "An observed address of an existing asset whose interface may be unknown; virtual key is the IP."
+    fields:
+      prefix: {type: int, range: [0, 128], description: "Prefix only when independently observed; a discovery target subnet is not the host interface prefix."}
+      dns_names: {type: 'list[str]', default: [], description: "Names reported for this IP by discovery or confirmed by DNS; the containing field's origins identify source and age."}
 
   Address:
     description: "Properties of the IP address used as this map entry key."

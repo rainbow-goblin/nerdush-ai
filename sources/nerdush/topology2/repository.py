@@ -55,12 +55,14 @@ class Topology2Repository:
     """
 
     def __init__(self, reader: LivestatusReader, query_limits: Topology2QuerySettings | None = None,
-                 *, live_enabled: bool = True, check_mk_enabled: bool = True, enricher=None, dns_resolver=None) -> None:
+                 *, live_enabled: bool = True, check_mk_enabled: bool = True, enricher=None, dns_resolver=None,
+                 network_discovery=None) -> None:
         self.reader = reader
         self.query_limits = query_limits
         self.live_enabled = live_enabled
         self.enricher = enricher
         self.dns_resolver = dns_resolver
+        self.network_discovery = network_discovery
         self.check_mk_enabled = check_mk_enabled
         self._resident: ResidentGraph | None = None
         self._lock = asyncio.Lock()
@@ -334,6 +336,10 @@ class Topology2Repository:
                 if failed_inventory:
                     raise Topology2Unavailable("connection inventory preparation failed: " + ", ".join(failed_inventory))
             snapshot = await asyncio.to_thread(build, raw, catalogue=self.reader.catalogue, enrichment=enrichment)
+            if self.network_discovery is not None:
+                from .discovery_enrichment import enrich_cached
+                await enrich_cached(snapshot, self.network_discovery, self.reader.catalogue.declaration,
+                                    monitored_names=set(raw.hosts), resolver=self.dns_resolver)
             if self.dns_resolver is not None:
                 from .dns_enrichment import enrich
                 await enrich(snapshot, self.dns_resolver, self.reader.catalogue.declaration)

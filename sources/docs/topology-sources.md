@@ -196,6 +196,9 @@ negative and failed questions with server, original times and TTL;
 `dns_resolutions` retains source references, candidate assets and conflicts.
 `Host.dns_names` associates a name only when every returned address belongs
 uniquely to the same existing asset and completed DNS views do not conflict.
+A new IP can be attached through an exact registered name only after complete,
+consistent A/AAAA evidence from every configured resolver. A registered name
+resolving to another known asset is a conflict, not a reassignment.
 DNS never creates or merges hardware identities. An indirect name belongs to
 its address owner, not the host reporting the mount or text. Unknown/shared IPs,
 unconfirmed PTRs and split DNS remain inspectable without an alias assignment.
@@ -206,3 +209,43 @@ age. Queries, dumps and index rebuilds do not perform DNS I/O. The tool returns
 a normal `result_ref` usable via `CALL topology.result`, supports explicit
 forward/reverse/cross modes and TTL-cache bypass, and leaves the pinned graph
 generation unchanged. Refresh publishes an independently staged generation.
+
+
+## Restored network discovery
+
+`/live_discovery nmap [network_id|all]` uses the existing `fping → nmap fast →
+nmap deep` pipeline and configured network ranges. A valid fping cache supplies
+only responding targets; fast/deep keep their existing profiles, reverse DNS
+flags and independent per-host cache lifetimes. Deep consumes the exact fast
+stage target snapshot. `/live_discovery fping [network_id|all]` explicitly
+refreshes reachability; `/live_discovery show [network_id|all]` only reads caches.
+The command remains subject to the normal Telegram authorization wrapper.
+
+After nmap completes, the normal staged topology refresh publishes cached
+observations before DNS enrichment. Startup and other topology refreshes can
+reuse valid caches without launching fping or nmap. This restoration adds no
+automatic network scan schedule.
+
+| Evidence | Graph location |
+|---|---|
+| Full fast/deep rows, including ports, services, fingerprints and reported names | `Host.sources.network_discovery.raw.objects[network_id/stage/ip]` |
+| Associated address with no known interface | `Host.network.discovered_addresses[ip]` |
+| Source, original observation time and validity of that association | `Host.resolution.branches["network.discovered_addresses"].origins[ip]` |
+| DNS-verified names and supporting lookup keys/TTLs | `Host.dns_names[name]` and root `dns_lookups` / `dns_resolutions` |
+
+Association uses exact IP, MAC and registered-name evidence together. Conflicting
+or shared owners remain ambiguous; an unrecognized name is not sufficient to
+create a host or merge assets. Name-only association additionally needs complete,
+consistent forward DNS in every configured view. Hosts absent from Checkmk may
+be skipped. Names found in mounts or other indirect references belong to the
+resolved server asset, while the reference retains the reporting client.
+
+Nmap guesses do not replace canonical hardware or OS facts. Discovery addresses
+have no fabricated interface/prefix, and reported nmap names remain distinct
+from verified `dns_names`. Original fast/deep timestamps survive capture; an
+address stays usable while at least one supporting scan is valid. A name-only
+association also expires with its DNS proof, whichever expires first. Expired
+observations stop resolving assets unless independent inventory evidence still
+owns the same locator. Source validity is the scan cache lifetime, not a DNS RR
+TTL. The Ansible DNS projection also preserves configured nameservers and search
+domains alongside existing interface data.

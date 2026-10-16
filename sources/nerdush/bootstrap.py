@@ -12,6 +12,7 @@ from nerdush.agent.dns_tool import register_dns_tool
 from nerdush.agent.web_tool import register_web_tools
 from nerdush.agent.segment_tools import build_conversation_segment_tools
 from nerdush.config import Settings
+from nerdush.network import NetworkDiscoveryService
 from nerdush.dns_resolution import DnsResolutionService
 from nerdush.infrastructure_query import InfrastructureQueryService
 from nerdush.infrastructure_query.collectors import build_collectors
@@ -40,6 +41,7 @@ from nerdush.websearch import TavilySearchService
 @dataclass(slots=True)
 class Container:
     settings: Settings
+    network_discovery: NetworkDiscoveryService
     dns_resolution: DnsResolutionService
     redis: RedisClients
     sessions: SessionRepository
@@ -65,11 +67,13 @@ class Container:
 # once for the Telegram runtime.
 def build_container(settings: Settings) -> Container:
     redis = RedisClients.build(settings.redis)
+    network_discovery = NetworkDiscoveryService(redis.runtime, settings.network_discovery)
     dns_resolution = DnsResolutionService(settings.dns_resolution, settings.network_discovery)
     topology2 = build_repository(settings.checkmk, query_limits=settings.agent.topology2_query,
                                  live_enabled=settings.agent.context_broker.collector_sources.checkmk,
                                  topology_settings=settings.topology)
     topology2.dns_resolver = dns_resolution
+    topology2.network_discovery = network_discovery
     query_service = GraphQueryService(topology2, settings.agent.topology2_query, observations=settings.agent.observations)
     models = ModelRegistry(
         settings.llm.connections,
@@ -213,6 +217,7 @@ def build_container(settings: Settings) -> Container:
     )
     return Container(
         settings=settings,
+        network_discovery=network_discovery,
         dns_resolution=dns_resolution,
         redis=redis,
         sessions=sessions,

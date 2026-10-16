@@ -433,6 +433,19 @@ class NetworkDiscoveryService:
             "networks": results,
         }
 
+    async def cached_observations(self) -> list[dict[str, Any]]:
+        """Expose original host/stage evidence without scans or timestamp refresh."""
+        entries = []
+        for network in self._select_networks("all"):
+            fping = await self._load_fping_cache(network)
+            if fping is None:
+                continue
+            fast, deep = await self._load_nmap_host_records(network, list(fping["hosts"]))
+            now = dt.datetime.now(dt.timezone.utc)
+            entries.extend(entry for stage in (fast, deep) for entry in stage.values()
+                           if dt.datetime.fromisoformat(entry["expires_at"]) > now)
+        return entries
+
     # Build the nmap host cache key from network_id and stage.
     def _nmap_host_cache_key(self, network_id: str, stage: str, ip: str) -> str:
         return f"{self.NMAP_CACHE_PREFIX}:{network_id}:{stage}:{ip}"
@@ -1211,6 +1224,8 @@ class NetworkDiscoveryService:
                 {
                     "ip": ipv4,
                     "hostname": hostname,
+                    "hostnames": [{"name": name.get("name", ""), "type": name.get("type", "")}
+                                  for name in host.findall("hostnames/hostname") if name.get("name")],
                     "mac": mac,
                     "mac_vendor": mac_vendor,
                     "os": os_data,

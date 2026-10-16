@@ -650,7 +650,7 @@ def test_nmap_xml_is_normalized_into_host_attributes() -> None:
     <status state="up" reason="syn-ack"/>
     <address addr="192.0.2.2" addrtype="ipv4"/>
     <address addr="AA:BB:CC:DD:EE:FF" addrtype="mac" vendor="Example Vendor"/>
-    <hostnames><hostname name="node02.example" type="PTR"/></hostnames>
+    <hostnames><hostname name="node02.example" type="PTR"/><hostname name="alias.example" type="user"/></hostnames>
     <ports>
       <port protocol="tcp" portid="22">
         <state state="open" reason="syn-ack"/>
@@ -679,6 +679,7 @@ def test_nmap_xml_is_normalized_into_host_attributes() -> None:
     row = rows[0]
     assert row["ip"] == "192.0.2.2"
     assert row["hostname"] == "node02.example"
+    assert row["hostnames"] == [{"name": "node02.example", "type": "PTR"}, {"name": "alias.example", "type": "user"}]
     assert row["mac"] == "aa:bb:cc:dd:ee:ff"
     assert row["mac_vendor"] == "Example Vendor"
     assert row["os"]["name"] == "Linux 5.10 - 6.2"

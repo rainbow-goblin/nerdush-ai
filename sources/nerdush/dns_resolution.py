@@ -68,6 +68,13 @@ def lookup_key(server, name, record_type):
     return hashlib.sha256(f"{server}|{name}|{record_type}".encode()).hexdigest()
 
 
+def consistent_forward(item, servers):
+    """New asset locators require both address families in every configured view."""
+    return bool(servers and item.get("complete") and not item.get("conflict")
+                and all(set(item.get("views", {}).get(kind, {})) == set(servers)
+                        for kind in ("A", "AAAA")))
+
+
 def cname_names(lookup):
     """Use only the answer's actual CNAME chain, never unrelated additional data."""
     if lookup["record_type"] not in {"A", "AAAA"}:

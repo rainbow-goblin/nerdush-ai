@@ -72,6 +72,7 @@ def test_core_commands_are_registered(application: Application) -> None:
         "hello",
         "persona",
         "live_crit",
+        "live_discovery",
         "chat_status",
         "chat_new",
         "chat_end",

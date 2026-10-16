@@ -450,3 +450,14 @@ def test_lower_priority_original_values_survive_final_canonical_winner(standard,
     assert extension.fields["/model"].text == "Original model"
     assert extension.fields["/manufacturer"].observed_at is None
 
+
+
+def test_ansible_dns_projection_preserves_interfaces_and_search_domains(standard, settings):
+    enrichment = pass_for(standard, settings)
+    payload = {**facts(UUID), "ansible_dns": {"nameservers": ["192.0.2.53", "192.0.2.54"],
+                                              "search": ["example.internal"]}}
+    enrichment.add("srv", "ansible_facts", payload, default_catalogue().declaration, CAPTURED)
+    host = next(iter(build(raw(), enrichment=enrichment).hosts.values()))
+    assert set(host.network.interfaces) == {"eno1", "veth1"}
+    assert tuple(host.network.dns_servers) == ("192.0.2.53", "192.0.2.54")
+    assert tuple(host.network.dns_search) == ("example.internal",)
