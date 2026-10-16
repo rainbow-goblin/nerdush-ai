@@ -78,7 +78,7 @@ async def test_owner_counts_use_complete_inputs_and_distinct_local_device_identi
     graph.release("grouping")
 
 
-async def test_owner_overview_is_one_table_and_details_recover_every_original_device_after_scope_release(runtime):
+async def test_owner_overview_switches_to_same_grouped_fields_after_scope_release(runtime):
     agent, graph, reference = saved_source(runtime)
     draft = await agent.infrastructure_service.finalize_answer(grouped_draft(agent, reference), scope="grouping")
     answer = render_answer(draft, graph, scope="grouping", settings=agent.settings.e0.presentation,
@@ -92,14 +92,14 @@ async def test_owner_overview_is_one_table_and_details_recover_every_original_de
     grid = sent.partition("<pre><code>")[2].partition("</code></pre>")[0]
     assert all(len(line) <= 64 for line in grid.splitlines())
     assert all(grid.count(host) == 1 for host in {row["host"] for row in source_rows()})
-    assert "00000000:" not in sent and "pci" not in grid and "Модели GPU" not in grid
+    assert "00000000:" not in sent and "pci" not in grid and "Модели GPU" in grid
     pending = delivery_runtime.pending_reply("telegram:123:0:456")
     assert (pending.total, pending.shown, pending.remaining) == (3, 3, 0) and pending.has_details
     message.reply_text.reset_mock()
-    await _continue_reply(update, context, "details")
+    await _continue_reply(update, context, "blocks", token=pending.token)
     details = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
-    assert details.count("pci: 00000000:") == 7
-    assert delivery_runtime.pending_reply("telegram:123:0:456") is None
+    assert "pci:" not in details and "Количество GPU: 4" in details
+    assert delivery_runtime.pending_reply("telegram:123:0:456") .complete
     container.agent.respond.assert_not_awaited()
 
 
@@ -184,7 +184,7 @@ async def test_numeric_group_aggregates_count_rows_and_preserve_null_operands(ru
     graph.release("grouping")
 
 
-async def test_group_pages_and_details_keep_owner_cursor_and_all_component_members(runtime):
+async def test_group_pages_and_view_switch_keep_owner_cursor_and_grouped_fields(runtime):
     rows = [{"host": f"host-{index:02d}", "pci": f"component-{index:02d}-{part}", "model": None}
             for index in range(23) for part in range(2)]
     agent, graph, reference = saved_source(runtime, rows)
@@ -197,17 +197,19 @@ async def test_group_pages_and_details_keep_owner_cursor_and_all_component_membe
     pending = delivery_runtime.pending_reply("telegram:123:0:456")
     assert (pending.total, pending.shown, pending.remaining) == (23, 10, 13)
     message.reply_text.reset_mock()
-    await _continue_reply(update, context, "details")
+    await _continue_reply(update, context, "blocks", token=pending.token)
     first_details = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
-    assert "component-09-1" in first_details and "component-10-0" not in first_details
+    assert "host-09" in first_details and "host-10" not in first_details
+    assert "component-" not in first_details
     assert pending.shown == 10
     message.reply_text.reset_mock()
     await _continue_reply(update, context, "next")
     next_details = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
-    assert "component-19-1" in next_details and "component-20-0" not in next_details
+    assert "host-19" in next_details and "host-20" not in next_details
+    assert "component-" not in next_details
     assert pending.shown == 20
     await _continue_reply(update, context, "all")
-    assert delivery_runtime.pending_reply("telegram:123:0:456") is None
+    assert delivery_runtime.pending_reply("telegram:123:0:456") .complete
     container.agent.respond.assert_not_awaited()
 
 
@@ -265,3 +267,14 @@ def test_header_wrapping_keeps_short_rows_as_a_phone_width_grid_and_is_configura
                                   delivery_policy=DeliveryPolicy(compact_table_wrap_headers=False))
     assert "agplenus-fepmonster" in "\n".join(page.text for page in disabled.pages(None))
 
+
+
+@pytest.mark.parametrize("key", ["facts.distinct.host", "facts.input.distinct.host"])
+async def test_grouped_fact_input_prefix_is_idempotent(runtime, key):
+    agent, graph, reference = saved_source(runtime)
+    draft = grouped_draft(agent, reference)
+    draft.content.facts[0].key = key
+    result = await agent.infrastructure_service.finalize_answer(draft, scope="grouping")
+    assert result.content.facts[0].key == "facts.input.distinct.host"
+    assert not validate_answer(result, graph, scope="grouping")
+    graph.release("grouping")

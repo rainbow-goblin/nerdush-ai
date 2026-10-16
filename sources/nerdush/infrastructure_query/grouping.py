@@ -114,7 +114,7 @@ async def materialize_groupings(service, draft, *, scope):
         for fact in draft.content.facts:
             if fact.result_ref == reference and fact.key.startswith("facts."):
                 fact.result_ref = selected
-                fact.key = "facts.input." + fact.key.removeprefix("facts.")
+                fact.key = "facts.input." + fact.key.removeprefix("facts.input.").removeprefix("facts.")
     presentation.result_groupings = {}
     if all_grouped:
         presentation.columns = []

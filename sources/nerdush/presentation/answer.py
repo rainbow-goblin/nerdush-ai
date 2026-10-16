@@ -324,7 +324,7 @@ def _expand_record_collection(rows, columns, values):
     would fabricate correlations. Scalar owner/group columns remain repeated
     alongside the objects; original retained evidence is untouched.
     """
-    candidates = [column for column in columns if any(isinstance(row.get(column.key), list) for row in rows)
+    candidates = [column for column in columns if any(isinstance(row.get(column.key), list) and row[column.key] for row in rows)
                   and all(row.get(column.key) is None or isinstance(row.get(column.key),list)
                           and all(isinstance(item,dict) for item in row[column.key]) for row in rows)]
     if len(candidates)!=1:

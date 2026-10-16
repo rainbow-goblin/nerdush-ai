@@ -416,6 +416,7 @@ class Unit:
     shared_fields: list[tuple[int, str]] = field(default_factory=list)
     force_grid: bool = False
     compact_columns: tuple[int, ...] = ()
+    view_columns: tuple[int, ...] = ()
     compact_prefixes: tuple[tuple[int, str], ...] = ()
     compact_empty_columns: tuple[int, ...] = ()
     compact: bool = False
@@ -428,6 +429,7 @@ class Page:
     """A sendable fragment and the cursor to commit after successful delivery."""
     text: str
     end: int
+    rich_message: dict | None = None
 
 
 @dataclass(slots=True)
@@ -457,6 +459,8 @@ class PendingReply:
     expanded_fields: bool = False
     detail_fragments: list[str] = field(default_factory=list)
     last_page_start: int = 0
+    view_mode: str | None = None
+    view_fragments: list[Page] = field(default_factory=list)
 
     @classmethod
     def parse(cls, text: str, *, chunk_size: int, page_rows: int, width_chars: int,
@@ -528,11 +532,18 @@ class PendingReply:
                 headers, rows, formats, delivery_policy, width_chars, bool(policy and policy.force_grid),
                 policy.compact_columns if policy else None)
             compact = compact and not monitoring
+            # Native views preserve declared fields, including unknown values.
+            # Only explicitly supplementary columns may leave a narrow table.
+            full_width = sum(max(_display_width(value) for value in
+                             [headers[i], *(row[i] for row in rows)]) for i in range(len(headers)))
+            full_width += 2 * max(0, len(headers) - 1)
+            view_columns = (policy.compact_columns if policy and policy.compact_columns
+                            and full_width > width_chars else tuple(range(len(headers))))
             units.extend(Unit(headers=headers, row=row, row_index=i + 1,
                               table_total=len(rows), table_id=table_id, shared_host=shared_host,
                               shared_fields=shared_fields,
                               force_grid=bool(policy and policy.force_grid),
-                              compact_columns=compact_columns, compact_prefixes=compact_prefixes,
+                              compact_columns=compact_columns, view_columns=view_columns, compact_prefixes=compact_prefixes,
                               compact_empty_columns=empty_columns, compact=compact,
                               detail_headers=policy.detail_headers if policy else (),
                               detail_rows=policy.detail_rows[i] if policy and policy.detail_rows else ())
@@ -579,7 +590,8 @@ class PendingReply:
 
     @property
     def complete(self) -> bool:
-        return self.position >= len(self.units) and not self.observation_fragments and not self.has_details
+        return (self.position >= len(self.units) and not self.observation_fragments
+                and not self.view_fragments and (self.view_mode is not None or not self.has_details))
 
     @property
     def has_details(self) -> bool:
@@ -627,6 +639,8 @@ class PendingReply:
 
     def pages(self, count: int | None) -> list[Page]:
         """Render the next exact N rows (or all); advance only after successful sends."""
+        if self.view_mode is not None:
+            return self.view_pages(count)
         position, consumed, pages = self.position, 0, []
         while position < len(self.units):
             unit = self.units[position]
@@ -703,6 +717,58 @@ class PendingReply:
             self.last_page_start = self.position
         return pages
 
+    def switch_view(self, mode: str) -> bool:
+        """Replay the last committed range; changing appearance never consumes rows."""
+        if mode not in {"table", "blocks"} or self.fragments:
+            return False
+        if mode == self.view_mode:
+            return True
+        if self.view_fragments:
+            return False
+        self.view_mode = mode
+        end, start = self.position, self.last_page_start
+        self.view_fragments = self.view_pages(None, start=start, stop=end, rows_only=True)
+        return True
+
+    def view_pages(self, count: int | None, *, start: int | None = None,
+                   stop: int | None = None, rows_only: bool = False) -> list[Page]:
+        """Use the same selected fields in native tables and neutral records."""
+        from .rich_tables import table_pages
+        position, consumed, pages = self.position if start is None else start, 0, []
+        stop = len(self.units) if stop is None else stop
+        while position < stop:
+            unit = self.units[position]
+            if count is not None and consumed >= count and self.weight(unit):
+                break
+            if unit.row is None:
+                if not rows_only:
+                    pages.append(Page(unit.text, position + 1))
+                position += 1
+                consumed += self.weight(unit)
+                continue
+            end = position
+            while end < stop and end - position < self.page_rows:
+                candidate = self.units[end]
+                if candidate.row is None or candidate.table_id != unit.table_id:
+                    break
+                if count is not None and consumed + end - position >= count:
+                    break
+                end += 1
+            columns = unit.view_columns or tuple(range(len(unit.headers)))
+            headers = [unit.headers[i] for i in columns]
+            rows = [[item.row[i] for i in columns] for item in self.units[position:end]]
+            if self.view_mode == "blocks":
+                pieces = render_mobile_table(headers, rows, formats=self.formats, chunk_size=self.chunk_size)
+                pages.extend(Page(piece, end if i == len(pieces) - 1 else position)
+                             for i, piece in enumerate(pieces))
+            else:
+                pieces = table_pages(headers, rows, chunk_size=self.chunk_size)
+                pages.extend(Page(text, end if i == len(pieces) - 1 else position, rich)
+                             for i, (text, rich) in enumerate(pieces))
+            consumed += end - position
+            position = end
+        return pages
+
     def notice(self) -> str:
         """Disclose full size and requested-delivery controls without claiming full delivery."""
         _, _, total, shown, remaining, _, _, question = labels(self.language, self.formats)
@@ -714,7 +780,7 @@ class PendingReply:
         notice = self.formats.render("paging.notice", total_label=total, total=self.total,
             noun=noun, shown_label=shown, shown=self.shown, remaining_label=remaining,
             remaining=self.remaining, question=question if self.remaining else "")
-        return self.formats.join("block", [notice, self.formats.label("paging.details_question", self.language)]) if self.has_details else notice
+        return self.formats.join("block", [notice, self.formats.label("paging.details_question", self.language)]) if self.has_details and self.view_mode is None else notice
 
 
 

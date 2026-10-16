@@ -14,8 +14,8 @@ templates:
   observations.stale: "{source}: {label} ({age})"
   observations.unknown_filter: "{label}: {count}"
   observations.selection: "{matched_label}: {matched}; {selected_label}: {selected}"
-  monitoring.title: '> {state} **{host}** · {age}'
-  monitoring.detail_line: '> {text}'
+  monitoring.title: '{state} **{host}** · {age}'
+  monitoring.detail_line: '{text}'
   monitoring.service_details: '{service}: {output}'
   monitoring.counts: '{services_label}: {services}; {hosts_label}: {hosts}.'
   age.days: '{days}d {hours}h'
@@ -104,17 +104,17 @@ templates:
   elapsed.seconds: '{seconds:.1f}s'
   elapsed.minutes: '{minutes}m {seconds}s'
   elapsed.hours: '{hours}h {minutes}m {seconds}s'
-  monitoring.title_without_age: '> {state} **{host}**'
-  record.title: '> {state}**{identity}**{age}'
+  monitoring.title_without_age: '{state} **{host}**'
+  record.title: '{state}**{identity}**{age}'
   record.state_prefix: '{state} '
   record.age_suffix: ' · {age}'
-  record.field: '> {label}: {value}'
-  record.details: '> {value}'
+  record.field: '{label}: {value}'
+  record.details: '{value}'
   record.named_identity: '{label}: {value}'
   record.literal: '{fence} {value} {fence}'
   tables.ok_summary: '{label}: {count}.'
   tables.group_header: '**{host}**'
-  record.literal_title: '> {state}{identity}{age}'
+  record.literal_title: '{state}{identity}{age}'
   paging.table_caption: '{rows_label} {first}–{last} {of_label} {total}'
   tables.context_field: '**{label}**: {value}'
   tables.column_prefix: '**{label}** — {prefix_label}: {value}'
@@ -377,6 +377,18 @@ labels:
     he: לא מולאו באף שורה
     es: Sin datos en ninguna fila
     pt: Sem dados em nenhuma linha
+  paging.view_table:
+    en: Table
+    ru: Таблица
+    he: טבלה
+    es: Tabla
+    pt: Tabela
+  paging.view_blocks:
+    en: Blocks
+    ru: Блоки
+    he: כרטיסים
+    es: Bloques
+    pt: Blocos
   paging.details:
     en: Details
     ru: Подробнее

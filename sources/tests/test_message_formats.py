@@ -94,7 +94,7 @@ def test_relative_catalog_is_shared_by_answer_and_transport(tmp_path, monkeypatc
         formats=settings.telegram.message_formats,
     )
     page = reply.pages(None)[0].text
-    assert page == "> **node2** / 1h / 🔴!\n> full details"
+    assert page == "> **node2** / 1h / 🔴!\nfull details"
     assert "<blockquote>" in markdown_to_telegram_html(page)
 
 

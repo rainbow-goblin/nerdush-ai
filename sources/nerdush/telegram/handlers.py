@@ -18,10 +18,11 @@ from telegram import (
     BotCommandScopeAllGroupChats,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    Message,
     Update,
 )
 from telegram.constants import ParseMode
-from telegram.error import BadRequest, RetryAfter, TelegramError, TimedOut
+from telegram.error import BadRequest, EndPointNotFound, RetryAfter, TelegramError, TimedOut
 from telegram.ext import ContextTypes
 
 from nerdush import __version__
@@ -1692,11 +1693,45 @@ async def _send_reply_page(update: Update, text: str, timeout: float, formats: M
             markdown_to_plain_text(text), **kwargs)
 
 
+async def _send_rendered_page(update, page, timeout, formats):
+    """Send native tables through PTB's public forward-compatible API boundary."""
+    message = update.effective_message
+    if page.rich_message is not None and callable(getattr(message, "get_bot", None)):
+        bot = message.get_bot()
+        arguments = {"chat_id": update.effective_chat.id, "rich_message": page.rich_message}
+        for name in ("message_thread_id", "direct_messages_topic_id", "business_connection_id"):
+            value = getattr(message, name, None)
+            if value is not None:
+                arguments[name] = value
+        for attempt in range(4):
+            try:
+                return await bot.do_api_request("sendRichMessage", api_kwargs=arguments,
+                    return_type=Message, read_timeout=timeout, write_timeout=timeout,
+                    connect_timeout=min(timeout, 10.0), pool_timeout=min(timeout, 10.0))
+            except RetryAfter as exc:
+                if attempt == 3:
+                    raise
+                await asyncio.sleep(_retry_after_seconds(exc) + 0.25)
+            except EndPointNotFound:
+                logger.warning("TELEGRAM_NATIVE_TABLE_UNAVAILABLE endpoint=sendRichMessage")
+                break
+            except BadRequest as exc:
+                # Only an unsupported method permits compatibility delivery.
+                # Invalid payloads and permission errors must keep their traceback.
+                if str(exc).casefold() != "not found" and not ("method" in str(exc).casefold() and any(
+                        marker in str(exc).casefold() for marker in ("not found", "unknown", "unsupported"))):
+                    raise
+                logger.warning("TELEGRAM_NATIVE_TABLE_UNAVAILABLE error=%s", str(exc))
+                break
+    return await _send_reply_page(update, page.text, timeout, formats)
+
+
 async def _send_pending_batch(update: Update, reply: PendingReply, count: int | None,
                         timeout: float) -> None:
     """Bound every send batch, retaining atomic-row fragments and interrupting waits."""
     limit = reply.delivery_policy.max_messages_per_batch
     shown_before, sent_count = reply.shown, 0
+    shown_start = reply.position
     if count != 0:
         reply.prepare_observation_updates()
     while count != 0 and reply.observation_fragments and sent_count < limit:
@@ -1711,6 +1746,15 @@ async def _send_pending_batch(update: Update, reply: PendingReply, count: int | 
         if not reply.observation_fragments:
             reply.delivered_observation_notes.update(reply.observation_batch_notes)
             reply.observation_batch_notes = []
+    while reply.view_fragments and sent_count < limit:
+        sent = await _cancellable_delivery(reply, _send_rendered_page(update, reply.view_fragments[0], timeout, reply.formats))
+        if reply.cancel_event.is_set():
+            return
+        reply.view_fragments.pop(0)
+        message_id = getattr(sent, "message_id", None)
+        if isinstance(message_id, int):
+            reply.message_ids.append(message_id)
+        sent_count += 1
     while reply.detail_fragments and sent_count < limit:
         sent = await _cancellable_delivery(reply, _send_reply_page(update, reply.detail_fragments[0], timeout, reply.formats))
         if reply.cancel_event.is_set():
@@ -1728,10 +1772,12 @@ async def _send_pending_batch(update: Update, reply: PendingReply, count: int | 
         for index, page in enumerate(candidates):
             if sent_count >= limit:
                 break
-            sent = await _cancellable_delivery(reply, _send_reply_page(update, page.text, timeout, reply.formats))
+            sent = await _cancellable_delivery(reply, _send_rendered_page(update, page, timeout, reply.formats))
             if reply.cancel_event.is_set():
                 return
             previous_position = reply.position
+            if not reply.fragments:
+                reply.last_page_start = shown_start
             reply.position = page.end
             # Preserve only the unfinished atomic row batch. Other pages can
             # be regenerated at the committed cursor for a different next-N.
@@ -1751,14 +1797,15 @@ async def _send_pending(update: Update, reply: PendingReply, count: int | None,
                         timeout: float) -> None:
     """Complete an all request in cancellable batches; retain explicit pages."""
     while True:
-        before = (reply.position, len(reply.fragments), len(reply.observation_fragments), len(reply.message_ids))
+        before = (reply.position, len(reply.fragments), len(reply.observation_fragments), len(reply.message_ids), len(reply.view_fragments))
         await _send_pending_batch(update, reply, count, timeout)
-        after = (reply.position, len(reply.fragments), len(reply.observation_fragments), len(reply.message_ids))
-        if (reply.complete or reply.cancel_event.is_set() or count is not None
-                or not reply.delivery_policy.auto_continue_all or before == after):
+        after = (reply.position, len(reply.fragments), len(reply.observation_fragments), len(reply.message_ids), len(reply.view_fragments))
+        if (reply.complete or reply.cancel_event.is_set()
+                or count is not None and not (count == 0 and reply.view_fragments)
+                or count is None and not reply.delivery_policy.auto_continue_all or before == after):
             break
         await asyncio.sleep(0)
-    if not reply.complete and not reply.cancel_event.is_set():
+    if (not reply.complete or reply.view_mode is not None and reply.tabular) and not reply.cancel_event.is_set():
         _, _, _, _, _, next_label, all_label, _ = labels(reply.language, reply.formats)
         if reply.large_selection and reply.shown == 0:
             next_label = reply.formats.label("paging.first", reply.language)
@@ -1768,7 +1815,11 @@ async def _send_pending(update: Update, reply: PendingReply, count: int | None,
             buttons.extend([InlineKeyboardButton(reply.formats.render("paging.next_button", label=next_label, count=min(reply.page_rows, reply.remaining)),
                 callback_data=f"nerdush:page:{reply.token}:{reply.page_rows}"),
                 InlineKeyboardButton(all_label, callback_data=f"nerdush:page:{reply.token}:all")])
-        if reply.has_details:
+        if reply.view_mode is not None and reply.tabular and not reply.fragments and not reply.view_fragments:
+            mode = "blocks" if reply.view_mode == "table" else "table"
+            buttons.append(InlineKeyboardButton(reply.formats.label("paging.view_" + mode, reply.language),
+                callback_data=f"nerdush:page:{reply.token}:{mode}"))
+        elif reply.has_details and reply.view_mode is None:
             buttons.append(InlineKeyboardButton(reply.formats.label("paging.details", reply.language),
                 callback_data=f"nerdush:page:{reply.token}:details"))
         keyboard = InlineKeyboardMarkup([buttons])
@@ -1823,6 +1874,7 @@ async def _deliver_reply(update: Update, *, context, container, text: str,
         page_rows=setting("reply_table_page_rows"), width_chars=setting("reply_table_width_chars"),
         language=language, cell_max_chars=setting("reply_table_cell_max_chars"),
         formats=_message_formats(container), delivery_policy=setting("delivery"))
+    reply.view_mode = "table" if reply.tabular else None
     reply.request_id = request_id
     if delivered_message_ids is not None:
         reply.message_ids = delivered_message_ids
@@ -1843,7 +1895,7 @@ async def _deliver_reply(update: Update, *, context, container, text: str,
         count = 0
     await _send_pending(update, reply, count if runtime is not None else None,
                         setting("reply_timeout_seconds"))
-    if reply.complete and runtime is not None:
+    if reply.complete and not reply.tabular and runtime is not None:
         runtime.clear_reply(_conversation_id(update))
     logger.info("TELEGRAM_DELIVERY %s", json.dumps({"request_id": request_id, "response_chars": len(text),
         "delivery_mode": "chat" if reply.complete else "chat_paged",
@@ -1859,7 +1911,8 @@ async def _continue_reply(update: Update, context, text: str, *, token: str | No
     default = reply.page_rows if reply else TelegramSettings.model_fields["reply_table_page_rows"].default
     details = text.strip().casefold() == "details" or (reply is not None and
         text.strip().casefold() == reply.formats.label("paging.details", reply.language).casefold())
-    count = 0 if details else continuation_count(text, default)
+    mode = text if token is not None and text in {"table", "blocks"} else None
+    count = 0 if details or mode else continuation_count(text, default)
     if count is False:
         return False
     if reply is None or (token is not None and token != reply.token):
@@ -1870,7 +1923,10 @@ async def _continue_reply(update: Update, context, text: str, *, token: str | No
         return False
     settings = _container(context).settings.telegram
     timeout = getattr(settings, "reply_timeout_seconds", TelegramSettings.model_fields["reply_timeout_seconds"].default)
-    if details:
+    if mode:
+        if not reply.switch_view(mode):
+            return False
+    elif details:
         reply.expand_details()
     try:
         await _send_pending(update, reply, count, timeout)
@@ -1881,7 +1937,7 @@ async def _continue_reply(update: Update, context, text: str, *, token: str | No
                 status="complete" if reply.complete else "partial")
     logger.info("TELEGRAM_DELIVERY_CONTINUE %s", json.dumps({"requested_rows": count,
         "shown_rows_or_blocks": reply.shown, "remaining_rows_or_blocks": reply.remaining}))
-    if reply.complete:
+    if reply.complete and not reply.tabular:
         runtime.clear_reply(conversation_id)
     return True
 
@@ -1891,7 +1947,7 @@ async def reply_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
     formats = _message_formats(_container(context))
     query = update.callback_query
     data = str(query.data or "")
-    match = re.fullmatch(r"nerdush:page:([a-f0-9]{16}):(all|details|[1-9][0-9]*)", data)
+    match = re.fullmatch(r"nerdush:page:([a-f0-9]{16}):(all|details|table|blocks|[1-9][0-9]*)", data)
     logger.info(
         "TELEGRAM_PAGE_CALLBACK_RECEIVED %s",
         json.dumps(

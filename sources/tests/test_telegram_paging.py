@@ -66,7 +66,7 @@ def test_next_25_then_all_has_exact_ranges_and_never_calls_agent():
         await handle_message(update, context)
         content = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
         assert "host-035" in content and "host-077" in content
-        assert runtime.pending_reply("telegram:123:0:456") is None
+        assert runtime.pending_reply("telegram:123:0:456") .complete
         container.agent.respond.assert_not_awaited()
         message.reply_document.assert_not_awaited()
         assert container.turn_receipts.bind_delivery.await_args.kwargs["status"] == "complete"
@@ -86,7 +86,7 @@ def test_large_result_shows_first_page_and_reuses_retained_selection():
         initial = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
         assert "host-009" in initial and "host-010" not in initial
         buttons = message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0]
-        assert [button.text for button in buttons] == ["Следующие 10", "Всё"]
+        assert [button.text for button in buttons] == ["Следующие 10", "Всё", "Блоки"]
         message.reply_text.reset_mock()
         assert await _continue_reply(update, context, "10")
         assert pending.shown == 20 and pending.remaining == 980
@@ -94,9 +94,9 @@ def test_large_result_shows_first_page_and_reuses_retained_selection():
         assert await _continue_reply(update, context, "вывести всё")
         assert pending.shown == 100
         assert message.reply_text.await_count <= pending.delivery_policy.max_messages_per_batch + 1
-        while runtime.pending_reply("telegram:123:0:456") is not None:
+        while not runtime.pending_reply("telegram:123:0:456").complete:
             assert await _continue_reply(update, context, "вывести всё")
-        assert runtime.pending_reply("telegram:123:0:456") is None
+        assert runtime.pending_reply("telegram:123:0:456") .complete
         output = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
         assert "host-999" in output
         container.agent.respond.assert_not_awaited()
@@ -148,10 +148,10 @@ def test_bounded_long_row_continuations_preserve_every_fragment_without_repeatin
         reply = runtime.pending_reply("telegram:123:0:456")
         assert reply.shown == 0 and reply.fragments
         for _ in range(30):
-            if runtime.pending_reply("telegram:123:0:456") is None:
+            if reply.complete:
                 break
             assert await _continue_reply(update, context, "вывести всё")
-        assert runtime.pending_reply("telegram:123:0:456") is None
+        assert runtime.pending_reply("telegram:123:0:456") .complete
         delivered = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
         assert re.findall(r"field-\d{3}", delivered) == [f"field-{i:03}" for i in range(600)]
     asyncio.run(exercise())
@@ -276,7 +276,7 @@ def test_current_all_button_delivers_every_retained_row():
             call.args[0] for call in message.reply_text.await_args_list
         )
         assert "host-010" in output and "host-024" in output
-        assert runtime.pending_reply("telegram:123:0:456") is None
+        assert runtime.pending_reply("telegram:123:0:456") .complete
         update.callback_query.answer.assert_awaited_once()
         container.agent.respond.assert_not_awaited()
 
@@ -305,7 +305,7 @@ def test_partial_button_delivery_publishes_replacement_navigation():
         replacement = message.reply_text.await_args
         assert "reply_markup" in replacement.kwargs
         buttons = replacement.kwargs["reply_markup"].inline_keyboard[0]
-        assert [button.text for button in buttons] == ["Следующие 5", "Всё"]
+        assert [button.text for button in buttons] == ["Следующие 5", "Всё", "Блоки"]
         update.callback_query.edit_message_reply_markup.assert_awaited_once_with(
             reply_markup=None
         )
@@ -373,7 +373,7 @@ def test_large_table_cell_has_complete_details_and_commits_after_all_fragments()
     pages = reply.pages(1)
     assert all(len(page.text) <= 500 for page in pages)
     assert all(page.end == 0 for page in pages[:-1]) and pages[-1].end == 1
-    reconstructed = "".join(page.text.partition("**last**\n")[2].removeprefix("> Evidence: ") for page in pages)
+    reconstructed = "".join(page.text.partition("**last**\n")[2].removeprefix("Evidence: ") for page in pages)
     assert reconstructed == content
     assert "last" in pages[0].text and "Evidence" in pages[0].text
 
@@ -384,7 +384,7 @@ def test_wide_table_defaults_to_complete_full_width_records():
     pages = render_table(headers, [row], start=1, total=1, width_chars=80,
                          chunk_size=4000, language="en")
     assert len(pages) == 1
-    assert pages[0].startswith("> **worker-long-name**")
+    assert pages[0].startswith("**worker-long-name**")
     assert all(f"Metric {i}: {i}" in pages[0] for i in range(1, 10))
     assert row[-1] in pages[0] and "```" not in pages[0] and "Columns" not in pages[0]
 
@@ -439,7 +439,7 @@ def test_live_crit_filters_two_queries_at_source_without_graph_query(settings):
         assert "Filter: state = 2" in requests[0] and "Filter: state != 0" in requests[1]
         output = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
         assert "monitoring-only" in output and "down-host" in output
-        assert "Problem services: 1" in output and "Problem hosts: 1" in output and "<blockquote>" in output
+        assert "Problem services: 1" in output and "Problem hosts: 1" in output and "<blockquote>" not in output
         assert "data_state" not in output and "availability" not in output
         service.graph.query.assert_not_awaited()
         container.agent.respond.assert_not_awaited()
@@ -509,7 +509,7 @@ def test_monitoring_quotes_preserve_details_and_wait_for_next_rows():
     assert output.count("полный") == details.count("полный")
     assert output.count("текст") == details.count("текст")
     html = markdown_to_telegram_html(first[-1].text)
-    assert "<blockquote>" in html and "<pre>" not in html
+    assert "<blockquote>" not in html and "<pre>" not in html
     reply.position = first[-1].end
     assert reply.shown == 2 and reply.remaining == 2
     later = "\n".join(page.text for page in reply.pages(None))
@@ -537,7 +537,7 @@ def test_phone_width_never_splits_columns_into_panels(layout):
     assert not any("Part" in page for page in pages)
 
 
-async def test_wide_compact_details_button_reuses_retained_cells_and_preserves_row_cursor():
+async def test_view_button_reuses_retained_cells_and_preserves_row_cursor():
     message, update, context, container, runtime = environment()
     container.settings.telegram.delivery.compact_table_columns = 2
     text = "| Host | Requested value | Extra info |\n|---|---|---|\n" + "\n".join(
@@ -546,9 +546,9 @@ async def test_wide_compact_details_button_reuses_retained_cells_and_preserves_r
     pending = runtime.pending_reply("telegram:123:0:456")
     assert (pending.shown, pending.remaining) == (10, 13)
     initial = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
-    assert "value-09" in initial and f"{'x' * 50}-09" not in initial
+    assert "value-09" in initial and f"{'x' * 50}-09" in initial
     button = message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][-1]
-    assert button.text == "Details"
+    assert button.text == "Blocks"
     query = SimpleNamespace(data=button.callback_data, answer=AsyncMock(), edit_message_reply_markup=AsyncMock(), message=message)
     update.callback_query = query
     message.reply_text.reset_mock()
@@ -564,26 +564,26 @@ async def test_wide_compact_details_button_reuses_retained_cells_and_preserves_r
         call.args[0] for call in message.reply_text.await_args_list
     )
     await _continue_reply(update, context, "all")
-    assert runtime.pending_reply("telegram:123:0:456") is None
+    assert runtime.pending_reply("telegram:123:0:456") .complete
     container.agent.respond.assert_not_awaited()
 
 
-async def test_small_wide_result_keeps_details_accessible_after_all_rows_are_shown():
+async def test_small_wide_result_keeps_view_switch_accessible_after_all_rows_are_shown():
     message, update, context, container, runtime = environment()
     container.settings.telegram.delivery.compact_table_columns = 1
     text = "| Host | Extra |\n|---|---|\n| one | " + "z" * 100 + " |"
-    assert not await _deliver_reply(update, context=context, container=container, text=text)
+    assert await _deliver_reply(update, context=context, container=container, text=text)
     pending = runtime.pending_reply("telegram:123:0:456")
-    assert pending.remaining == 0 and not pending.complete
+    assert pending.remaining == 0 and pending.complete
     assert len(message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0]) == 1
     message.reply_text.reset_mock()
-    await _continue_reply(update, context, "details")
+    await _continue_reply(update, context, "blocks", token=pending.token)
     assert "z" * 100 in "\n".join(call.args[0] for call in message.reply_text.await_args_list)
-    assert runtime.pending_reply("telegram:123:0:456") is None
+    assert runtime.pending_reply("telegram:123:0:456") .complete
     container.agent.respond.assert_not_awaited()
 
 
-async def test_short_inventory_with_empty_columns_uses_a_phone_width_table_and_retained_details():
+async def test_inventory_view_switch_keeps_unknown_requested_columns_and_preserves_source():
     message, update, context, container, runtime = environment()
     rows = [("agplenus-desktop", "01"), ("agplenus-desktop", "02"),
             ("agplenus-fepmonster", "45"), ("agplenus-fepmonster", "86"),
@@ -594,22 +594,22 @@ async def test_short_inventory_with_empty_columns_uses_a_phone_width_table_and_r
     pending = runtime.pending_reply("telegram:123:0:456")
     initial = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
     assert "<pre><code>" in initial and "<blockquote>" not in initial
-    assert "Not populated in any row: GPU model, Vendor" in initial
+    assert "GPU model" in initial and "Vendor" in initial
     assert "common prefix" not in initial and "00000000:" in initial
     grid = initial.partition("<pre><code>")[2].partition("</code></pre>")[0]
-    assert all(len(line) <= 64 for line in grid.splitlines())
-    assert "GPU model" not in grid and "Vendor" not in grid
+    assert "00000000:" in grid
+    assert "GPU model" in grid and "Vendor" in grid
     assert sum("agplenus-fepmonster" in line for line in grid.splitlines()) == 4
     assert pending.shown == 7 and pending.remaining == 0
-    assert not pending.complete and pending.has_details
-    assert message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text == "Details"
+    assert pending.complete
+    assert message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text == "Blocks"
     assert [unit.row[-1] for unit in pending.units] == [f"00000000:{item}:00.0" for _, item in rows]
     message.reply_text.reset_mock()
-    await _continue_reply(update, context, "details")
+    await _continue_reply(update, context, "blocks", token=pending.token)
     expanded = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
     assert expanded.count("PCI address: 00000000:") == 7
     assert "GPU model: —" in expanded and "Vendor: —" in expanded
-    assert runtime.pending_reply("telegram:123:0:456") is None
+    assert runtime.pending_reply("telegram:123:0:456") .complete
     container.agent.respond.assert_not_awaited()
 
 

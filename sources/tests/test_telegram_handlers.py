@@ -310,7 +310,7 @@ def test_wide_single_host_table_preserves_every_value_in_records() -> None:
     model = "AMD EPYC 73F3 16-Core Processor"
     text = f"| Host | CPU | RAM | Disks |\n|---|---|---|---|\n| pve1 | {model} | 1024 GiB | 4 × Samsung SSD 870, 500 GB each |"
     pages = _telegram_table_pages(text, 10, width_chars=60)
-    assert len(pages) == 1 and "> **pve1**" in pages[0]
+    assert len(pages) == 1 and "**pve1**" in pages[0]
     assert "pve1" in pages[0] and "1024 GiB" in pages[0]
     assert model in pages[0]
     assert "AMD EPYC" in pages[0] and "500 GB" in pages[0]
