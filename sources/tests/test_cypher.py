@@ -233,6 +233,14 @@ async def test_saved_generations_remain_explicit_across_republication_and_joins(
                                  parameters={'left': first['result_ref'], 'right': second['result_ref']}, scope='turn')
     assert 'generation' not in joined
     assert {item['generation'] for item in joined['source_dependencies']} == {'g1', 'g2'}
+    hybrid = await service.query('CALL topology.result($ref) YIELD row MATCH (h:Host) WHERE h.name=row.host RETURN h.name AS host',
+                                 parameters={'ref': first['result_ref']}, scope='turn')
+    assert 'generation' not in hybrid
+    assert {item['generation'] for item in hybrid['source_dependencies']} == {'g1', 'g2'}
+    repeated = await service.query('CALL topology.result($ref) YIELD row RETURN row.host AS host',
+                                   parameters={'ref': hybrid['result_ref']}, scope='turn')
+    assert 'generation' not in repeated
+    assert repeated['source_dependencies'][0]['generations'] == ['g1', 'g2']
 
 
 def test_lldp_incoming_gaps_keep_possible_destination_scope(environment):

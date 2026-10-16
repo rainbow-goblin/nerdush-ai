@@ -358,16 +358,25 @@ class CypherRequest:
             for source in item.get("source_attempts", []))) or (["resident"] if self.uses_resident else [])
         result["source_backed"] = self.uses_resident or any(
             item.get("source_backed", bool(item.get("source_attempts"))) for item in self.inputs)
+        def input_generations(item):
+            """Carry compact generation sets through saved combinations without copying history."""
+            dependencies = [item, *(entry for entry in item.get("source_dependencies", []) if isinstance(entry, dict))]
+            return {generation for entry in dependencies
+                    for generation in ([entry["generation"]] if entry.get("generation") else entry.get("generations", []))}
+
         result["source_dependencies"] = [
             {**{key: deepcopy(item[key]) for key in ("source", "generation", "collected_at", "observed_at", "static_cache")
-                if key in item}, "result_ref": item.get("result_ref", item.get("source_result_ref"))}
+                if key in item}, "result_ref": item.get("result_ref", item.get("source_result_ref")),
+             **({"generations": sorted(input_generations(item))} if len(input_generations(item)) > 1 else {})}
             for item in self.inputs]
         result["metric_coverage"] = {host: metrics for item in self.inputs for host, metrics in item.get("metric_coverage", {}).items()}
         if any(item.get("selection_reuse") for item in self.inputs):
             result["selection_reuse"] = {"kind": "session"}
-        generations = {item["generation"] for item in self.inputs if item.get("generation")}
+        generations = set().union(*(input_generations(item) for item in self.inputs))
         if self.resident and self.uses_resident:
             generations.add(self.resident.generation)
+            if self.inputs:
+                result["source_dependencies"].append({"source": "topology", "generation": self.resident.generation})
             failures = self.source_failures(executor)
             result["issues"].extend(failures)
             if failures:
