@@ -36,6 +36,10 @@ class TablePolicy:
     detail_rows: tuple[tuple[tuple[str, ...], ...], ...] = ()
     compact_columns: tuple[int, ...] | None = None
     column_tooltips: tuple[str | None, ...] = ()
+    title: str = ""
+    preserve_columns: bool = False
+    owner_column: int | None = None
+    detail_members: bool = False
 
 
 class RenderedAnswer(str):

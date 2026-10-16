@@ -143,20 +143,21 @@ async def test_native_disclosure_failure_retries_unsent_data_without_repeating_p
     assert sum(packet.get('blocks', [{}])[0].get('type') == 'table' for packet in payloads(bot)) == 1
 
 
-async def test_block_view_includes_collapsed_supplementary_data_and_next_keeps_mode():
+async def test_block_view_inlines_supplementary_data_and_next_keeps_mode():
     message, update, context, container, runtime, bot = native_environment()
     await _deliver_reply(update, context=context, container=container, text=answer())
     reply = runtime.pending_reply('telegram:123:0:456')
     bot.do_api_request.reset_mock()
     await _continue_reply(update, context, 'blocks', token=reply.token)
     sent = payloads(bot)
-    assert 'node-09' in ''.join(packet.get('html', '') for packet in sent)
+    assert 'node-09' in json.dumps(sent, ensure_ascii=False)
     assert 'extra-9-' in json.dumps(sent) and 'extra-10-' not in json.dumps(sent)
     assert reply.shown == 10
+    assert all(block['type'] != 'details' for packet in sent for block in packet['blocks'])
     bot.do_api_request.reset_mock()
     await _continue_reply(update, context, 'next')
     assert reply.complete and reply.view_mode == 'blocks'
-    assert 'node-11' in ''.join(packet.get('html', '') for packet in payloads(bot))
+    assert 'node-11' in json.dumps(payloads(bot), ensure_ascii=False)
     assert 'extra-11-' in json.dumps(payloads(bot))
 
 

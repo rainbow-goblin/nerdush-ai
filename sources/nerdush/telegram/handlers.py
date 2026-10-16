@@ -1835,9 +1835,7 @@ async def _send_pending(update: Update, reply: PendingReply, count: int | None,
             buttons.append(InlineKeyboardButton(reply.formats.label("paging.extras", reply.language),
                 callback_data=f"nerdush:page:{reply.token}:extras"))
         rows = [buttons]
-        if reply.tabular and reply.view_mode is not None:
-            rows.append([InlineKeyboardButton(reply.formats.label("paging.info", reply.language),
-                callback_data=f"nerdush:page:{reply.token}:info")])
+        if reply.tabular and reply.view_mode is not None and (not reply.rich_available or reply.view_mode == "blocks"):
             hints = [InlineKeyboardButton("ⓘ " + label[:40], callback_data=callback)
                      for label, callback in reply.column_hints()[:18]]
             rows.extend(hints[i:i + 3] for i in range(0, len(hints), 3))

@@ -35,9 +35,7 @@ authorizes full delivery. An explicit all request completes output
 across cancellable batches when `auto_continue_all` is enabled; disabling it
 requires another continuation between batches. The original request and this
 operator policy determine delivery, independently of the model's proposed mode.
-`require_rows_patterns` declares inventory requests independently of column
-preservation. Selection size, model preview size and Telegram delivery size remain
-separate.
+Selection size, model preview size and Telegram delivery size remain separate.
 
 ## Default adaptive layout
 
@@ -56,13 +54,13 @@ are owned by the runtime rather than model-authored caveats.
 - Inventory grids must fit `telegram.reply_table_width_chars` in display cells; wider or multiline views use full-width records rather than separate column panels. Before choosing the layout, `compact_table_hide_empty_columns` omits columns whose values are all empty or the catalogue's missing-value marker, across the complete retained table. A notice names those unavailable fields; they remain accessible through Details. A table with no meaningful values retains its fields. Numeric zero and explicit unknown classifications are values, not empty cells.
 - When needed to fit a grid, `compact_table_common_prefix_min_chars` permits a shared identifier namespace/path prefix to move above it. The prefix ends at a colon or path separator, is printed explicitly, and is exactly shared by all populated values. Full identifiers remain retained and accessible through Details. `0` disables prefix factoring. This applies to arbitrary scalar columns without entity-specific aliases, identifier rewriting or shortened headers. Prefix/empty-field decisions use all retained rows, so later pages do not reinterpret the same column.
 - A wide initial view retains up to `compact_table_columns` meaningful fields in their selected order and bounds cells by `compact_table_cell_chars`. Details expands the latest shown page and future pages without changing row counts or invoking the model/source. A narrow view keeps all meaningful fields even if it exceeds the wide-table column limit. `grid_max_columns` controls the single-object transition in auto layout; `details_priority_weight` remains accepted for compatibility. Explicit recursive details remain field-by-field.
-- `deduplicate_columns: true` compares exact displayed column vectors across the complete retained selection before pagination. Identical meaningful columns share one value with captions joined using `column_alias_separator`, for example `Interface / Name`. Missing-only columns retain their separate meanings when comparing duplicates; distinct State/Host/Age/Service/Details roles stay separate. Identical host values across the entire selection move to a shared heading in neutral tables; a single page cannot cause a host column to disappear. With `contextual_constants: true`, other constant properties, including missing-only fields such as an unreported LLDP neighbour, also move above neutral tables while preserving an identity column and the original row counts; large context values remain cells.
+- `deduplicate_columns: true` merges declared equivalent fields only when their complete vectors agree. Source-backed tables compare raw values before formatting. With `contextual_constants: true`, repeated owners become headings and other known raw-equal properties become shared context; unknown values never establish a known constant. Identity and original component rows remain intact. Explicit comparisons and fixed-column requests retain their columns.
 - `telegram.delivery.max_messages_per_batch: 8` in `config.yml` limits data messages per batch; a continuation notice may add one control message. Unsent content stays retained, including partially sent row fragments, without dropping or replaying already delivered fragments. An explicit All request can continue through multiple bounded batches.
 - `telegram.delivery.large_result_blocks: 50` requires an initial delivery choice for long unstructured output. Text blocks cannot bypass the message cap by appearing alongside a table.
 - `telegram.delivery.large_result_rows: 1000` classifies large retained tables for delivery notices. Tables still show their first page, including when above this threshold; if the message cap interrupts an atomic row batch before any rows are committed, controls offer First N / Print everything. `0` disables the classification. Continuations read retained rows without another model or data query.
 - Mixed WARN/CRIT and OK results retain source order and exact next-N/all row counts. Literal user code fences are never interpreted as data tables.
-- Comparisons and details preserve constant columns using `preserve_columns_purposes`; `preserved_columns_layout: grid` prefers grids for comparison and explicitly preserved table views, subject to the width budget and compact delivery policy. A user asking for a table also preserves columns using `preserve_columns_patterns`. Model-authored tables do not infer constant properties from rounded strings by default (`model_tables_contextual_constants: false`). Source-backed tables compare raw values.
-- `full_delivery_patterns` recognizes explicit requests for complete output in the original user message. A model's `delivery: all` alone cannot start a complete send. Large-result confirmation and message limits still apply.
+- Comparisons and details preserve constant columns using `preserve_columns_purposes`; `preserved_columns_layout: grid` supplies the compatibility form for fixed layouts. `presentation.preserve_columns` preserves explicitly requested fields. Model-authored tables do not infer constant properties from rounded strings by default (`model_tables_contextual_constants: false`). Source-backed tables compare raw values.
+- The model selects `delivery` from the user's request and the configured default. Complete delivery still obeys the configured cancellable message batches.
 
 `answers.fact`, `answers.quantity` and `answers.quantity_exact` format scalar
 observations. Decimal precision limits live in `agent.e0.presentation` in
@@ -71,6 +69,33 @@ observations. Decimal precision limits live in `agent.e0.presentation` in
 `table_rendering.column_roles` contains five-language aliases for State, Host, Age, Details and Service, so a model-authored `State / Host / Service / Details` table follows the same policy as native monitoring output. Unknown header roles keep their values. `states.services` and `states.hosts` keep numeric host and service state meanings distinct.
 
 `table_rendering.layout: grid` explicitly selects grids; `blockquote` explicitly selects full-width records. `healthy_column_order` controls the neutral OK table's column order. The default is Check, Age (when known), Details.
+
+## Native tables and retained records
+
+Telegram's `sendRichMessage` receives explicit native tables. `result_titles`
+travel with their tables through paging and view switches, including selections
+with identical headers and row counts. Owner columns use schema provenance when
+available, with the configured column roles as the compatibility fallback.
+Repeated owners are grouped without sorting or deduplicating source rows.
+
+Context is factored before calculating width. Primary columns remain visible;
+the shortest supplementary columns are added when they fit. Scalar list items
+occupy separate lines, and width is measured over the longest explicit line.
+Declare rate columns with `unit: mbit_per_second` and
+`display_unit: compact_rate` for decimal 100M / 1G / 10G values. Byte conversions
+remain separate and retained source quantities do not change.
+
+Supplementary sections are named for the host/section/record and row number.
+They omit repeated primary fields and columns with no populated values.
+The generic navigation-info button is omitted; a declared useful `Column.tooltip`
+still appears as an on-demand column hint.
+
+Blocks renders each record as an explicit native block quotation with separate
+paragraphs for its fields. Single-record supplementary fields are inlined;
+grouped member records remain in named expandable sections. Native block and
+text limits are both enforced. Table/Blocks replay the last committed range
+without advancing the cursor or making another model/source request. Older API
+servers receive the retained literal-table or formatted-record fallback.
 
 ## Monitoring
 

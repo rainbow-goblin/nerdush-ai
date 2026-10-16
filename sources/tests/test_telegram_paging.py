@@ -52,7 +52,7 @@ def test_next_25_then_all_has_exact_ranges_and_never_calls_agent():
         assert message.reply_text.await_count == 3  # Intro, one grid, count/controls.
         notice = message.reply_text.await_args.args[0]
         assert "78" in notice and "68" in notice and "ещё 25" in notice
-        assert message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[1][0].callback_data.endswith(":info")
+        assert all(not button.callback_data.endswith(":info") for row in message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard for button in row)
         first = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
         assert "host-009" in first and "host-010" not in first
         message.reply_text.reset_mock()
@@ -599,7 +599,8 @@ async def test_inventory_view_switch_keeps_unknown_requested_columns_and_preserv
     grid = initial.partition("<pre><code>")[2].partition("</code></pre>")[0]
     assert "00000000:" in grid
     assert "GPU model" in grid and "Vendor" in grid
-    assert sum("agplenus-fepmonster" in line for line in grid.splitlines()) == 4
+    assert initial.count("agplenus-fepmonster") == 1
+    assert sum("00000000:" in line for line in initial.splitlines()) == 7
     assert pending.shown == 7 and pending.remaining == 0
     assert pending.complete
     assert message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text == "Blocks"

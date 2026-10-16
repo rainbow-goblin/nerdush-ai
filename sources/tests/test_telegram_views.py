@@ -1,4 +1,5 @@
 """Native transport, retained view switching and lossless row delivery."""
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -36,7 +37,9 @@ async def test_native_table_uses_public_api_and_preserves_topic_and_literal_valu
     assert call.kwargs['api_kwargs']['message_thread_id'] == 77
     assert call.kwargs['api_kwargs']['business_connection_id'] == 'business'
     assert cells(call)[0][0]['is_header'] is True
-    assert cells(call)[1][1]['text'] == value
+    assert cells(call)[1][0]['text'] == value
+    assert any(block.get('text') == 'node' for sent in bot.do_api_request.await_args_list
+               for block in sent.kwargs['api_kwargs']['rich_message']['blocks'])
     assert call.kwargs['api_kwargs']['rich_message']['blocks'][0]['is_compact'] is True
     assert runtime.pending_reply('telegram:123:0:456').complete
     assert message.reply_text.await_args.kwargs['reply_markup'].inline_keyboard[0][0].text == 'Blocks'
@@ -51,15 +54,15 @@ async def test_table_blocks_table_and_next_reuse_same_rows_and_columns():
     message.reply_text.reset_mock()
     bot.do_api_request.reset_mock()
     await _continue_reply(update, context, 'blocks', token=token)
-    blocks = '\n'.join(call.kwargs["api_kwargs"]["rich_message"].get("html", "") for call in bot.do_api_request.await_args_list)
+    blocks = '\n'.join(json.dumps(call.kwargs["api_kwargs"]["rich_message"], ensure_ascii=False) for call in bot.do_api_request.await_args_list)
     assert 'host-009' in blocks and 'host-010' not in blocks
-    assert '<blockquote>' not in blocks and '<b>host-009</b>' in blocks
+    assert '"type": "blockquote"' in blocks and '"type": "paragraph"' in blocks
     assert reply.shown == 10 and reply.view_mode == 'blocks'
-    assert bot.do_api_request.await_args.kwargs["api_kwargs"]["rich_message"].get("html")
+    assert bot.do_api_request.await_args.kwargs["api_kwargs"]["rich_message"]["blocks"]
     message.reply_text.reset_mock()
     bot.do_api_request.reset_mock()
     await _continue_reply(update, context, 'next')
-    blocks = '\n'.join(call.kwargs["api_kwargs"]["rich_message"].get("html", "") for call in bot.do_api_request.await_args_list)
+    blocks = '\n'.join(json.dumps(call.kwargs["api_kwargs"]["rich_message"], ensure_ascii=False) for call in bot.do_api_request.await_args_list)
     assert 'host-010' in blocks and 'host-019' in blocks and 'host-020' not in blocks
     assert reply.shown == 20
     await _continue_reply(update, context, 'table', token=token)
@@ -110,7 +113,9 @@ async def test_native_failure_commits_only_after_last_long_cell_fragment():
     successful = [call for call in bot.do_api_request.await_args_list]
     # One rejected request was retried at the retained cursor.
     successful.pop(2)
-    recovered = ''.join(row[1]['text'] for call in successful for row in cells(call)[1:])
+    recovered = ''.join(row[0]['text'] for call in successful
+                        if call.kwargs['api_kwargs']['rich_message']['blocks'][0]['type'] == 'table'
+                        for row in cells(call)[1:])
     assert recovered == value
 
 
@@ -164,7 +169,7 @@ async def test_completed_long_last_row_switch_replays_only_that_range():
     message.reply_text.reset_mock()
     bot.do_api_request.reset_mock()
     await _continue_reply(update, context, 'blocks', token=reply.token)
-    output = '\n'.join(call.kwargs['api_kwargs']['rich_message'].get('html', '') for call in bot.do_api_request.await_args_list)
+    output = '\n'.join(json.dumps(call.kwargs['api_kwargs']['rich_message'], ensure_ascii=False) for call in bot.do_api_request.await_args_list)
     assert 'host-last' in output and 'TAIL' in output
     assert 'host-009' not in output and 'host-000' not in output
     assert reply.shown == 11 and reply.complete
@@ -194,12 +199,13 @@ async def test_native_views_keep_unknown_primary_fields_and_only_hide_declared_s
             headers=('Host', 'Model', 'vCPU', 'Supplementary'), rows=1, compact_columns=(0, 1, 2))])
     await _deliver_reply(update, context=context, container=container, text=text)
     primary = next(call for call in bot.do_api_request.await_args_list if call.kwargs['api_kwargs']['rich_message']['blocks'][0]['type'] == 'table')
-    assert [cell['text'] for cell in cells(primary)[0]] == ['Host', 'Model', 'vCPU']
-    assert cells(primary)[1][1]['text'] == '—'
+    assert [cell['text'] for cell in cells(primary)[0]] == ['Model', 'vCPU']
+    assert cells(primary)[1][0]['text'] == '—'
     reply = runtime.pending_reply('telegram:123:0:456')
     message.reply_text.reset_mock()
     bot.do_api_request.reset_mock()
     await _continue_reply(update, context, 'blocks', token=reply.token)
-    output = '\n'.join(call.kwargs['api_kwargs']['rich_message'].get('html', '') for call in bot.do_api_request.await_args_list)
-    assert 'Model: —' in output and 'vCPU: 32' in output and 'Supplementary' not in output
+    output = '\n'.join(json.dumps(call.kwargs['api_kwargs']['rich_message'], ensure_ascii=False) for call in bot.do_api_request.await_args_list)
+    assert 'Model: —' in output and 'vCPU: 32' in output and 'Supplementary:' in output
+    assert '"type": "details"' not in output
     assert reply.units[0].row[-1] == 'x' * 100

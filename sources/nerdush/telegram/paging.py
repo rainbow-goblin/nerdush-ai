@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from os.path import commonprefix
 from time import monotonic
@@ -67,9 +68,10 @@ def _clip_cell(value: str, limit: int, formats: MessageFormats) -> str:
 
 
 def _display_width(value: str) -> int:
-    """Conservatively count terminal cells, including wide Unicode characters."""
-    return sum(0 if unicodedata.combining(char) or unicodedata.category(char) == "Cf"
-               else 2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1 for char in value)
+    """Measure the widest explicit line, including wide Unicode characters."""
+    return max((sum(0 if unicodedata.combining(char) or unicodedata.category(char) == "Cf"
+                    else 2 if unicodedata.east_asian_width(char) in {"W", "F"} else 1 for char in line)
+                for line in value.replace("<br>", "\n").splitlines()), default=0)
 
 
 def _compact_projection(headers, rows, formats, policy, width_chars, preserve_columns=False, compact_columns=None):
@@ -423,6 +425,9 @@ class Unit:
     column_tooltips: tuple[str | None, ...] = ()
     detail_headers: tuple[str, ...] = ()
     detail_rows: tuple[tuple[str, ...], ...] = ()
+    table_title: str = ""
+    context_columns: tuple[int, ...] = ()
+    detail_members: bool = False
 
 
 @dataclass(slots=True)
@@ -480,6 +485,7 @@ class PendingReply:
         units, prose, index, table_id = [], [], 0, 0
         formats = formats or default_message_formats()
         delivery_policy = delivery_policy or DeliveryPolicy()
+        table_policies = list(getattr(text, "tables", ()))
         def flush() -> None:
             value = "\n".join(prose).strip()
             # Blank-delimited records remain together unless transport size requires splitting.
@@ -512,12 +518,16 @@ class PendingReply:
                 continue
             flush()
             table_id += 1
-            policy = next((policy for policy in getattr(text, "tables", ())
-                           if tuple(headers) == policy.headers and len(rows) == policy.rows), None)
+            policy_index = next((i for i, item in enumerate(table_policies)
+                                 if tuple(headers) == item.headers and len(rows) == item.rows), None)
+            policy = table_policies.pop(policy_index) if policy_index is not None else None
             if policy is None:
                 headers, rows = deduplicate_columns(headers, rows, formats)
-            host_index = next((i for i, header in enumerate(headers)
-                               if formats.column_role(header) == "host"), None)
+            if policy and policy.title and units and units[-1].row is None and units[-1].text == policy.title:
+                # The title travels with its table, including view replays and later pages.
+                units.pop()
+            host_index = policy.owner_column if policy and policy.owner_column is not None else next(
+                (i for i, header in enumerate(headers) if formats.column_role(header) == "host"), None)
             hosts = {row[host_index] for row in rows} if host_index is not None else set()
             shared_host = next(iter(hosts)) if len(hosts) == 1 and next(iter(hosts)) not in {"", formats.unknown_value} else None
             shared_fields = []
@@ -531,27 +541,54 @@ class PendingReply:
                         shared_fields.append((i, rows[0][i] or formats.unknown_value))
             roles = [formats.column_role(header) for header in headers]
             monitoring = "host" in roles and "details" in roles and any(role in {"state", "host_state"} for role in roles)
+            missing_values = {"", formats.unknown_value, *formats.labels["answers.not_reported"].values()}
+            preserve = bool(policy and policy.preserve_columns)
+            group_owner = (host_index is not None and len(headers) > 1 and not monitoring
+                           and not preserve and formats.table_rendering.contextual_constants)
+            host_counts = Counter(row[host_index] for row in rows) if host_index is not None else {}
+            identity_index = next((i for i, role in enumerate(roles) if role == "identity"),
+                                  next((i for i in range(len(headers)) if i != host_index), 0))
+            if not monitoring and not preserve and formats.table_rendering.contextual_constants:
+                # Only raw-equal constants declared upstream may be factored after formatting.
+                shared_fields = [(i, rows[0][i]) for i in (policy.constants if policy else [i for i, _ in shared_fields])
+                                 if i not in {host_index, identity_index} and roles[i] not in {"state", "host_state", "age"}
+                                 and rows[0][i] not in missing_values]
+            elif preserve:
+                shared_fields = []
             compact_columns, compact_prefixes, empty_columns, compact = _compact_projection(
                 headers, rows, formats, delivery_policy, width_chars, bool(policy and policy.force_grid),
                 policy.compact_columns if policy else None)
             compact = compact and not monitoring
             # Native views preserve declared fields, including unknown values.
             # Only explicitly supplementary columns may leave a narrow table.
-            full_width = sum(max(_display_width(value) for value in
-                             [headers[i], *(row[i] for row in rows)]) for i in range(len(headers)))
-            full_width += 2 * max(0, len(headers) - 1)
-            view_columns = (policy.compact_columns if policy and policy.compact_columns
-                            and full_width > width_chars else tuple(range(len(headers))))
-            units.extend(Unit(headers=headers, row=row, row_index=i + 1,
-                              table_total=len(rows), table_id=table_id, shared_host=shared_host,
+            widths = {i: max(_display_width(value) for value in [headers[i], *(row[i] for row in rows)])
+                      for i in range(len(headers))}
+            def width(selected):
+                """Account for context removal before spending the table's width budget."""
+                return sum(widths[index] for index in selected) + 2 * max(0, len(selected) - 1)
+            for i, row in enumerate(rows):
+                owner = (row[host_index] if group_owner and row[host_index] not in missing_values
+                         and (host_counts[row[host_index]] > 1 or len(rows) == 1) else None)
+                context_columns = tuple([*(index for index, _ in shared_fields), *([host_index] if owner else [])])
+                available = tuple(index for index in range(len(headers)) if index not in context_columns)
+                view_columns = available
+                if not preserve and policy and policy.compact_columns and width(available) > width_chars:
+                    selected = [index for index in available if index in policy.compact_columns]
+                    for index in sorted((index for index in available if index not in selected), key=widths.get):
+                        if width([*selected, index]) <= width_chars:
+                            selected.append(index)
+                    view_columns = tuple(index for index in available if index in selected) or available[:1]
+                units.append(Unit(headers=headers, row=row, row_index=i + 1,
+                              table_total=len(rows), table_id=table_id, shared_host=owner if group_owner else shared_host,
                               shared_fields=shared_fields,
                               force_grid=bool(policy and policy.force_grid),
                               compact_columns=compact_columns, view_columns=view_columns, compact_prefixes=compact_prefixes,
                               compact_empty_columns=empty_columns, compact=compact,
                               column_tooltips=policy.column_tooltips if policy else (),
                               detail_headers=policy.detail_headers if policy else (),
-                              detail_rows=policy.detail_rows[i] if policy and policy.detail_rows else ())
-                         for i, row in enumerate(rows))
+                              detail_rows=policy.detail_rows[i] if policy and policy.detail_rows else (),
+                              table_title=policy.title if policy else "", context_columns=context_columns,
+                              detail_members=policy.detail_members if policy else False))
             index = cursor
         flush()
         if table_id == 0 and len(text) <= chunk_size:
@@ -737,9 +774,11 @@ class PendingReply:
     def view_pages(self, count: int | None, *, start: int | None = None,
                    stop: int | None = None, rows_only: bool = False) -> list[Page]:
         """Use the same selected fields in native tables and neutral records."""
-        from .rich_tables import table_pages
+        from .rich_tables import table_pages, record_pages
         position, consumed, pages = self.position if start is None else start, 0, []
         stop = len(self.units) if stop is None else stop
+        last_owner = None
+        last_table = None
         while position < stop:
             unit = self.units[position]
             if count is not None and consumed >= count and self.weight(unit):
@@ -753,7 +792,8 @@ class PendingReply:
             end = position
             while end < stop and end - position < self.page_rows:
                 candidate = self.units[end]
-                if candidate.row is None or candidate.table_id != unit.table_id:
+                if (candidate.row is None or candidate.table_id != unit.table_id
+                        or candidate.shared_host != unit.shared_host or candidate.view_columns != unit.view_columns):
                     break
                 if count is not None and consumed + end - position >= count:
                     break
@@ -761,19 +801,47 @@ class PendingReply:
             columns = unit.view_columns or tuple(range(len(unit.headers)))
             headers = [unit.headers[i] for i in columns]
             rows = [[item.row[i] for i in columns] for item in self.units[position:end]]
+            context = []
+            if unit.context_columns and unit.shared_host and last_owner != unit.shared_host:
+                context.append(("heading", unit.shared_host))
+            if unit.table_title and (last_table != unit.table_id or last_owner != unit.shared_host):
+                context.append(("heading", unit.table_title))
+            if last_table != unit.table_id or last_owner != unit.shared_host:
+                context.extend(("paragraph", self.formats.render("answers.inline_field", label=unit.headers[i], value=value))
+                               for i, value in unit.shared_fields if i in unit.context_columns)
+            last_owner, last_table = unit.shared_host, unit.table_id
+            if context:
+                text = self.formats.join("line", [self.formats.render("tables.group_header", host=value)
+                    if kind == "heading" else value for kind, value in context])
+                blocks = [{"type": kind, "text": value, **({"size": 4} if kind == "heading" else {})}
+                          for kind, value in context]
+                # Long common values still obey the transport budget; they are
+                # never discarded merely because they moved above the table.
+                if len(text) > self.chunk_size:
+                    pages.extend(Page(part, position) for part in prose_blocks(text, self.chunk_size))
+                else:
+                    pages.append(Page(text, position, {"blocks": blocks, "skip_entity_detection": True}))
             if self.view_mode == "blocks":
-                pieces = render_mobile_table(headers, rows, formats=self.formats,
-                                             chunk_size=self.chunk_size, preserve_columns=True)
-                from .formatting import markdown_to_telegram_html
-                pages.extend(Page(piece, position, {"html": markdown_to_telegram_html(piece, self.formats)})
-                             for piece in pieces)
+                records = []
+                for item, row in zip(self.units[position:end], rows, strict=True):
+                    extra_headers, extra_rows = self.extra_data(item, include_members=False)
+                    # Single-record supplementary fields belong inside its card.
+                    # Group members retain their own named disclosure rather than
+                    # being confused with fields of the aggregate row.
+                    if len(extra_rows) == 1:
+                        card_headers, card_row = [*headers, *extra_headers], [*row, *extra_rows[0]]
+                    else:
+                        card_headers, card_row = headers, row
+                    records.append((card_headers, card_row))
+                pages.extend(Page(text, position, rich) for text, rich in record_pages(
+                    records, formats=self.formats, chunk_size=self.chunk_size))
             else:
                 hints = {i: self.hint_callback(unit.table_id, column) for i, column in enumerate(columns)
                          if column < len(unit.column_tooltips) and unit.column_tooltips[column]}
                 pieces = table_pages(headers, rows, chunk_size=self.chunk_size, header_hints=hints)
                 pages.extend(Page(text, position, rich) for text, rich in pieces)
             if self.rich_available:
-                pages.extend(self.extra_pages(position, end, pack=True))
+                pages.extend(self.extra_pages(position, end, pack=True, grouped_only=self.view_mode == "blocks"))
             if pages:
                 pages[-1].end = end
             consumed += end - position
@@ -807,32 +875,52 @@ class PendingReply:
         return self.formats.label("paging.info_text", self.language).format(
             shown=self.shown, total=self.total, source=", ".join(sources) or self.formats.unknown_value)
 
-    def extra_data(self, unit: Unit):
-        if unit.detail_headers and unit.detail_rows:
-            return list(unit.detail_headers), [list(row) for row in unit.detail_rows]
-        hidden = [i for i in range(len(unit.headers or ())) if i not in unit.view_columns]
-        if hidden and unit.view_columns:
-            return [unit.headers[i] for i in hidden], [[unit.row[i] for i in hidden]]
-        return [], []
+    def extra_data(self, unit: Unit, *, include_members: bool = True):
+        """Return only additional populated fields, excluding values already in context."""
+        missing = {"", self.formats.unknown_value, *self.formats.labels["answers.not_reported"].values()}
+        hidden = [i for i in range(len(unit.headers or ()))
+                  if i not in unit.view_columns and i not in unit.context_columns]
+        headers = [unit.headers[i] for i in hidden]
+        rows = [[unit.row[i] for i in hidden]] if hidden else []
+        if unit.detail_headers and unit.detail_rows and (include_members or not unit.detail_members):
+            if not unit.detail_members:
+                headers.extend(unit.detail_headers)
+                rows = [[*(rows[0] if rows else []), *unit.detail_rows[0]]]
+            else:
+                # A grouped detail table describes member records, not this row's fields.
+                headers, rows = list(unit.detail_headers), [list(row) for row in unit.detail_rows]
+        if not rows:
+            return [], []
+        kept = [i for i in range(len(headers)) if any(row[i] not in missing for row in rows)]
+        return [headers[i] for i in kept], [[row[i] for i in kept] for row in rows] if kept else []
 
     @property
     def has_extras(self) -> bool:
         return any(self.extra_data(unit)[1] for unit in self.units[self.last_page_start:self.position] if unit.row is not None)
 
-    def extra_pages(self, start: int, end: int, *, pack: bool = False) -> list[Page]:
+    def extra_pages(self, start: int, end: int, *, pack: bool = False, grouped_only: bool = False) -> list[Page]:
         from .rich_tables import disclosure_pages
         pages = []
         for unit in self.units[start:end]:
             if unit.row is None:
                 continue
-            headers, rows = self.extra_data(unit)
-            if not rows:
-                continue
-            # Row number remains unambiguous even when a long identity is shortened
-            # in this control label; the selected row itself always stays complete.
-            summary = self.formats.label("paging.extra_summary", self.language).format(row=unit.row_index)
-            for text, rich in disclosure_pages(summary, headers, rows, chunk_size=self.chunk_size):
-                pages.append(Page(text, start, rich, True))
+            identity = next((unit.row[i] for i in unit.view_columns if self.formats.column_role(unit.headers[i]) == "identity"),
+                            next((unit.row[i] for i in unit.view_columns
+                                  if self.formats.column_role(unit.headers[i]) not in {"host", "state", "host_state", "age"}), unit.row[0]))
+            identity = " / ".join(dict.fromkeys(value for value in (unit.shared_host, unit.table_title, identity) if value))
+            summary = self.formats.label("paging.extra_summary", self.language).format(identity=identity, row=unit.row_index)
+            datasets = []
+            if unit.detail_members and not grouped_only:
+                # Parent quantities and child records are different row entities.
+                # Preserve hidden parent fields even when a member table exists.
+                datasets.append(self.extra_data(unit, include_members=False))
+            if not grouped_only or unit.detail_members:
+                datasets.append(self.extra_data(unit))
+            for headers, rows in datasets:
+                if not rows:
+                    continue
+                for text, rich in disclosure_pages(summary, headers, rows, chunk_size=self.chunk_size):
+                    pages.append(Page(text, start, rich, True))
         if pack:
             from .rich_tables import pack_disclosures
             return [Page(text, start, rich, True) for text, rich in pack_disclosures(

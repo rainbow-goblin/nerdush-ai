@@ -62,6 +62,10 @@ enums:
   - steps
   source_unit:
   - bytes
+  - bit_per_second
+  - kbit_per_second
+  - mbit_per_second
+  - gbit_per_second
   display_unit:
   - bytes
   - KiB
@@ -72,6 +76,7 @@ enums:
   - MB
   - GB
   - TB
+  - compact_rate
   acquisition:
   - direct
   - cache
@@ -282,6 +287,7 @@ schemas:
         type: string
         enum: source_unit
         nullable: true
+        description: Source quantity unit established by the queried field or metric. For Port.speed_mbps use mbit_per_second; compact_rate displays decimal rates as 100M, 1G or 10G without modifying retained values.
       display_unit:
         type: string
         enum: display_unit

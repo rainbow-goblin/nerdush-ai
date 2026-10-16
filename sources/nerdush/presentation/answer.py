@@ -23,6 +23,7 @@ from nerdush.presentation.records import projected_semantics, record_view
 from nerdush.presentation.overview import overview_projection
 from nerdush.presentation.selection import selected_row_references
 from nerdush.presentation.units import BYTE_FACTORS as _BYTE_FACTORS
+from nerdush.presentation.units import RATE_FACTORS, compact_rate
 from nerdush.topology2.query import QueryError
 
 
@@ -134,6 +135,8 @@ class _Values:
         self.column_semantics = {}
         self.detail_headers = ()
         self.detail_rows = ()
+        self.table_title = ""
+        self.detail_members = False
 
     def compact(self, value: object, *, summarize: bool = False) -> str:
         """Inline a projection; group repeated structures outside explicit details."""
@@ -179,6 +182,12 @@ class _Values:
         return separator.join(self.compact(item, summarize=summarize) for item in value)
 
     def cell(self, value: object, column: object, *, summarize: bool = False) -> str:
+        if column.unit in RATE_FACTORS and column.display_unit == "compact_rate" and value is not None:
+            try:
+                return compact_rate(value, column.unit)
+            except (InvalidOperation, ValueError, TypeError, KeyError):
+                self.diagnostics.append(self.formats.label("observations.invalid_display_unit", self.language).format(label=column.label))
+                return self.compact(value, summarize=summarize)
         if column.unit == "bytes" and value is not None:
             raw = value.get("decimal") if isinstance(value, dict) else value
             try:
@@ -416,11 +425,13 @@ def _render_rows(
                 )
             )
         headers = tuple([headings[key] for key in policy.columns] + [formats.label("monitoring.service", values.language)])
-        values.table_policies.append(TablePolicy(headers, len(rows)))
+        values.table_policies.append(TablePolicy(headers, len(rows), title=values.table_title,
+                                                preserve_columns=presentation.preserve_columns))
         return values.formats.separators["line"].join(lines)
     constants = tuple(i for i, c in enumerate(columns)
                       if len(rows) > 1 and all(row.get(c.key) == rows[0].get(c.key) for row in rows)
-                      and rows[0].get(c.key) is not None)
+                      and rows[0].get(c.key) is not None
+                      and rows[0].get(c.key) not in values.column_semantics.get(c.key, {}).get("unknown_values", []))
     values.exact_columns, values.precision = set(), {}
     for c in columns:
         if c.unit != "bytes":
@@ -482,11 +493,23 @@ def _render_rows(
                     )
         return values.formats.separators["line"].join(lines)
     if kind == "table":
+        def table_cell(row, column):
+            """Keep scalar collections legible without wrapping a CIDR between its parts."""
+            value = row.get(column.key)
+            if isinstance(value, (list, tuple)) and value and not any(_complex(item) for item in value):
+                return "<br>".join(values.cell(item, column) for item in value)
+            return values.cell(value, column, summarize=presentation.purpose != "details")
+
         values.table_policies.append(TablePolicy(tuple(c.label for c in columns), len(rows), constants,
                                                 True,
                                                 values.detail_headers, values.detail_rows,
                                                 tuple(i for i, c in enumerate(columns) if getattr(c, "compact", None) is not False),
-                                                tuple(getattr(c, "tooltip", None) for c in columns)))
+                                                tuple(getattr(c, "tooltip", None) for c in columns),
+                                                values.table_title, presentation.preserve_columns or presentation.purpose in values.formats.table_rendering.preserve_columns_purposes,
+                                                next((i for i, c in enumerate(columns)
+                                                      if values.column_semantics.get(c.key, {}).get("kind") == "Host"
+                                                      and values.column_semantics.get(c.key, {}).get("field") == "name"), None),
+                                                values.detail_members))
         lines = [
             values.formats.render(
                 "answers.table_row",
@@ -505,11 +528,7 @@ def _render_rows(
             values.formats.render(
                 "answers.table_row",
                 cells=values.formats.table["cell_separator"].join(
-                    values.cell(
-                        row.get(c.key),
-                        c,
-                        summarize=presentation.purpose != "details",
-                    )
+                    table_cell(row, c)
                     for c in columns
                 ),
             )
@@ -815,9 +834,12 @@ def render_answer(
             ]
             if presentation.result_titles.get(reference):
                 blocks.append(presentation.result_titles[reference])
+            values.table_title = presentation.result_titles.get(reference, "")
+            values.detail_members = False
             details = result.get("group_details", {})
             visible_unknown = values.unknown
             if details:
+                values.detail_members = True
                 source = details["source"]
                 detail_source = record_view(source.get("rows", []), source.get("column_semantics", {}))[0]
                 detail_keys = list(dict.fromkeys(key for row in detail_source for key in row))
@@ -836,7 +858,8 @@ def render_answer(
                 full_view = record_view(result.get("rows", []), result.get("column_semantics", {}))[0]
                 full_keys = list(dict.fromkeys(key for row in full_view for key in row))
                 if len(full_view) == len(rows) and set(full_keys) - {column.key for column in columns}:
-                    full_columns = _display_columns(_default_columns(full_keys,
+                    supplementary_keys = [key for key in full_keys if key not in {column.key for column in columns}]
+                    full_columns = _display_columns(_default_columns(supplementary_keys,
                         values.settings, language, values.column_type), full_view, presentation.show_references)
                     values.detail_headers = tuple(column.label for column in full_columns)
                     values.detail_rows = tuple((tuple(values.cell(_visible(row.get(column.key),
@@ -847,6 +870,8 @@ def render_answer(
             values.unknown = visible_unknown
             blocks.append(_render_rows(rows, columns, presentation, values))
             values.detail_headers, values.detail_rows = (), ()
+            values.table_title = ""
+            values.detail_members = False
         for name, summary in result.get("summaries", {}).items():
             values.detail_headers, values.detail_rows = (), ()
             if not summary:

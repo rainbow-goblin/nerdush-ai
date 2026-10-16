@@ -5,6 +5,44 @@ import re
 from itertools import zip_longest
 
 
+def record_pages(records, *, chunk_size, formats):
+    """Give every retained record an explicit card and every field a real paragraph.
+
+    Newlines in rich-message HTML are whitespace, not paragraph boundaries.
+    Reuse the bounded record formatter for fallback text and its literal escaping,
+    then encode the boundaries as native blocks instead of relying on HTML layout.
+    """
+    import json
+    from .formatting import markdown_to_plain_text
+    from .table_layout import render_mobile_table
+
+    def fragments():
+        """Bound both text length and native block count, repeating only the record title."""
+        for headers, row in records:
+            for text in render_mobile_table(headers, [row], formats=formats, chunk_size=chunk_size, preserve_columns=True):
+                lines = [line for line in text.splitlines() if line.strip()]
+                for start in range(1, max(2, len(lines)), 350):
+                    selected = [lines[0], *lines[start:start + 350]]
+                    yield formats.join("line", selected), [markdown_to_plain_text(line, formats) for line in selected]
+
+    texts, blocks, size, weight = [], [], 0, 0
+    for text, lines in fragments():
+        paragraphs = [{"type": "paragraph", "text": [{"type": "bold", "text": lines[0]}]},
+                      *({"type": "paragraph", "text": line} for line in lines[1:])]
+        card = {"type": "blockquote", "blocks": paragraphs}
+        cost = len(json.dumps(card, ensure_ascii=False).encode("utf-8"))
+        if blocks and (size + cost > 24000 or weight + len(paragraphs) + 1 > 400
+                       or sum(map(len, texts)) + len(text) + 2 * len(texts) > chunk_size):
+            yield formats.join("block", texts), {"blocks": blocks, "skip_entity_detection": True}
+            texts, blocks, size, weight = [], [], 0, 0
+        texts.append(text)
+        blocks.append(card)
+        size += cost
+        weight += len(paragraphs) + 1
+    if blocks:
+        yield formats.join("block", texts), {"blocks": blocks, "skip_entity_detection": True}
+
+
 def table_pages(headers: list[str], rows: list[list[str]], *, chunk_size: int, header_hints: dict[int, str] | None = None) -> list[tuple[str, dict]]:
     """Bound text before transport; split long cells without ellipses or losing suffixes.
 

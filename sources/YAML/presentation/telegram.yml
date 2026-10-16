@@ -390,11 +390,11 @@ labels:
     es: 'Se muestran {shown} de {total} filas. Fuente: {source}. Es la selección guardada; navegar no actualiza los datos.'
     pt: 'Exibidas {shown} de {total} linhas. Fonte: {source}. A seleção está salva; navegar não atualiza os dados.'
   paging.extra_summary:
-    en: 'Additional data · row {row}'
-    ru: 'Дополнительные данные · строка {row}'
-    he: 'נתונים נוספים · שורה {row}'
-    es: 'Datos adicionales · fila {row}'
-    pt: 'Dados adicionais · linha {row}'
+    en: '{identity} · row {row}'
+    ru: '{identity} · строка {row}'
+    he: '{identity} · שורה {row}'
+    es: '{identity} · fila {row}'
+    pt: '{identity} · linha {row}'
   paging.extras:
     en: Additional data
     ru: Дополнительные данные
@@ -871,6 +871,15 @@ table_rendering:
     - שרת
     - servidor
     identity:
+    - interface
+    - port
+    - card / interface
+    - interface / item
+    - интерфейс
+    - порт
+    - ממשק
+    - interfaz
+    - interface de rede
     - name
     - entity
     - device
