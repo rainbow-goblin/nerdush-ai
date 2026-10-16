@@ -17,6 +17,12 @@ class FakeRedis:
     async def get(self, key):
         return self.values.get(key)
 
+    async def scan_iter(self, *, match, count):
+        from fnmatch import fnmatchcase
+        for key in list(self.values):
+            if fnmatchcase(key, match):
+                yield key
+
     # Set the requested value.
     async def set(self, key, value, ex=None):
         self.values[key] = value

@@ -223,7 +223,8 @@ The command remains subject to the normal Telegram authorization wrapper.
 
 After nmap completes, the normal staged topology refresh publishes cached
 observations before DNS enrichment. Startup and other topology refreshes can
-reuse valid caches without launching fping or nmap. This restoration adds no
+reuse valid caches without launching fping or nmap. Retained nmap evidence is
+read by its own validity even if the earlier fping cache has expired. This adds no
 automatic network scan schedule.
 
 | Evidence | Graph location |

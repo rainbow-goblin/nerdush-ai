@@ -435,12 +435,23 @@ class NetworkDiscoveryService:
 
     async def cached_observations(self) -> list[dict[str, Any]]:
         """Expose original host/stage evidence without scans or timestamp refresh."""
-        entries = []
-        for network in self._select_networks("all"):
-            fping = await self._load_fping_cache(network)
-            if fping is None:
+        # fping filters acquisition, not the lifetime of independently cached
+        # nmap evidence. Deep can finish after the reachability cache expires.
+        networks = {network.id: network for network in self._select_networks("all")}
+        hosts = {network_id: set() for network_id in networks}
+        prefix = self.NMAP_CACHE_PREFIX + ":"
+        async for key in self.redis.scan_iter(match=prefix + "*", count=256):
+            key = key.decode() if isinstance(key, bytes) else key
+            parts = key.removeprefix(prefix).split(":", 2)
+            if len(parts) != 3 or parts[0] not in networks or parts[1] not in {"fast", "deep"}:
                 continue
-            fast, deep = await self._load_nmap_host_records(network, list(fping["hosts"]))
+            try:
+                hosts[parts[0]].update(self._normalize_target_hosts(networks[parts[0]], [parts[2]]))
+            except ValueError:
+                continue
+        entries = []
+        for network_id, network in networks.items():
+            fast, deep = await self._load_nmap_host_records(network, sorted(hosts[network_id]))
             now = dt.datetime.now(dt.timezone.utc)
             entries.extend(entry for stage in (fast, deep) for entry in stage.values()
                            if dt.datetime.fromisoformat(entry["expires_at"]) > now)

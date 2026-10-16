@@ -249,3 +249,30 @@ async def test_disabling_graph_dns_does_not_start_name_only_discovery_lookups():
     await apply(snapshot, instance, resolver=service(transport, enrich_topology=False))
     assert not transport.calls
     assert all(SOURCE not in host.sources for host in snapshot.hosts.values())
+
+
+async def test_expired_fping_does_not_discard_still_valid_nmap_observations():
+    snapshot = graph()
+    instance, original = await discovery()
+    await instance.redis.delete(instance._fping_cache_key("net"))
+    await apply(snapshot, instance)
+    assert SOURCE in snapshot.hosts[asset(4)].sources
+    assert original["ip"] in snapshot.hosts[asset(4)].network.discovered_addresses
+    assert instance._run_fping.await_count == 1
+    instance._run_nmap.assert_not_awaited()
+
+
+async def test_cache_enumeration_uses_the_async_redis_bytes_key_contract():
+    from fakeredis.aioredis import FakeRedis as AsyncRedis
+    instance, original = await discovery()
+    previous = instance.redis
+    async with AsyncRedis() as redis:
+        instance.redis = redis
+        for key, value in previous.values.items():
+            await redis.set(key, value, ex=previous.ttls[key])
+        await redis.delete(instance._fping_cache_key("net"))
+        entries = await instance.cached_observations()
+        assert len(entries) == 1
+        assert entries[0]["scanned_at"] == original["scanned_at"]
+        assert entries[0]["ip"] == original["ip"]
+    instance._run_nmap.assert_not_awaited()
