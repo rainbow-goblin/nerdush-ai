@@ -432,10 +432,12 @@ def validate_events(
     drafts: list[ConversationEventDraft],
     records: list[SessionMessageRecord],
     previous_ids: set[str] | None = None,
+    *, previous_scopes: dict[str, str] | None = None,
 ) -> tuple[list[ConversationEvent], list[str]]:
     """Reject unknown references and unsupported status promotion at publication."""
     by_seq = {row.seq: row for row in records}
     known = set(previous_ids or ())
+    scopes = dict(previous_scopes or {})
     result, errors = [], []
     for draft in drafts:
         if not draft.message_seqs or any(
@@ -458,6 +460,9 @@ def validate_events(
         if draft.supersedes and source != "user":
             errors.append("unconfirmed_event_correction")
             continue
+        if any(scopes.get(target, draft.scope) != draft.scope for target in draft.supersedes):
+            errors.append("correction_scope_mismatch")
+            continue
         text = _redact_derived(draft.text)
         identity = json.dumps(
             [draft.kind, text, draft.subject, [r.message_id for r in refs]],
@@ -478,6 +483,7 @@ def validate_events(
         if event.event_id not in known:
             result.append(event)
             known.add(event.event_id)
+            scopes[event.event_id] = event.scope
     return result, errors
 
 
@@ -742,7 +748,8 @@ class SegmentSummarizer:
             visible_ids = {identity for identity in previous_ids if identity in previous_context or identity in source}
             page_schema = self._page_schema(schema, source_records, visible_ids)
             def validator(value):
-                return validate_events(value.events, source_records, previous_ids)[1]
+                return validate_events(value.events, source_records, previous_ids,
+                    previous_scopes={event.event_id: event.scope for event in previous.events} if previous else {})[1]
             value, origin, status = await self._run(
                 source, options=options, schema=page_schema, previous=previous_context, validator=validator
             )
@@ -1278,6 +1285,7 @@ def build_passport(
         summary.events,
         records,
         {e.event_id for e in previous.events} if previous else set(),
+        previous_scopes={e.event_id: e.scope for e in previous.events} if previous else {},
     )
     errors = list(dict.fromkeys([*summary._extraction_errors, *errors]))
     refs = extract_literal_refs(records)

@@ -79,6 +79,24 @@ async def test_assistant_correction_is_repaired_without_promoting_assistant_auth
 
 
 @pytest.mark.asyncio
+async def test_wrong_scope_correction_is_repaired_or_partial_before_reduction():
+    earlier = passport(records(1), SummaryBase(title="Earlier", summary="Source", events=[
+        ConversationEventDraft(kind="constraint", text="Keep source", status="active",
+                               scope="active_thread", message_seqs=[1])]), archive_status="complete")
+    previous = reduce_passports([earlier])
+    event = {"kind": "constraint", "text": "Correction", "message_seqs": [11],
+             "scope": "session", "supersedes": [previous.events[0].event_id]}
+    bad = {"title": "Page", "summary": "Derived", "events": [event]}
+    models = Models([bad, {**bad, "events": [{**event, "scope": "active_thread"}]}])
+    summary, _, status = await SegmentSummarizer(models, ConversationSegmentSettings()).summarize(records(), previous)
+    assert status == "complete" and summary.events[0].scope == "active_thread"
+    assert "correction_scope_mismatch" in models.prompts[1]
+    rejected = passport(records(), SummaryBase.model_validate(bad), previous=previous, archive_status="complete")
+    assert rejected.archive_status == "partial" and rejected.events == []
+    assert rejected.extraction_errors == ["correction_scope_mismatch"]
+
+
+@pytest.mark.asyncio
 async def test_exhausted_semantic_repair_preserves_valid_events_and_explicit_errors():
     bad = {"title": "Page", "summary": "Derived", "events": [
         {"kind": "goal", "text": "Valid", "message_seqs": [11]},
