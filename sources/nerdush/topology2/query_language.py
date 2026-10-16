@@ -285,6 +285,8 @@ def execute(snapshot, query, schema, limits, *, metrics=None):
     segments = path.split(".")
     if len(segments) > limits.max_depth:
         raise QueryError("path_depth_limit")
+    segments = schema.canonical_traversal(segments)
+    path = ".".join(segments)
     kind, scoped = schema.traversal(segments)
     plan = compile_plan(lines[1:], scoped, kind, budget)
     candidates = [(snapshot, OwnerContext(None, record=snapshot))]

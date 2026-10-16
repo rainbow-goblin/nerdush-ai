@@ -123,6 +123,15 @@ async def test_source_contribution_alias_preserves_source_specific_lineage(setti
     assert {origin.source for origin in origins(result, 0, "ram")} == {"ansible_facts"}
 
 
+def test_legacy_collection_traversal_alias_preserves_rows_and_lineage(settings, snapshot):
+    schema = QuerySchema(default_catalogue())
+    limits = settings.agent.topology2_query
+    original = execute(snapshot, "GET hosts.sources.patch.hardware.memory\nColumns: usable_bytes", schema, limits)
+    aliased = execute(snapshot, "GET hosts.sources.contribution.hardware.memory\nColumns: usable_bytes", schema, limits)
+    assert original["rows"]
+    assert aliased == original
+
+
 async def test_derived_dimensions_do_not_borrow_sibling_measurement_origins(settings):
     snapshot = semantic_graph()
     pve = next(host for host in snapshot.hosts.values() if host.name == "pve1")

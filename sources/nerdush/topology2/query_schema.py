@@ -65,6 +65,19 @@ class QuerySchema:
         """Reject unknown fields independently of the presence of runtime values."""
         self.path_type(kind, path)
 
+    def canonical_traversal(self, path: list[str]) -> list[str]:
+        """Resolve aliases across GET collection boundaries before resident lookup."""
+        kind, result = "Snapshot", []
+        for name in path:
+            spec = self.kinds.get(kind, {}).get("fields", {}).get(name)
+            if spec is None:
+                raise QueryError(f"unknown_static_field: {kind}.{name}")
+            result.append(spec.get("alias_of", name))
+            declared = spec["type"].removesuffix("?")
+            collection = collection_type(declared)
+            kind = collection[1] if collection else declared
+        return result
+
     def canonical_path(self, kind: str, path: list[str]) -> list[str]:
         """Resolve explicit owner-scoped aliases; never infer meaning from spelling."""
         result = []
