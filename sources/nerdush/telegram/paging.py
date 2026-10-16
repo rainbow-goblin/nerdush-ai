@@ -420,6 +420,7 @@ class Unit:
     compact_prefixes: tuple[tuple[int, str], ...] = ()
     compact_empty_columns: tuple[int, ...] = ()
     compact: bool = False
+    column_tooltips: tuple[str | None, ...] = ()
     detail_headers: tuple[str, ...] = ()
     detail_rows: tuple[tuple[str, ...], ...] = ()
 
@@ -430,6 +431,7 @@ class Page:
     text: str
     end: int
     rich_message: dict | None = None
+    disclosure: bool = False
 
 
 @dataclass(slots=True)
@@ -461,6 +463,7 @@ class PendingReply:
     last_page_start: int = 0
     view_mode: str | None = None
     view_fragments: list[Page] = field(default_factory=list)
+    rich_available: bool = False
 
     @classmethod
     def parse(cls, text: str, *, chunk_size: int, page_rows: int, width_chars: int,
@@ -545,6 +548,7 @@ class PendingReply:
                               force_grid=bool(policy and policy.force_grid),
                               compact_columns=compact_columns, view_columns=view_columns, compact_prefixes=compact_prefixes,
                               compact_empty_columns=empty_columns, compact=compact,
+                              column_tooltips=policy.column_tooltips if policy else (),
                               detail_headers=policy.detail_headers if policy else (),
                               detail_rows=policy.detail_rows[i] if policy and policy.detail_rows else ())
                          for i, row in enumerate(rows))
@@ -760,15 +764,88 @@ class PendingReply:
             if self.view_mode == "blocks":
                 pieces = render_mobile_table(headers, rows, formats=self.formats,
                                              chunk_size=self.chunk_size, preserve_columns=True)
-                pages.extend(Page(piece, end if i == len(pieces) - 1 else position)
-                             for i, piece in enumerate(pieces))
+                from .formatting import markdown_to_telegram_html
+                pages.extend(Page(piece, position, {"html": markdown_to_telegram_html(piece, self.formats)})
+                             for piece in pieces)
             else:
-                pieces = table_pages(headers, rows, chunk_size=self.chunk_size)
-                pages.extend(Page(text, end if i == len(pieces) - 1 else position, rich)
-                             for i, (text, rich) in enumerate(pieces))
+                hints = {i: self.hint_callback(unit.table_id, column) for i, column in enumerate(columns)
+                         if column < len(unit.column_tooltips) and unit.column_tooltips[column]}
+                pieces = table_pages(headers, rows, chunk_size=self.chunk_size, header_hints=hints)
+                pages.extend(Page(text, position, rich) for text, rich in pieces)
+            if self.rich_available:
+                pages.extend(self.extra_pages(position, end, pack=True))
+            if pages:
+                pages[-1].end = end
             consumed += end - position
             position = end
         return pages
+
+    def hint_callback(self, table_id: int, column: int) -> str:
+        return f"nerdush:page:{self.token}:h{table_id}.{column}"
+
+    def column_hints(self) -> list[tuple[str, str]]:
+        """Expose only hints belonging to the latest committed row range."""
+        hints, seen = [], set()
+        for unit in self.units[self.last_page_start:self.position]:
+            for column in unit.view_columns or range(len(unit.headers or ())):
+                key = unit.table_id, column
+                if key not in seen and column < len(unit.column_tooltips) and unit.column_tooltips[column]:
+                    hints.append((unit.headers[column], self.hint_callback(*key)))
+                    seen.add(key)
+        return hints
+
+    def hint_text(self, table_id: int, column: int) -> str | None:
+        # Column descriptions belong to the retained table, including its
+        # currently sending header before the atomic row range is committed.
+        for unit in self.units:
+            if unit.table_id == table_id and column < len(unit.column_tooltips) and unit.column_tooltips[column]:
+                return unit.headers[column][:60] + "\n" + unit.column_tooltips[column]
+        return None
+
+    def info_text(self) -> str:
+        sources = list(dict.fromkeys(str(item["source"]) for item in self.observation_contexts if item.get("source")))
+        return self.formats.label("paging.info_text", self.language).format(
+            shown=self.shown, total=self.total, source=", ".join(sources) or self.formats.unknown_value)
+
+    def extra_data(self, unit: Unit):
+        if unit.detail_headers and unit.detail_rows:
+            return list(unit.detail_headers), [list(row) for row in unit.detail_rows]
+        hidden = [i for i in range(len(unit.headers or ())) if i not in unit.view_columns]
+        if hidden and unit.view_columns:
+            return [unit.headers[i] for i in hidden], [[unit.row[i] for i in hidden]]
+        return [], []
+
+    @property
+    def has_extras(self) -> bool:
+        return any(self.extra_data(unit)[1] for unit in self.units[self.last_page_start:self.position] if unit.row is not None)
+
+    def extra_pages(self, start: int, end: int, *, pack: bool = False) -> list[Page]:
+        from .rich_tables import disclosure_pages
+        pages = []
+        for unit in self.units[start:end]:
+            if unit.row is None:
+                continue
+            headers, rows = self.extra_data(unit)
+            if not rows:
+                continue
+            # Row number remains unambiguous even when a long identity is shortened
+            # in this control label; the selected row itself always stays complete.
+            summary = self.formats.label("paging.extra_summary", self.language).format(row=unit.row_index)
+            for text, rich in disclosure_pages(summary, headers, rows, chunk_size=self.chunk_size):
+                pages.append(Page(text, start, rich, True))
+        if pack:
+            from .rich_tables import pack_disclosures
+            return [Page(text, start, rich, True) for text, rich in pack_disclosures(
+                (page.text, page.rich_message) for page in pages)]
+        return pages
+
+    def reveal_extras(self) -> bool:
+        if self.fragments or self.view_fragments:
+            return False
+        self.view_fragments = self.extra_pages(self.last_page_start, self.position)
+        for page in self.view_fragments:
+            page.rich_message, page.disclosure = None, False
+        return bool(self.view_fragments)
 
     def notice(self) -> str:
         """Disclose full size and requested-delivery controls without claiming full delivery."""

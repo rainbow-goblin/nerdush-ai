@@ -278,3 +278,19 @@ async def test_grouped_fact_input_prefix_is_idempotent(runtime, key):
     assert result.content.facts[0].key == "facts.input.distinct.host"
     assert not validate_answer(result, graph, scope="grouping")
     graph.release("grouping")
+
+
+async def test_column_tooltip_survives_transport_grouping_and_scope_release(runtime):
+    agent, graph, reference = saved_source(runtime)
+    draft = grouped_draft(agent, reference)
+    draft.presentation.result_groupings[reference].aggregates[0].tooltip = "Distinct reported identifiers within this host."
+    transported = agent.standard.decode_answer_transport(agent.standard.encode_answer_transport(draft.model_dump()))
+    grouped = await agent.infrastructure_service.finalize_answer(transported, scope="grouping")
+    answer = render_answer(grouped, graph, scope="grouping", settings=agent.settings.e0.presentation,
+                           declaration=agent.settings.e0_declaration, language="en")
+    graph.release("grouping")
+    assert answer.tables[0].column_tooltips[1] == "Distinct reported identifiers within this host."
+    retained = PendingReply.parse(answer, chunk_size=4000, page_rows=10, width_chars=64)
+    unit = next(unit for unit in retained.units if unit.row is not None)
+    assert unit.column_tooltips == answer.tables[0].column_tooltips
+    assert retained.hint_text(unit.table_id, 1).endswith("Distinct reported identifiers within this host.")

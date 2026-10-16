@@ -377,6 +377,30 @@ labels:
     he: לא מולאו באף שורה
     es: Sin datos en ninguna fila
     pt: Sem dados em nenhuma linha
+  paging.info:
+    en: ⓘ
+    ru: ⓘ
+    he: ⓘ
+    es: ⓘ
+    pt: ⓘ
+  paging.info_text:
+    en: 'Shown {shown} of {total} rows. Source: {source}. This is the saved selection; navigation does not refresh the data.'
+    ru: 'Показано {shown} из {total} строк. Источник: {source}. Это сохранённая выборка; навигация не обновляет данные.'
+    he: 'הוצגו {shown} מתוך {total} שורות. מקור: {source}. הבחירה שמורה; ניווט אינו מרענן נתונים.'
+    es: 'Se muestran {shown} de {total} filas. Fuente: {source}. Es la selección guardada; navegar no actualiza los datos.'
+    pt: 'Exibidas {shown} de {total} linhas. Fonte: {source}. A seleção está salva; navegar não atualiza os dados.'
+  paging.extra_summary:
+    en: 'Additional data · row {row}'
+    ru: 'Дополнительные данные · строка {row}'
+    he: 'נתונים נוספים · שורה {row}'
+    es: 'Datos adicionales · fila {row}'
+    pt: 'Dados adicionais · linha {row}'
+  paging.extras:
+    en: Additional data
+    ru: Дополнительные данные
+    he: נתונים נוספים
+    es: Datos adicionales
+    pt: Dados adicionais
   paging.view_table:
     en: Table
     ru: Таблица

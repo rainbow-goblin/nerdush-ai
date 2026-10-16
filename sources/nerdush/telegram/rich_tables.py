@@ -5,7 +5,7 @@ import re
 from itertools import zip_longest
 
 
-def table_pages(headers: list[str], rows: list[list[str]], *, chunk_size: int) -> list[tuple[str, dict]]:
+def table_pages(headers: list[str], rows: list[list[str]], *, chunk_size: int, header_hints: dict[int, str] | None = None) -> list[tuple[str, dict]]:
     """Bound text before transport; split long cells without ellipses or losing suffixes.
 
     Rich messages allow 20 columns and 32768 UTF-8 bytes. A conservative character
@@ -35,12 +35,17 @@ def table_pages(headers: list[str], rows: list[list[str]], *, chunk_size: int) -
             nonlocal pending, size
             if not pending:
                 return
-            def cell(value, header=False):
-                result = {"text": value, "align": "left", "valign": "top"}
+            def cell(value, header=False, column=0):
+                text = value
+                callback = (header_hints or {}).get(left + column) if header else None
+                if callback:
+                    text = [value, " ", {"type": "button", "button": {
+                        "text": "ⓘ", "style": "link", "callback_data": callback}}]
+                result = {"text": text, "align": "left", "valign": "top"}
                 if header:
                     result["is_header"] = True
                 return result
-            block = {"type": "table", "cells": [[cell(value, True) for value in captions],
+            block = {"type": "table", "cells": [[cell(value, True, column) for column, value in enumerate(captions)],
                 *[[cell(value) for value in row] for row in pending]],
                 "is_striped": True, "is_compact": True}
             # Literal fenced tables preserve the chosen mode on older API servers.
@@ -55,9 +60,38 @@ def table_pages(headers: list[str], rows: list[list[str]], *, chunk_size: int) -
         for row in selected:
             for fragment in zip_longest(*(chunks(value) for value in row), fillvalue=""):
                 length = sum(len(value.replace("\n", "<br>")) for value in fragment) + len(fragment) * 3 + 1
-                if size + length > budget:
+                if size + length > budget or len(pending) >= 50:
                     flush()
                 pending.append(fragment)
                 size += length
         flush()
     return pages
+
+
+def disclosure_pages(summary: str, headers: list[str], rows: list[list[str]], *, chunk_size: int):
+    """Wrap complete retained data in native details; compatibility text stays complete."""
+    summary = summary[:120]
+    for text, rich in table_pages(headers, rows, chunk_size=max(200, chunk_size - len(summary) - 24)):
+        yield summary + "\n" + text, {
+            "blocks": [{"type": "details", "summary": summary, "blocks": rich["blocks"]}],
+            "skip_entity_detection": True}
+
+
+def pack_disclosures(pages, *, byte_budget=24000, block_budget=400):
+    """Pack small disclosure sections; preserve bounded native messages and order."""
+    import json
+    texts, blocks, size, count = [], [], 0, 0
+    for text, rich in pages:
+        section = rich['blocks'][0]
+        cost = len(json.dumps(section, ensure_ascii=False).encode('utf-8'))
+        nested = section['blocks']
+        weight = 1 + sum(1 + len(block.get('cells', ())) for block in nested)
+        if blocks and (size + cost > byte_budget or count + weight > block_budget):
+            yield '\n\n'.join(texts), {'blocks': blocks, 'skip_entity_detection': True}
+            texts, blocks, size, count = [], [], 0, 0
+        texts.append(text)
+        blocks.append(section)
+        size += cost
+        count += weight
+    if blocks:
+        yield '\n\n'.join(texts), {'blocks': blocks, 'skip_entity_detection': True}

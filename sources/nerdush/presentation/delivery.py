@@ -35,6 +35,7 @@ class TablePolicy:
     detail_headers: tuple[str, ...] = ()
     detail_rows: tuple[tuple[tuple[str, ...], ...], ...] = ()
     compact_columns: tuple[int, ...] | None = None
+    column_tooltips: tuple[str | None, ...] = ()
 
 
 class RenderedAnswer(str):

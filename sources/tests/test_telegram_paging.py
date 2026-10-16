@@ -52,7 +52,7 @@ def test_next_25_then_all_has_exact_ranges_and_never_calls_agent():
         assert message.reply_text.await_count == 3  # Intro, one grid, count/controls.
         notice = message.reply_text.await_args.args[0]
         assert "78" in notice and "68" in notice and "ещё 25" in notice
-        assert message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[1:] == ()
+        assert message.reply_text.await_args.kwargs["reply_markup"].inline_keyboard[1][0].callback_data.endswith(":info")
         first = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
         assert "host-009" in first and "host-010" not in first
         message.reply_text.reset_mock()

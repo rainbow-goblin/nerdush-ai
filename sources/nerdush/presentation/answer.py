@@ -485,7 +485,8 @@ def _render_rows(
         values.table_policies.append(TablePolicy(tuple(c.label for c in columns), len(rows), constants,
                                                 True,
                                                 values.detail_headers, values.detail_rows,
-                                                tuple(i for i, c in enumerate(columns) if getattr(c, "compact", None) is not False)))
+                                                tuple(i for i, c in enumerate(columns) if getattr(c, "compact", None) is not False),
+                                                tuple(getattr(c, "tooltip", None) for c in columns)))
         lines = [
             values.formats.render(
                 "answers.table_row",

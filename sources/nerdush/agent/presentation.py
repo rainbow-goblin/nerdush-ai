@@ -38,6 +38,7 @@ class Column(BaseModel):
     unit: Literal["bytes"] | None = None
     display_unit: ByteUnit | None = None
     compact: bool | None = None
+    tooltip: str | None = None
 
     @model_validator(mode="after")
     def declared_unit(self):
@@ -481,7 +482,8 @@ def _render_rows(
         return values.formats.separators["line"].join(lines)
     if kind == "table":
         values.table_policies.append(TablePolicy(tuple(c.label for c in columns), len(rows), constants,
-                                                presentation.preserve_columns or presentation.purpose == "comparison"))
+                                                presentation.preserve_columns or presentation.purpose == "comparison",
+                                                column_tooltips=tuple(getattr(c, "tooltip", None) for c in columns)))
         lines = [
             values.formats.render(
                 "answers.table_row",

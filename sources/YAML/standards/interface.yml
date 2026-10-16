@@ -290,6 +290,10 @@ schemas:
         type: boolean
         nullable: true
         description: False marks a supplementary display column that may be omitted when the full table exceeds the delivery width. True or null retains this column in the compact table. Source values remain retained; no domain or question classification is performed.
+      tooltip:
+        type: string
+        nullable: true
+        description: Optional concise plain-text explanation of this selected column, grounded in reported units, scope or provenance. Shown on demand; never invent unavailable source information.
   GroupAggregate:
     extends: Column
     fields:

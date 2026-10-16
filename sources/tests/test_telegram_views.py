@@ -51,14 +51,15 @@ async def test_table_blocks_table_and_next_reuse_same_rows_and_columns():
     message.reply_text.reset_mock()
     bot.do_api_request.reset_mock()
     await _continue_reply(update, context, 'blocks', token=token)
-    blocks = '\n'.join(call.args[0] for call in message.reply_text.await_args_list)
+    blocks = '\n'.join(call.kwargs["api_kwargs"]["rich_message"].get("html", "") for call in bot.do_api_request.await_args_list)
     assert 'host-009' in blocks and 'host-010' not in blocks
     assert '<blockquote>' not in blocks and '<b>host-009</b>' in blocks
     assert reply.shown == 10 and reply.view_mode == 'blocks'
-    bot.do_api_request.assert_not_awaited()
+    assert bot.do_api_request.await_args.kwargs["api_kwargs"]["rich_message"].get("html")
     message.reply_text.reset_mock()
+    bot.do_api_request.reset_mock()
     await _continue_reply(update, context, 'next')
-    blocks = '\n'.join(call.args[0] for call in message.reply_text.await_args_list)
+    blocks = '\n'.join(call.kwargs["api_kwargs"]["rich_message"].get("html", "") for call in bot.do_api_request.await_args_list)
     assert 'host-010' in blocks and 'host-019' in blocks and 'host-020' not in blocks
     assert reply.shown == 20
     await _continue_reply(update, context, 'table', token=token)
@@ -78,13 +79,13 @@ async def test_failed_view_replay_keeps_cursor_keyboard_and_retry_fragments():
     query = SimpleNamespace(data=f'nerdush:page:{reply.token}:blocks', answer=AsyncMock(),
         edit_message_reply_markup=AsyncMock())
     update.callback_query = query
-    message.reply_text.side_effect = TimedOut()
+    bot.do_api_request.side_effect = TimedOut()
     with patch('nerdush.telegram.handlers.asyncio.sleep', new=AsyncMock()):
         with pytest.raises(TimedOut):
             await reply_page_callback(update, context)
     assert reply.shown == 10 and reply.view_fragments
     query.edit_message_reply_markup.assert_not_awaited()
-    message.reply_text.side_effect = None
+    bot.do_api_request.side_effect = None
     await reply_page_callback(update, context)
     assert reply.shown == 10 and not reply.view_fragments
     query.edit_message_reply_markup.assert_awaited_once()
@@ -161,8 +162,9 @@ async def test_completed_long_last_row_switch_replays_only_that_range():
     await _continue_reply(update, context, 'all')
     assert reply.shown == 11 and reply.complete
     message.reply_text.reset_mock()
+    bot.do_api_request.reset_mock()
     await _continue_reply(update, context, 'blocks', token=reply.token)
-    output = '\n'.join(call.args[0] for call in message.reply_text.await_args_list)
+    output = '\n'.join(call.kwargs['api_kwargs']['rich_message'].get('html', '') for call in bot.do_api_request.await_args_list)
     assert 'host-last' in output and 'TAIL' in output
     assert 'host-009' not in output and 'host-000' not in output
     assert reply.shown == 11 and reply.complete
@@ -191,11 +193,13 @@ async def test_native_views_keep_unknown_primary_fields_and_only_hide_declared_s
         '| node | — | 32 | ' + 'x' * 100 + ' |', tables=[TablePolicy(
             headers=('Host', 'Model', 'vCPU', 'Supplementary'), rows=1, compact_columns=(0, 1, 2))])
     await _deliver_reply(update, context=context, container=container, text=text)
-    assert [cell['text'] for cell in cells(bot.do_api_request.await_args)[0]] == ['Host', 'Model', 'vCPU']
-    assert cells(bot.do_api_request.await_args)[1][1]['text'] == '—'
+    primary = next(call for call in bot.do_api_request.await_args_list if call.kwargs['api_kwargs']['rich_message']['blocks'][0]['type'] == 'table')
+    assert [cell['text'] for cell in cells(primary)[0]] == ['Host', 'Model', 'vCPU']
+    assert cells(primary)[1][1]['text'] == '—'
     reply = runtime.pending_reply('telegram:123:0:456')
     message.reply_text.reset_mock()
+    bot.do_api_request.reset_mock()
     await _continue_reply(update, context, 'blocks', token=reply.token)
-    output = '\n'.join(call.args[0] for call in message.reply_text.await_args_list)
+    output = '\n'.join(call.kwargs['api_kwargs']['rich_message'].get('html', '') for call in bot.do_api_request.await_args_list)
     assert 'Model: —' in output and 'vCPU: 32' in output and 'Supplementary' not in output
     assert reply.units[0].row[-1] == 'x' * 100
