@@ -444,9 +444,11 @@ def build_indexes(snapshot, declaration, *, cancel=None):
                 if child is None:
                     continue
                 child_owner = owner.child(child, key)
-                location = f"{contexts[id(owner)]}.{name}".strip(".") if owner.host is not None else ""
-                if owner.host is not None and key is not None:
+                location = f"{contexts[id(owner)]}.{name}".strip(".")
+                if key is not None:
                     location += "." + str(key)
+                if type(child).__name__ in {"Host", "MonitoringTarget"}:
+                    location = ""
                 contexts[id(child_owner)] = location
                 rows.append((child, child_owner))
                 parent_ids.append(row)

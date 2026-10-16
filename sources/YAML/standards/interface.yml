@@ -1,5 +1,7 @@
 version: nerdush-interface/v1
 enums:
+  dns_mode: [forward, reverse, cross]
+  dns_record_type: [A, AAAA, PTR, CNAME, MX, NS, SOA, SRV, TXT]
   availability:
   - present
   - unknown
@@ -82,6 +84,7 @@ enums:
   - news
   - finance
 tool_schemas:
+  resolve_dns: DnsResolveCall
   query_infrastructure: InfrastructureCall
   search_web: WebSearchCall
 model_answer:
@@ -193,6 +196,24 @@ normalization:
   legacy_presentation_detail: presentation.detail
   discarded_presentation_query: presentation.query
 schemas:
+  DnsResolveCall:
+    fields:
+      targets:
+        type: array
+        items: {type: string}
+        required: true
+        min_length: 1
+      mode:
+        type: string
+        enum: dns_mode
+        required: true
+      record_types:
+        type: array
+        items: {type: string, enum: dns_record_type}
+        empty: true
+      force_refresh:
+        type: boolean
+        required: true
   InfrastructureCall:
     fields:
       query:

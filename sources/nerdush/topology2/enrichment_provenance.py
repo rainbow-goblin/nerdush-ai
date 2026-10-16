@@ -87,10 +87,14 @@ def attach(result, policy, cells):
                     key = "obs:" + uuid4().hex
                     identities[identity] = key
                     source = retained["source"]
+                    freshness_age = retained.get("freshness_max_age_seconds")
+                    if freshness_age is None and policy:
+                        freshness_age = policy.freshness_max_age_seconds.get(source,
+                            policy.freshness_max_age_seconds.get("checkmk") if source == "check_mk" else None)
                     groups[key] = Origin(evidence_id=key, source=source,
                         attempted_at=retained["attempted_at"], collected_at=retained["observed_at"],
                         source_observed_at=retained["observed_at"], acquisition="resident",
-                        freshness_max_age_seconds=policy.freshness_max_age_seconds.get(source, policy.freshness_max_age_seconds.get("checkmk") if source == "check_mk" else None) if policy else None,
+                        freshness_max_age_seconds=freshness_age,
                         reason="retained partial inventory observation" if retained["state"] == "partial" else None).as_dict()
                 evidence.append(key)
             override.setdefault("cells", {}).setdefault(column, {})["evidence_ids"] = evidence

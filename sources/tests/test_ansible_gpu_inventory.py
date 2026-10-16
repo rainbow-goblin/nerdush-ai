@@ -107,13 +107,15 @@ def test_adapter_accepts_only_the_declared_read_command_and_guards(standard):
 
 
 def collect(monkeypatch, standard, settings, *, pci_result=None, pci_event="runner_on_ok", reverse=False,
-            system="Linux", include_pci=True):
+            system="Linux", include_pci=True, fstab_result=None):
     """Emulate runner's task events while inspecting the actual generated playbook."""
     events = [("Gather fixed read-only facts", "runner_on_ok", {"ansible_facts": {
         "system": system, "product_uuid": UUID, "memtotal_mb": 1024}})]
     if include_pci:
         events.append(("Read PCI display controllers", pci_event,
                        pci_result if pci_result is not None else {"stdout": PCI, "rc": 0}))
+    if fstab_result is not None:
+        events.append(("Read fixed fstab DNS references", "runner_on_ok", fstab_result))
     if reverse:
         events.reverse()
     def run(**kwargs):
@@ -141,6 +143,21 @@ def test_runner_merges_setup_and_pci_events_for_canonical_host(monkeypatch, stan
     assert payload["ansible_product_uuid"] == UUID and len(payload["ansible_gpus"]) == 3
     assert payload["_branch_complete"]["hardware.gpus"] is True
     assert payload["_branch_issues"]["hardware.gpus"] == []
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_fstab_transport_retains_only_names_and_exposes_acquisition_failure(monkeypatch, standard, settings, reverse):
+    payload, _, complete = collect(monkeypatch, standard, settings, reverse=reverse,
+        fstab_result={"rc": 0, "stdout": "store.example:/export /remote nfs password=secret.example 0 0\n"})
+    assert complete and payload["ansible_dns_references"] == [{"name": "store.example", "source_path": "/etc/fstab:1:source"}]
+    assert not payload["ansible_dns_reference_issues"]
+    graph = snapshot(standard, settings, payload)
+    captured = next(iter(graph.hosts.values())).sources["ansible_facts"].raw
+    assert "ansible_dns_references" in captured.objects
+    assert "secret.example" not in str(captured)
+    failed, _, complete = collect(monkeypatch, standard, settings, fstab_result={"rc": 1, "stdout": ""})
+    assert complete and failed["ansible_product_uuid"] == UUID
+    assert failed["ansible_dns_reference_issues"] and not failed["ansible_dns_references"]
 
 
 @pytest.mark.parametrize("result,event", [({"stdout": "", "rc": 127}, "runner_on_ok"),

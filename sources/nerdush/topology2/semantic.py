@@ -282,11 +282,12 @@ class SemanticIndexes:
 
 
 def _host_names(snapshot: Any) -> tuple[dict[str, Any], dict[str, str]]:
+    from .dns_enrichment import fresh_names
     hosts = {str(asset): host for asset, host in _items(_get(snapshot, "hosts", {}))}
     candidates: dict[str, set[str]] = {}
     for host in hosts.values():
         canonical = _text(_get(host, "name"))
-        for value in (canonical, *_values(_get(host, "aliases", ()))):
+        for value in (canonical, *_values(_get(host, "aliases", ())), *fresh_names(host)):
             if _text(value):
                 candidates.setdefault(_text(value).casefold(), set()).add(canonical)
     return hosts, {key: next(iter(values)) for key, values in candidates.items() if len(values) == 1}

@@ -8,9 +8,11 @@ from dataclasses import dataclass
 
 from nerdush.agent import AgentService
 from nerdush.agent.infrastructure_tool import register_infrastructure_tool
+from nerdush.agent.dns_tool import register_dns_tool
 from nerdush.agent.web_tool import register_web_tools
 from nerdush.agent.segment_tools import build_conversation_segment_tools
 from nerdush.config import Settings
+from nerdush.dns_resolution import DnsResolutionService
 from nerdush.infrastructure_query import InfrastructureQueryService
 from nerdush.infrastructure_query.collectors import build_collectors
 from nerdush.lql import LivestatusQueryService
@@ -38,6 +40,7 @@ from nerdush.websearch import TavilySearchService
 @dataclass(slots=True)
 class Container:
     settings: Settings
+    dns_resolution: DnsResolutionService
     redis: RedisClients
     sessions: SessionRepository
     turn_receipts: TurnReceiptRepository | None
@@ -62,9 +65,11 @@ class Container:
 # once for the Telegram runtime.
 def build_container(settings: Settings) -> Container:
     redis = RedisClients.build(settings.redis)
+    dns_resolution = DnsResolutionService(settings.dns_resolution, settings.network_discovery)
     topology2 = build_repository(settings.checkmk, query_limits=settings.agent.topology2_query,
                                  live_enabled=settings.agent.context_broker.collector_sources.checkmk,
                                  topology_settings=settings.topology)
+    topology2.dns_resolver = dns_resolution
     query_service = GraphQueryService(topology2, settings.agent.topology2_query, observations=settings.agent.observations)
     models = ModelRegistry(
         settings.llm.connections,
@@ -175,6 +180,10 @@ def build_container(settings: Settings) -> Container:
         tool_result_encoding=settings.agent.tool_result_encoding,
         standard=settings.agent.interface_standard,
         declaration=settings.agent.e0_declaration))
+    if settings.dns_resolution.enabled:
+        tools.append(register_dns_tool(dns_resolution, query_service,
+            tool_logging=settings.logging.tools, standard=settings.agent.interface_standard,
+            declaration=settings.agent.e0_declaration))
     profiler = ProfilerService(
         enabled=settings.profiling.enabled,
         output_dir=settings.profiling.output_dir,
@@ -204,6 +213,7 @@ def build_container(settings: Settings) -> Container:
     )
     return Container(
         settings=settings,
+        dns_resolution=dns_resolution,
         redis=redis,
         sessions=sessions,
         turn_receipts=turn_receipts,

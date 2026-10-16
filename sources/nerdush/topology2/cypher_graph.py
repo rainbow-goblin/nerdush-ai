@@ -431,11 +431,12 @@ class GraphView:
 
     def _lldp(self, path, label):
         """Resolve like-typed endpoints from explicit IDs or unique reciprocal evidence."""
+        from .dns_enrichment import fresh_names
         kind = "LLDP"
         hosts = self.scan("Host")
         names, addresses, macs, ports = {}, {}, {}, {}
         for host in hosts:
-            for name in [member(host.value, "name"), *(member(host.value, "aliases") or ())]:
+            for name in [member(host.value, "name"), *(member(host.value, "aliases") or ()), *fresh_names(host.value)]:
                 if name:
                     names.setdefault(str(name).casefold(), set()).add(host)
             address = member(host.value, "checkmk_address")

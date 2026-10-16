@@ -55,11 +55,12 @@ class Topology2Repository:
     """
 
     def __init__(self, reader: LivestatusReader, query_limits: Topology2QuerySettings | None = None,
-                 *, live_enabled: bool = True, check_mk_enabled: bool = True, enricher=None) -> None:
+                 *, live_enabled: bool = True, check_mk_enabled: bool = True, enricher=None, dns_resolver=None) -> None:
         self.reader = reader
         self.query_limits = query_limits
         self.live_enabled = live_enabled
         self.enricher = enricher
+        self.dns_resolver = dns_resolver
         self.check_mk_enabled = check_mk_enabled
         self._resident: ResidentGraph | None = None
         self._lock = asyncio.Lock()
@@ -124,9 +125,12 @@ class Topology2Repository:
         if unspecified_address(selector):
             return []
         snapshot = self.snapshot
-        key = selector.strip().casefold()
+        key = selector.strip().casefold().rstrip(".")
         if snapshot.indexes is not None:
-            return sorted(snapshot.by_reference.get(key, ()))
+            from .dns_enrichment import reference_is_current
+            return sorted(asset for asset in snapshot.by_reference.get(key, ())
+                          if reference_is_current(snapshot.hosts[asset], key,
+                              snapshot.connection_targets.get(asset, {}).get("address")))
         matches = {asset for asset, host in snapshot.hosts.items()
                    if key in {asset.casefold(), host.name.casefold(), *(a.casefold() for a in host.aliases)}}
         for index in (snapshot.by_name, snapshot.by_ip, snapshot.by_mac, snapshot.by_serial):
@@ -330,6 +334,9 @@ class Topology2Repository:
                 if failed_inventory:
                     raise Topology2Unavailable("connection inventory preparation failed: " + ", ".join(failed_inventory))
             snapshot = await asyncio.to_thread(build, raw, catalogue=self.reader.catalogue, enrichment=enrichment)
+            if self.dns_resolver is not None:
+                from .dns_enrichment import enrich
+                await enrich(snapshot, self.dns_resolver, self.reader.catalogue.declaration)
             if not snapshot.hosts and not snapshot.monitoring_targets:
                 raise Topology2Unavailable("topology2 collection returned no monitoring objects")
             if enrichment is not None:

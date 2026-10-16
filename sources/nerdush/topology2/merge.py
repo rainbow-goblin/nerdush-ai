@@ -255,8 +255,11 @@ def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cance
             if host.checkmk_address:
                 namespaces["by_ip"].setdefault(host.checkmk_address, set()).add(asset)
     branch = {}
+    from .dns_enrichment import fresh_names
     for asset, host in snapshot.hosts.items():
         check_cancel(cancel)
+        for name in fresh_names(host):
+            namespaces["by_name"].setdefault(name, set()).add(asset)
         address = snapshot.connection_targets.get(asset, {}).get("address")
         if address:
             try:

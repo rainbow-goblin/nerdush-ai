@@ -65,6 +65,14 @@ sources:
             failed_when: false
             environment: {LC_ALL: C}
             when: "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) == 'Linux'"
+          - name: Read fixed fstab DNS references
+            ansible.builtin.command:
+              argv: [head, -c, '131072', /etc/fstab]
+            register: fstab_dns
+            check_mode: false
+            changed_when: false
+            failed_when: false
+            environment: {LC_ALL: C}
     projections:
       virtualization: {kind: Virtualization, profile: ansible.virtualization}
       hardware.server: {kind: Server, profile: ansible.server}
@@ -165,6 +173,7 @@ sources:
     default_user_setting: linux_ssh_default_user
     operations:
       linux:
+        - {key: ansible_dns_references, command: 'head -c 131072 /etc/fstab', parser: fstab_dns}
         - {key: ansible_hostname, command: hostname -s, parser: text}
         - {key: ansible_fqdn, command: hostname -f, parser: text}
         - {key: ansible_system, command: uname -s, parser: text}
@@ -179,6 +188,7 @@ sources:
         - {key: physical_interfaces, command: 'for dev in /sys/class/net/*; do [ -e "$dev/device" ] && basename "$dev"; done; true', parser: interface_names}
         - {key: interfaces, command: ip -j address show, parser: json_interfaces}
       freebsd:
+        - {key: ansible_dns_references, command: 'head -c 131072 /etc/fstab', parser: fstab_dns}
         - {key: ansible_hostname, command: hostname -s, parser: text}
         - {key: ansible_fqdn, command: hostname, parser: text}
         - {key: ansible_system, command: uname -s, parser: text}

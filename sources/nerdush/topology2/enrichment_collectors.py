@@ -97,11 +97,13 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
 
     answers = {}
     pci_answers = {}
+    fstab_answers = {}
     by_locator = {target.inventory_name: target.name for target in selected}
     platform_by_name = {target.name: target.platform for target in selected}
     playbook = deepcopy(standard["sources"][source]["playbook"])
     pci_tasks = {task["name"] for task in playbook[0]["tasks"]
-                 if "ansible.builtin.command" in task}
+                 if task.get("register") == "lspci_gpu"}
+    fstab_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "fstab_dns"}
 
     def event_handler(event: dict) -> bool:
         """Keep useful partial facts while withholding arbitrary event output."""
@@ -110,6 +112,17 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
         if name:
             result = data.get("res", {})
             if not isinstance(result, dict):
+                return True
+            if data.get("task") in fstab_tasks:
+                from .dns_enrichment import fstab_references
+                if (event.get("event") == "runner_on_ok" and type(result.get("rc")) is int
+                        and result["rc"] == 0 and isinstance(result.get("stdout"), str)):
+                    text = result["stdout"]
+                    truncated = len(text) >= 131072
+                    fstab_answers[name] = (fstab_references(text.rsplit("\n", 1)[0] if truncated else text),
+                        ["fstab DNS reference read reached its byte limit"] if truncated else [])
+                else:
+                    fstab_answers[name] = ([], ["fstab DNS reference read failed or was skipped"])
                 return True
             if data.get("task") in pci_tasks:
                 if (event.get("event") == "runner_on_ok" and type(result.get("rc")) is int
@@ -151,6 +164,10 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
                            quiet=True, json_mode=True, suppress_ansible_output=True,
                            timeout=settings.ansible_facts_timeout_seconds)
     for name, (facts, captured, complete) in list(answers.items()):
+        if fstab_tasks:
+            references, issues = fstab_answers.get(name, ([], ["fstab DNS reference read did not return a result"]))
+            facts["ansible_dns_references"] = references
+            facts["ansible_dns_reference_issues"] = issues
         linux = (facts.get("ansible_system") == "Linux"
                  or "ansible_system" not in facts and platform_by_name.get(name) == "linux")
         if pci_tasks and linux:
@@ -159,7 +176,7 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
             facts["ansible_gpus"] = rows
             facts.setdefault("_branch_complete", {})["hardware.gpus"] = not issues
             facts.setdefault("_branch_issues", {})["hardware.gpus"] = issues
-            answers[name] = (facts, captured, complete)
+        answers[name] = (facts, captured, complete)
     return answers
 
 

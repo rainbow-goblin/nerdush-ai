@@ -17,8 +17,9 @@ def test_only_current_graph_is_wired(container):
     assert container.agent.topology2 is container.topology2
     assert container.agent.query_service is container.query_service
     assert container.agent.nlp_router is container.nlp_router
-    assert [t.name for t in container.agent.model_tools] == ["search_conversation_segments", "get_conversation_segment", "search_web", "query_infrastructure"]
-    assert [t.name for t in container.agent.tools] == ["search_conversation_segments", "get_conversation_segment", "search_web", "query_infrastructure"]
+    assert [t.name for t in container.agent.model_tools] == ["search_conversation_segments", "get_conversation_segment", "search_web", "query_infrastructure", "resolve_dns"]
+    assert [t.name for t in container.agent.tools] == ["search_conversation_segments", "get_conversation_segment", "search_web", "query_infrastructure", "resolve_dns"]
+    assert container.topology2.dns_resolver is container.dns_resolution
     assert container.agent.standard is container.settings.agent.interface_standard
     assert container.agent.infrastructure_service.standard is container.agent.standard
     assert set(container.agent.enabled_collector_sources) <= (
@@ -41,17 +42,21 @@ def test_graph_nodes_are_the_e0_flow(container):
 
 
 @pytest.mark.parametrize("web_enabled", [False, True])
-async def test_bootstrap_tool_boundary_follows_web_configuration(monkeypatch, web_enabled):
+@pytest.mark.parametrize("dns_enabled", [False, True])
+async def test_bootstrap_tool_boundary_follows_web_configuration(monkeypatch, web_enabled, dns_enabled):
     """Construct the actual app and prevent accidental legacy-tool registration."""
     for name in ("ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "all_proxy", "https_proxy", "http_proxy"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "123456:test-token")
     settings = load_settings(Path(__file__).parents[1] / "config.yml")
     settings.web_search.enabled = web_enabled
+    settings.dns_resolution.enabled = dns_enabled
     built = build_container(settings)
     try:
         expected = {"query_infrastructure", "search_web"} if web_enabled else {"query_infrastructure"}
         expected |= {"search_conversation_segments", "get_conversation_segment"}
+        if dns_enabled:
+            expected.add("resolve_dns")
         assert {tool.name for tool in built.agent.tools} == expected
         assert {tool.name for tool in built.agent.model_tools} == expected
         assert built.agent.infrastructure_service.graph is built.query_service

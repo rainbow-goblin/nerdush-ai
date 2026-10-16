@@ -170,3 +170,39 @@ product roles and physical/guest observations remain visible. The Supermicro
 H8DA8/H8DAR model family is declared as server equipment; no host-name rules
 are used. A refresh can revise a retained packaging-only role from new model
 evidence.
+
+## DNS observations
+
+`dns_resolution` in `config.yml` controls a shared asynchronous resolver used by
+graph publication and the model-visible `resolve_dns` tool. `servers` overrides
+the resolver list; an empty list inherits the explicitly configured
+`network_discovery.networks[].dns_servers` and `nmap_dns_servers`. There is no
+system, search-path or public DNS fallback. Every server is queried separately
+so conflicting DNS views remain visible.
+
+During startup and explicit topology refresh, bounded discovery reads canonical
+names/addresses, network mount authorities and DNS-like strings in retained
+storage, network, hardware, service, OS and sanitized source data. Fixed
+Ansible/SSH reads of `/etc/fstab` retain only network mount authorities and line
+references, excluding mount options and credentials. Search suffixes come from
+configured `search_domains` and the reporting host's `network.dns_search`.
+Acquisition, discovery, question, record, depth and operation limits are explicit
+partial evidence. Disabling `enrich_topology` keeps the tool available;
+disabling `enabled` removes the tool and graph acquisition.
+
+Cross resolution follows A/AAAA, CNAME and PTR answers and forward-checks PTR
+names through the same resolver. `Snapshot.dns_lookups` retains positive,
+negative and failed questions with server, original times and TTL;
+`dns_resolutions` retains source references, candidate assets and conflicts.
+`Host.dns_names` associates a name only when every returned address belongs
+uniquely to the same existing asset and completed DNS views do not conflict.
+DNS never creates or merges hardware identities. An indirect name belongs to
+its address owner, not the host reporting the mount or text. Unknown/shared IPs,
+unconfirmed PTRs and split DNS remain inspectable without an alias assignment.
+
+DNS-only locators expire at their supporting TTL; they do not become permanent
+reported aliases. Retained graph evidence remains visible with its original
+age. Queries, dumps and index rebuilds do not perform DNS I/O. The tool returns
+a normal `result_ref` usable via `CALL topology.result`, supports explicit
+forward/reverse/cross modes and TTL-cache bypass, and leaves the pinned graph
+generation unchanged. Refresh publishes an independently staged generation.

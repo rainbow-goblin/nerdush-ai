@@ -1,0 +1,271 @@
+"""Discover DNS references in retained inventory and annotate a staged graph."""
+from __future__ import annotations
+
+import asyncio
+from collections import OrderedDict
+from dataclasses import fields, is_dataclass, replace
+import logging
+import re
+import time
+
+from nerdush.dns_resolution import normalize_target, is_address, epoch_time
+
+logger = logging.getLogger(__name__)
+_NAME = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9_][A-Za-z0-9_-]*\.)+[A-Za-z][A-Za-z0-9_-]*(?![\w.-])")
+_IP = re.compile(r"(?<![\w.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![\w.])")
+_REMOTE = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*://|//)(?:[^/@\s]+@)?(\[[^\]]+\]|[^/\s:]+)|(?:^|[\s=,])(\[[^\]]+\]|[A-Za-z0-9_.-]+):/")
+
+
+def candidates(text):
+    """DNS-like text is only a question candidate, never an identity conclusion."""
+    text = re.sub(r"((?:[A-Za-z][A-Za-z0-9+.-]*://|//))[^/\s@]*@", r"\1", text)
+    values = [match[0] for pattern in (_NAME, _IP) for match in pattern.finditer(text)]
+    values += [match[1] or match[2] for match in _REMOTE.finditer(text)]
+    for value in dict.fromkeys(values):
+        try:
+            yield normalize_target(value)
+        except ValueError:
+            continue
+
+
+def fstab_references(text):
+    """Retain only remote authorities; never archive mount options/credentials."""
+    result = []
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        words = line.split()
+        if len(words) < 3 or words[2].casefold() not in {"nfs", "nfs4", "cifs", "smbfs"}:
+            continue
+        for match in _REMOTE.finditer(words[0]):
+            try:
+                name = normalize_target(match[1] or match[2])
+            except ValueError:
+                continue
+            result.append({"name": name, "source_path": f"/etc/fstab:{number}:source"})
+    return result
+
+
+def mount_authority(source):
+    """Read the remote authority of NFS, UNC or URI mount sources."""
+    match = _REMOTE.search(source or "")
+    value = (match[1] or match[2]) if match else source or ""
+    try:
+        return normalize_target(value)
+    except ValueError:
+        return ""
+
+
+def discover(snapshot, settings):
+    references, issues = OrderedDict(), []
+    for asset, host in snapshot.hosts.items():
+        used, count = 0, 0
+        domains = list(dict.fromkeys([*settings.search_domains, *(host.network.dns_search or [])]))
+        def add(value, path):
+            nonlocal count
+            try:
+                normalized = normalize_target(value)
+            except ValueError:
+                return
+            targets = [normalized]
+            if not is_address(normalized) and "." not in normalized:
+                for domain in domains:
+                    try:
+                        targets.append(normalize_target(normalized + "." + domain.strip(".")))
+                    except ValueError:
+                        continue
+            for target in targets:
+                if count >= settings.max_references_per_host:
+                    return
+                entry = {"host_asset": asset, "host_name": host.name, "path": path}
+                rows = references.setdefault(target, [])
+                if entry not in rows:
+                    rows.append(entry)
+                    count += 1
+        add(host.name, "name")
+        for alias in host.aliases or ():
+            add(alias, "aliases")
+        for source, evidence in host.sources.items():
+            raw = evidence.raw
+            captured_refs = raw.objects.get("ansible_dns_references") if raw else None
+            if captured_refs:
+                for pointer, value in captured_refs.fields.items():
+                    if pointer.endswith("/name") and value.value_type == "str":
+                        add(value.text, f"sources.{source}.raw.objects.ansible_dns_references.fields.{pointer}.text")
+            captured = raw.objects.get("ansible_dns_reference_issues") if raw else None
+            if captured:
+                issues.extend(f"dns_reference_acquisition:{host.name}:{value.text}"
+                              for value in captured.fields.values() if value.value_type == "str")
+        for address in snapshot.ips_by_asset.get(asset, ()):
+            add(address, "network.addresses")
+        if host.checkmk_address:
+            add(host.checkmk_address, "checkmk_address")
+        if host.reported_checkmk_address:
+            add(host.reported_checkmk_address, "reported_checkmk_address")
+        for key, mount in host.storage.mounts.items():
+            name = mount_authority(mount.source)
+            if name:
+                add(name, f"storage.mounts.{key}.source")
+            for name in candidates(mount.source or ""):
+                add(name, f"storage.mounts.{key}.source")
+        visited = set()
+        def walk(value, path, depth=0):
+            nonlocal used
+            if depth > 32 or used >= settings.max_reference_chars_per_host or count >= settings.max_references_per_host:
+                return
+            if isinstance(value, str):
+                remaining = settings.max_reference_chars_per_host - used
+                used += len(value)
+                for name in candidates(value[:remaining]):
+                    add(name, path)
+                return
+            if value is None or isinstance(value, (int, float, bool)) or id(value) in visited:
+                return
+            visited.add(id(value))
+            if is_dataclass(value):
+                items = ((field.name, getattr(value, field.name)) for field in fields(value)
+                         if not field.name.startswith("_") and field.name not in {"resolution", "dns_names"})
+            elif isinstance(value, dict):
+                items = value.items()
+            elif isinstance(value, (list, tuple, set, frozenset)):
+                items = enumerate(value)
+            else:
+                return
+            for key, child in items:
+                if used >= settings.max_reference_chars_per_host or count >= settings.max_references_per_host:
+                    break
+                for name in candidates(str(key)):
+                    add(name, f"{path}.{key}")
+                walk(child, f"{path}.{key}", depth + 1)
+        # Canonical data first; source-owned typed raw data follows, without
+        # executing properties or exposing excluded source secrets.
+        for branch in ("storage", "network", "hardware", "services", "os"):
+            walk(getattr(host, branch, None), branch)
+        for source, evidence in host.sources.items():
+            walk(evidence.raw, f"sources.{source}.raw")
+            walk(evidence.patch, f"sources.{source}.patch")
+        if used >= settings.max_reference_chars_per_host or count >= settings.max_references_per_host:
+            issues.append(f"dns_reference_limit:{host.name}")
+    return references, issues
+
+
+def fresh_names(host, *, now=None):
+    """Expired DNS-only evidence cannot become a connectable host locator."""
+    now = time.time() if now is None else now
+    names = host.get("dns_names", {}) if isinstance(host, dict) else getattr(host, "dns_names", {})
+    return [name for name, record in names.items()
+            if epoch_time(record.get("expires_at") if isinstance(record, dict) else record.expires_at) > now]
+
+
+def reference_is_current(host, value, connection_address=None):
+    dns_names = getattr(host, "dns_names", {})
+    if value not in dns_names or value in fresh_names(host):
+        return True
+    base = [host.asset, host.name, *(host.aliases or ()), connection_address or "", host.reported_checkmk_address or ""]
+    return value in {name.strip().casefold().rstrip(".") for name in base}
+
+
+def lookup_origin(lookup):
+    return {"source": "dns", "observed_at": lookup.observed_at,
+            "attempted_at": lookup.attempted_at, "state": "ok" if lookup.complete else "partial",
+            "freshness_max_age_seconds": max(0, epoch_time(lookup.expires_at) - epoch_time(lookup.observed_at))
+            if lookup.observed_at else None}
+
+
+def node_origins(snapshot, path):
+    """Resolve original DNS observation times for graph-root DNS records."""
+    parts = path.split(".")
+    if len(parts) < 2:
+        return []
+    if parts[0] == "dns_lookups":
+        lookup = snapshot.dns_lookups.get(parts[1])
+        return [lookup_origin(lookup)] if lookup else []
+    if parts[0] == "dns_resolutions":
+        # A DNS target can itself contain dots: match a complete stored key.
+        entry = next((snapshot.dns_resolutions[key] for key in sorted(snapshot.dns_resolutions, key=len, reverse=True)
+                      if path == "dns_resolutions." + key or path.startswith("dns_resolutions." + key + ".")), None)
+        return [lookup_origin(snapshot.dns_lookups[key]) for key in entry.lookup_keys
+                if key in snapshot.dns_lookups] if entry else []
+    return []
+
+
+async def enrich(snapshot, resolver, declaration):
+    if not resolver.settings.enabled or not resolver.settings.enrich_topology:
+        return
+    from .records import from_mapping, DnsLookup, DnsResolution, DnsNameBinding, ResolutionBranch, SourceOrigin
+    references, issues = await asyncio.to_thread(discover, snapshot, resolver.settings)
+    if not references:
+        return
+    try:
+        answers = await resolver.resolve(list(references), bulk=True)
+    except ValueError as exc:
+        snapshot.source_failures["dns"] = str(exc)
+        return
+    issues += answers["issues"]
+    snapshot.dns_lookups = {key: from_mapping(DnsLookup, value) for key, value in answers["lookups"].items()}
+    address_owners = {address: set(assets) for address, assets in snapshot.by_ip.items()}
+    for host in snapshot.hosts.values():
+        host.dns_names = {}
+    for target in dict.fromkeys([*references, *answers["names"]]):
+        item = answers["names"].get(target, {})
+        addresses = item.get("addresses", [target] if is_address(target) else [])
+        assets = set().union(*(address_owners.get(address, set()) for address in addresses)) if addresses else set()
+        keys = item.get("lookup_keys", [key for key, value in answers["lookups"].items() if value["query_name"] == target])
+        complete = bool(keys) and all(answers["lookups"][key]["complete"] for key in keys) and not issues
+        uniquely_owned = bool(addresses) and len(assets) == 1 and all(len(address_owners.get(address, ())) == 1 for address in addresses)
+        status = ("conflict" if item.get("conflict") else "ambiguous" if len(assets) > 1
+                  else "resolved" if uniquely_owned else "unmatched" if addresses else "unavailable")
+        snapshot.dns_resolutions[target] = from_mapping(DnsResolution, {
+            "target": target, "addresses": addresses, "candidate_assets": sorted(assets),
+            "status": status, "lookup_keys": keys, "references": references.get(target, []),
+            "complete": complete, "issues": issues,
+        })
+        if is_address(target) or status != "resolved":
+            continue
+        positive = [snapshot.dns_lookups[key] for key in keys if snapshot.dns_lookups[key].addresses]
+        if not positive:
+            continue
+        observed_at = min(value.observed_at for value in positive)
+        expires_at = min(value.expires_at for value in positive)
+        host = snapshot.hosts[next(iter(assets))]
+        host.dns_names[target] = from_mapping(DnsNameBinding, {"addresses": addresses, "lookup_keys": keys,
+            "observed_at": observed_at, "expires_at": expires_at, "complete": complete})
+        branch = host.resolution.branches.setdefault("dns_names", ResolutionBranch(origins={}))
+        branch.origins[target] = from_mapping(SourceOrigin, {"source": "dns", "observed_at": observed_at,
+            "attempted_at": min(value.attempted_at for value in positive), "state": "ok" if complete else "partial",
+            "freshness_max_age_seconds": max(0, epoch_time(expires_at) - epoch_time(observed_at))})
+    failures = sum(not value.complete for value in snapshot.dns_lookups.values())
+    if issues or failures:
+        snapshot.source_failures["dns"] = f"failed_questions={failures}; " + "; ".join(issues)
+    from .merge import reindex
+    await asyncio.to_thread(reindex, snapshot, declaration)
+    # Resolve references using the final ambiguity-preserving index. DNS names
+    # belong to their address owner, never to the host reporting a mount.
+    for host in snapshot.hosts.values():
+        for path, mount in host.storage.mounts.items():
+            authority = mount_authority(mount.source)
+            authority = authority.casefold().rstrip(".") if authority else ""
+            names = [authority] if authority else []
+            if authority and not is_address(authority) and "." not in authority:
+                names += [authority + "." + domain.strip(".").casefold() for domain in
+                          [*resolver.settings.search_domains, *(host.network.dns_search or [])]]
+            assets = set().union(*(snapshot.by_reference.get(name, set()) for name in names))
+            if len(assets) == 1:
+                host.storage.mounts[path] = replace(mount, source_host=snapshot.hosts[next(iter(assets))].name)
+                # Preserve the source mount observation and DNS binding operands.
+                remote = snapshot.hosts[next(iter(assets))]
+                bindings = [remote.dns_names[name] for name in names if name in remote.dns_names]
+                if bindings:
+                    origins = [lookup_origin(snapshot.dns_lookups[key]) for binding in bindings for key in binding.lookup_keys]
+                    branch = host.resolution.branches.setdefault("storage.mounts", ResolutionBranch(origins={}))
+                    original = branch.origins.get(path + ".source") or branch.origins.get(path)
+                    if original:
+                        from .records import to_mapping
+                        source = to_mapping(original)
+                        origins.extend(source.get("contributors") or [source])
+                    branch.origins[path + ".source_host"] = from_mapping(SourceOrigin, {
+                        **origins[0], "contributors": origins})
+    await asyncio.to_thread(reindex, snapshot, declaration)
+    logger.info("TOPOLOGY2 DNS ready candidates=%s questions=%s bindings=%s failures=%s limits=%s",
+                len(references), len(snapshot.dns_lookups), sum(len(host.dns_names) for host in snapshot.hosts.values()), failures, len(issues))

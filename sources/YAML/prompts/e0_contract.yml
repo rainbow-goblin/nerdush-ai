@@ -9,6 +9,24 @@ prompt:
       and infrastructure.schema discover declared types, patches and provider fields. A field error is a contract error,
       not proof of graph unavailability.
 tools:
+  resolve_dns:
+    description: >-
+      Resolve DNS names or IPs through the DNS servers explicitly selected by config.yml.
+      forward reads requested records (empty record_types means A and AAAA); reverse accepts IPs and reads PTR;
+      cross follows A/AAAA, CNAME and PTR and verifies reverse names by forward lookup in the same resolver view.
+      Every configured resolver is queried separately: keep split DNS, multiple addresses, NXDOMAIN, NODATA,
+      failures and unconfirmed reverse answers distinct. DNS resolution is observation, not proof of hardware
+      identity, reachability or permission. The tool returns source-backed result_ref for normal presentation
+      and later Cypher transformations via CALL topology.result; it does not mutate the pinned topology.
+      The resident graph captures DNS during startup/explicit refresh in DnsLookup and DnsResolution;
+      Host.dns_names contains names associated through uniquely owned observed addresses, with original times
+      and expiry. Indirect references identify their remote target, not the host reporting the reference.
+      Use force_refresh=false to respect DNS TTL; use true for an explicitly fresh diagnosis.
+    arguments:
+      targets: {description: "Nonempty list of exact DNS names or IP addresses; the configured per-call bound applies."}
+      mode: {description: "forward, reverse or cross; choose cross for forward/reverse consistency and alternative names."}
+      record_types: {description: "Requested types for name queries. Empty means A/AAAA; cross additionally reads A/AAAA to verify PTR. Reverse always reads PTR."}
+      force_refresh: {description: "False reuses unexpired DNS observations; true bypasses the DNS TTL cache without changing the graph."}
   query_infrastructure:
     description: |-
       Read-only Cypher over a pinned resident topology generation, explicit registered source procedures and complete saved selections. Supply one query, an optional parameters map and freshness=auto|snapshot|live for source CALL defaults. MATCH always reads resident inventory; live freshness does not refresh it. This is a documented read-only Cypher subset executed in memory, with no Neo4j server, APOC or write clauses.

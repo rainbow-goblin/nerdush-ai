@@ -109,7 +109,7 @@ class AgentService(E0Nodes):
         if ("query_infrastructure" not in tool_names
                 or len(tool_names) != len(set(tool_names))
                 or set(tool_names) - {"query_topology", "query_monitoring_problems", "query_livestatus",
-                                      "query_infrastructure", "search_web",
+                                      "query_infrastructure", "search_web", "resolve_dns",
                                       "search_conversation_segments", "get_conversation_segment"}):
             raise ValueError("Executor requires query_infrastructure and distinct registered tools")
         self.settings, self.models, self.sessions, self.tools = (
@@ -121,7 +121,7 @@ class AgentService(E0Nodes):
         # Legacy registrations may remain for isolated compatibility consumers;
         # every active model and action uses the shared infrastructure boundary.
         self.model_tools = [tool for tool in tools if tool.name in {
-            "query_infrastructure", "search_web", "search_conversation_segments", "get_conversation_segment"}]
+            "query_infrastructure", "search_web", "resolve_dns", "search_conversation_segments", "get_conversation_segment"}]
         self._tools_by_name = {tool.name: tool for tool in self.tools}
         self.topology2, self.query_service = topology2, query_service
         self.infrastructure_service = infrastructure_service

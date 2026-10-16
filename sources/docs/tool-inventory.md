@@ -1,6 +1,9 @@
 # Tool inventory — 1.0.44
 
-The current E0 data interface is `query_infrastructure(query, parameters, freshness)` using [Cypher](cypher.md), plus configured `search_web`.
+The current E0 data interface is `query_infrastructure(query, parameters, freshness)` using [Cypher](cypher.md), plus configured `resolve_dns` and `search_web`.
+`resolve_dns(targets, mode, record_types, force_refresh)` uses the same retained
+results and observation contract; [DNS policy and graph fields](topology-sources.md#dns-observations)
+are configured in `config.yml` and declared in the existing YAML schema/interface.
 
 The legacy registry catalogue below is retained as an implementation inventory; it is not the current public language contract.
 The table lists all 40 tool declarations still present in the code. Retained

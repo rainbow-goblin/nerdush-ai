@@ -78,9 +78,13 @@ class SnapshotOperations:
     def identity_references(self):
         """Expose the rebuilt reverse index without storing a second identity database."""
         from .normalization import unspecified_address
-        return {reference: {"hosts": sorted(self.hosts[asset].name for asset in assets if asset in self.hosts),
-                            "count": sum(asset in self.hosts for asset in assets)}
-                for reference, assets in self.by_reference.items() if not unspecified_address(reference)}
+        from .dns_enrichment import reference_is_current
+        current = {reference: [asset for asset in assets if asset in self.hosts
+                   and reference_is_current(self.hosts[asset], reference,
+                       self.connection_targets.get(asset, {}).get("address"))]
+                   for reference, assets in self.by_reference.items() if not unspecified_address(reference)}
+        return {reference: {"hosts": sorted(self.hosts[asset].name for asset in assets), "count": len(assets)}
+                for reference, assets in current.items() if assets}
 
     __slots__ = ()
 

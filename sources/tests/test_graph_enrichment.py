@@ -90,7 +90,7 @@ def test_missing_checkmk_inventory_is_registered_from_facts(standard, settings):
     assert set(host.hardware.ports) == {"eno1"}
     assert set(host.network.interfaces) == {"eno1", "veth1"}
     assert host.asset in snapshot.by_ip["192.0.2.1"]
-    assert set(as_tree(snapshot)["root"]) == {"hosts", "monitoring_targets", "subnets"}
+    assert set(as_tree(snapshot)["root"]) == {"hosts", "monitoring_targets", "subnets", "dns_lookups", "dns_resolutions"}
     # Source-specific evidence has a bounded typed extension envelope, not raw facts.
     extensions = {source: value["raw"] for source, value in as_tree(snapshot)["root"]["hosts"][host.asset]["sources"].items() if "raw" in value}
     assert extensions["ansible_facts"]["source"] == "ansible_facts"

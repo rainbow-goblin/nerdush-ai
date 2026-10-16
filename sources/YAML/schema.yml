@@ -1,4 +1,4 @@
-version: 16
+version: 17
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -629,6 +629,11 @@ indexing:
   - hosts.storage.zfs.filesystems
   - hosts.storage.filesystems
   - hosts.storage.mounts
+  - hosts.dns_names
+  - dns_lookups
+  - dns_lookups.records
+  - dns_resolutions
+  - dns_resolutions.references
   - monitoring_targets
   - monitoring_targets.checks
   - hosts.resolution.branches.origins
@@ -726,7 +731,7 @@ indexing:
 
 inventory_extensions:
   sensitive_field_pattern: (?:password|passwd|secret|credential|community|token|api.?key|access.?key|auth.?key|authentication|authorization|cookie|session.?id|bearer|private.?key|authorized.?key|ssh.?key|certificate|ansible_env|environment|connection|ssh_args|become|config)
-  safe_fact_pattern: ^ansible_(?:architecture|machine|system|distribution.*|kernel.*|os_family|hostname|fqdn|domain|nodename|product_.*|system_vendor|form_factor|chassis_.*|board_.*|bios_.*|processor.*|virtualization_.*|memtotal_mb|swaptotal_mb|memory_mb|devices|device_links|mounts|interfaces|all_ipv[46]_addresses|default_ipv[46]|dns|net_.*)$
+  safe_fact_pattern: ^ansible_(?:architecture|machine|system|distribution.*|kernel.*|os_family|hostname|fqdn|domain|nodename|product_.*|system_vendor|form_factor|chassis_.*|board_.*|bios_.*|processor.*|virtualization_.*|memtotal_mb|swaptotal_mb|memory_mb|devices|device_links|mounts|interfaces|all_ipv[46]_addresses|default_ipv[46]|dns(?:_references|_reference_issues)?|net_.*)$
   sensitive_value_pattern: '-----BEGIN .*PRIVATE KEY-----|(?:password|token|community)\s*[=:]|[a-z][a-z0-9+.-]*://[^/\s@:]+:[^/\s@]+@'
   checkmk_roots:
   - hardware
@@ -1220,6 +1225,7 @@ kinds:
       asset:            {type: str, required: true, pattern: '^asset:sha256:[0-9a-f]{64}$', description: "Graph-local asset:sha256 key; a collision is rehashed with fresh random salt.", constructor_required: true}
       name:             {type: str, required: true, description: "Primary registered host name; additional observations may appear in aliases.", constructor_required: true}
       aliases:          {type: 'list[str]', description: "Additional observed names associated with this same identified asset."}
+      dns_names: {type: 'map[str -> DnsNameBinding]', default: {}, description: "DNS names keyed by exact normalized name, associated through uniquely owned observed addresses. DNS does not establish hardware identity; inspect expiry, completeness and lookup references."}
       identity_anchor:  {type: enum, values: [product_uuid, serial, base_mac], required: true, description: "Validated identity evidence chosen for asset registration: UUID, serial or fallback MAC.", constructor_required: true}
       identity_interface: {type: str, description: "Interface used as the fallback MAC identity anchor, when applicable."}
       identity_mac:       {type: mac, description: "Canonical fallback MAC identity anchor; numerical MAC order does not establish identity priority."}
@@ -3089,6 +3095,14 @@ kinds:
         type: map[str -> Subnet]
         description: IP networks keyed by network identifier.
         default: {}
+      dns_lookups:
+        type: map[str -> DnsLookup]
+        description: "DNS responses keyed by resolver, question and type hash. Includes negative answers, failures, original times and TTLs; no additional asset registration."
+        default: {}
+      dns_resolutions:
+        type: map[str -> DnsResolution]
+        description: "Discovered names/IPs keyed by normalized target, their source references and candidate assets. Unmatched, shared and contradictory DNS remain explicit."
+        default: {}
       source_failures:
         type: map[str -> str]
         description: Required/optional collection source failures retained by topology2; keys are source query names.
@@ -3289,11 +3303,66 @@ kinds:
     construction: {collection: set, item_type: str}
 
 
+  DnsRecord:
+    description: "One resource record in a DNS answer; original TTL and answer association are retained."
+    fields:
+      owner: {type: str, description: "Exact normalized owner name of this resource record."}
+      record_type: {type: str, description: "DNS record type, such as A, AAAA, CNAME or PTR."}
+      value: {type: text, description: "Resource-record value; an IP, DNS target or the original textual rdata representation."}
+      ttl_seconds: {type: int, description: "TTL reported by the responding DNS server, in seconds."}
+      expires_at: {type: iso8601, description: "Expiry of this resource record calculated from its original observation and TTL."}
+      forward_confirmed: {type: bool, description: "For PTR only: whether a forward query through the same resolver includes the original IP. Unknown means the confirmation was unavailable."}
+
+  DnsLookup:
+    description: "One DNS question through one configured resolver, preserving its view and acquisition outcome."
+    fields:
+      query_name: {type: str, description: "Normalized requested name or IP; PTR converts an IP into the reverse namespace on the wire."}
+      record_type: {type: str, description: "Requested DNS record type."}
+      resolver: {type: ip, description: "Configured DNS server that supplied or failed this observation."}
+      attempted_at: {type: iso8601, description: "Time the DNS query was attempted; cache reads retain the original attempt time."}
+      observed_at: {type: iso8601, description: "Time a positive or negative DNS response was observed; unknown for failed queries."}
+      expires_at: {type: iso8601, description: "Earliest relevant expiry including the CNAME chain or negative SOA TTL."}
+      canonical_name: {type: str, description: "Final DNS owner after the resolver's CNAME/DNAME chain, not a canonical graph Host name."}
+      addresses: {type: 'list[ip]', default: [], description: "Addresses in the answer RRset selected by the DNS resolver; unrelated additional records are excluded."}
+      records: {type: 'list[DnsRecord]', default: [], description: "Answer-section resource records, preserving owner, type and TTL."}
+      status: {type: str, description: "DNS acquisition outcome: ok, no_answer, nxdomain, timeout, servfail, refused or unavailable."}
+      error: {type: str, description: "Protocol or acquisition diagnostic; failure never proves a name or host absent."}
+      complete: {type: bool, default: false, description: "Whether this question completed without acquisition or record limits."}
+      cached: {type: bool, default: false, description: "Whether this response was reused within its original TTL."}
+
+  DnsReference:
+    description: "Location of a candidate DNS name/IP in already collected topology or sanitized source data."
+    fields:
+      host_asset: {type: str, description: "Asset reporting the reference, not necessarily the asset named by it."}
+      host_name: {type: str, description: "Name of the reporting host or monitoring object."}
+      path: {type: text, description: "Exact path to the candidate in the retained graph/source payload."}
+
+  DnsResolution:
+    description: "Cross-source DNS association with existing graph assets; DNS alone cannot create or merge a Host."
+    fields:
+      target: {type: str, description: "Normalized candidate name or IP discovered from inventory or DNS."}
+      addresses: {type: 'list[ip]', default: [], description: "Union of forward answers across configured resolver views, or the original IP for an IP candidate."}
+      candidate_assets: {type: 'list[str]', default: [], description: "All existing assets owning an observed answer address; ambiguity is retained."}
+      status: {type: str, description: "Association outcome: resolved, ambiguous, conflict, unmatched or unavailable."}
+      lookup_keys: {type: 'list[str]', default: [], description: "Keys of supporting questions in Snapshot.dns_lookups."}
+      references: {type: 'list[DnsReference]', default: [], description: "Every retained source location for the candidate, subject to explicit discovery bounds."}
+      complete: {type: bool, default: false, description: "Whether all scheduled supporting questions and discovery completed."}
+      issues: {type: 'list[str]', default: [], description: "Acquisition, ambiguity, discovery or cross-check limits; no silent completeness claim."}
+
+  DnsNameBinding:
+    description: "A DNS name associated with one existing asset through uniquely owned observed IPs; virtual key is the DNS name."
+    fields:
+      addresses: {type: 'list[ip]', default: [], description: "Forward answer addresses, each uniquely owned by this same existing asset."}
+      lookup_keys: {type: 'list[str]', default: [], description: "Supporting original DNS questions in Snapshot.dns_lookups."}
+      observed_at: {type: iso8601, description: "Earliest original observation contributing to this name binding."}
+      expires_at: {type: iso8601, description: "Earliest supporting DNS expiry. Expired DNS-only names cannot resolve an asset locator."}
+      complete: {type: bool, default: false, description: "Whether all relevant configured resolver queries completed; partial observations remain marked."}
+
   SourcePatch:
     description: >-
       One source's normalized inventory contribution before reconciliation.
       It is neither a command nor the canonical Host. Canonical Host field forms are inherited.
-    fields_from: {kind: Host, exclude: [sources, resolution]}
+    fields_from: {kind: Host, exclude: [sources, resolution, dns_names]}
     fields: {}
 
   IdentityReference:
@@ -3309,6 +3378,7 @@ kinds:
       observed_at: {type: text, description: 'Time of the source observation, when known; not query or publication time.'}
       attempted_at: {type: text, description: Time collection was attempted; does not establish when the retained value was observed.}
       state: {type: str, description: 'State of the contributing observation, not operational health of the host.'}
+      freshness_max_age_seconds: {type: float, description: "Optional observation-specific validity window, such as a DNS TTL. Unknown retains the configured source policy."}
       contributors: {type: 'list[SourceOrigin]', description: All contributing observations when provenance is combined; their original times are retained.}
 
   SourceCoverage:

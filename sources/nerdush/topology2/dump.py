@@ -32,6 +32,8 @@ def as_tree(snapshot: Snapshot, declaration: Declaration | None = None) -> dict[
                 name: to_mapping(target, declaration) for name, target in snapshot.monitoring_targets.items()
             },
             "subnets": {name: to_mapping(net, declaration) for name, net in snapshot.subnets.items()},
+            "dns_lookups": {key: to_mapping(value, declaration) for key, value in snapshot.dns_lookups.items()},
+            "dns_resolutions": {key: to_mapping(value, declaration) for key, value in snapshot.dns_resolutions.items()},
         }
     }
 

@@ -136,7 +136,10 @@ class CypherRequest:
                 return Expr("list", tuple(locator(Expr("literal", value=item), field) for item in value))
             if not isinstance(value, str):
                 return expression
-            assets = getattr(snapshot, "by_reference", {}).get(value.casefold(), ())
+            normalized = value.casefold().rstrip(".")
+            from nerdush.topology2.dns_enrichment import reference_is_current
+            assets = {asset for asset in getattr(snapshot, "by_reference", {}).get(normalized, ())
+                      if reference_is_current(snapshot.hosts[asset], normalized)}
             if len(assets) > 1:
                 raise QueryError("host_identity_ambiguous")
             if len(assets) != 1:
@@ -430,6 +433,10 @@ class CypherRequest:
             for node, field in reads:
                 if not isinstance(node, Node):
                     continue
+                if node.path.startswith(("dns_lookups.", "dns_resolutions.")):
+                    from nerdush.topology2.dns_enrichment import node_origins
+                    for contribution in node_origins(self.resident.snapshot, node.path):
+                        retained[repr(contribution)] = contribution
                 path = ".".join(part for part in (node.path, field) if part)
                 if node.origin is not None:
                     source, offset = node.origin

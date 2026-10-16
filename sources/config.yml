@@ -154,6 +154,27 @@ network_discovery:
 
 # Fixed Linux and SNMP/NETCONF collectors are connected to the common query
 # service. Other discovery and pfSense settings retain their legacy consumers.
+dns_resolution:
+  enabled: true
+  enrich_topology: true
+  # Empty inherits the explicitly configured network DNS servers above;
+  # no system/public resolver fallback. Set IPs here to override that set.
+  servers: []
+  search_domains: []
+  timeout_seconds: 2.0
+  lifetime_seconds: 3.0
+  concurrency: 16
+  max_targets_per_call: 32
+  max_queries_per_call: 512
+  max_queries_per_refresh: 50000
+  max_records_per_query: 256
+  max_cross_depth: 3
+  request_timeout_seconds: 30
+  refresh_timeout_seconds: 120
+  cache_entries: 20000
+  max_cache_ttl_seconds: 3600
+  max_reference_chars_per_host: 131072
+  max_references_per_host: 512
 topology:
   bulk_inspection_concurrency: 4
   redis_prefix: nerdush:topology:v1

@@ -315,6 +315,41 @@ class NetworkDiscoverySettings(BaseModel):
         return self
 
 
+class DnsResolutionSettings(BaseModel):
+    """Shared graph/tool DNS policy; inherited servers are explicit config entries."""
+
+    enabled: bool = True
+    enrich_topology: bool = True
+    servers: list[str] = Field(default_factory=list)
+    search_domains: list[str] = Field(default_factory=list)
+    timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+    lifetime_seconds: float = Field(default=3.0, gt=0, le=60)
+    concurrency: int = Field(default=16, ge=1, le=128)
+    max_targets_per_call: int = Field(default=32, ge=1, le=512)
+    max_queries_per_call: int = Field(default=512, ge=1, le=8192)
+    max_queries_per_refresh: int = Field(default=50000, ge=1, le=500000)
+    max_records_per_query: int = Field(default=256, ge=1, le=4096)
+    max_cross_depth: int = Field(default=3, ge=1, le=8)
+    request_timeout_seconds: float = Field(default=30, gt=0, le=300)
+    refresh_timeout_seconds: float = Field(default=120, gt=0, le=1800)
+    cache_entries: int = Field(default=20000, ge=1, le=200000)
+    max_cache_ttl_seconds: int = Field(default=3600, ge=0, le=86400)
+    max_reference_chars_per_host: int = Field(default=131072, ge=1024, le=1048576)
+    max_references_per_host: int = Field(default=512, ge=1, le=8192)
+
+    @model_validator(mode="after")
+    def valid_resolvers(self):
+        import ipaddress
+        self.servers = list(dict.fromkeys(str(ipaddress.ip_address(value.strip())) for value in self.servers))
+        if any(ipaddress.ip_address(value).is_unspecified or ipaddress.ip_address(value).is_multicast for value in self.servers):
+            raise ValueError("DNS servers must be unicast IP addresses")
+        from nerdush.dns_resolution import normalize_target, is_address
+        self.search_domains = list(dict.fromkeys(normalize_target(value) for value in self.search_domains))
+        if any(is_address(value) for value in self.search_domains):
+            raise ValueError("DNS search domains must be names")
+        return self
+
+
 class TopologyCollectorSettings(BaseModel):
     """Extensible source switches; loaded YAML validates the available names."""
 
@@ -1611,6 +1646,7 @@ class Settings(BaseModel):
     network_discovery: NetworkDiscoverySettings = Field(
         default_factory=NetworkDiscoverySettings
     )
+    dns_resolution: DnsResolutionSettings = Field(default_factory=DnsResolutionSettings)
     topology: TopologySettings = Field(default_factory=TopologySettings)
     web_search: TavilySettings = Field(default_factory=TavilySettings)
     llm: LLMSettings

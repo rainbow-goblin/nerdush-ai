@@ -43,7 +43,7 @@ class SetupAdapter(Adapter):
 
     @classmethod
     def validate(cls, spec):
-        """Allow setup and the single fixed PCI read, never arbitrary commands."""
+        """Allow setup and fixed PCI/fstab reads, never arbitrary commands."""
         super().validate(spec)
         playbook = spec.get("playbook", [])
         if len(playbook) != 1 or not playbook[0].get("tasks"):
@@ -56,12 +56,18 @@ class SetupAdapter(Adapter):
             "environment": {"LC_ALL": "C"},
             "when": "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) == 'Linux'",
         }
+        fstab_read = {
+            "ansible.builtin.command": {"argv": ["head", "-c", "131072", "/etc/fstab"]},
+            "register": "fstab_dns", "check_mode": False,
+            "changed_when": False, "failed_when": False, "environment": {"LC_ALL": "C"},
+        }
         if (set(tasks[0]) - {"name", "ansible.builtin.setup"}
                 or "ansible.builtin.setup" not in tasks[0]
-                or len(tasks) > 2
-                or any({key: value for key, value in task.items() if key != "name"} != pci_read
+                or len(tasks) > 3
+                or len({task.get("register") for task in tasks[1:]}) != len(tasks[1:])
+                or any({key: value for key, value in task.items() if key != "name"} not in (pci_read, fstab_read)
                        for task in tasks[1:])):
-            raise ValueError("graph facts playbook only allows setup and the fixed PCI display read")
+            raise ValueError("graph facts playbook only allows setup, the fixed PCI display read and fixed fstab read")
 
     async def acquire(self, targets, settings, standard):
         """Return per-target capture times through the retained setup transport."""
@@ -130,7 +136,7 @@ class SshInventoryAdapter(Adapter):
             for item in items:
                 if (not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", item.get("key", ""))
                         or not isinstance(item.get("command"), str)
-                        or item.get("parser") not in {"text", "integer", "kib_to_mb", "json_interfaces", "interface_names", "bytes_to_mb", "ifconfig"}):
+                        or item.get("parser") not in {"text", "integer", "kib_to_mb", "json_interfaces", "interface_names", "bytes_to_mb", "ifconfig", "fstab_dns"}):
                     raise ValueError("invalid SSH inventory operation")
 
     async def acquire(self, target, settings, standard):
@@ -159,11 +165,20 @@ class SshInventoryAdapter(Adapter):
             match = re.search(r"__NERDUSH_BEGIN_" + str(index) + r"__\n(.*?)\n__NERDUSH_END_" + str(index) + r"__:(\d+)", response.stdout, re.S)
             if not match or match[2] != "0":
                 issues.append("SSH read failed: " + operation["key"])
+                if operation["parser"] == "fstab_dns":
+                    payload["ansible_dns_reference_issues"] = ["fstab DNS reference read failed"]
                 continue
             text = match[1].strip()
             try:
                 parser = operation["parser"]
-                if parser == "interface_names":
+                if parser == "fstab_dns":
+                    from .dns_enrichment import fstab_references
+                    payload["ansible_dns_reference_issues"] = []
+                    payload[operation["key"]] = fstab_references(text.rsplit("\n", 1)[0] if len(text) >= 131072 else text)
+                    if len(text) >= 131072:
+                        issues.append("fstab DNS reference read reached its byte limit")
+                        payload["ansible_dns_reference_issues"].append("fstab DNS reference read reached its byte limit")
+                elif parser == "interface_names":
                     payload["_physical_interfaces"] = text.splitlines()
                 elif parser == "ifconfig":
                     rows, current = {}, None
