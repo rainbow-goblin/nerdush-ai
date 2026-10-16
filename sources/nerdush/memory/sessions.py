@@ -151,7 +151,8 @@ class SessionRepository:
         raise RuntimeError("segment_freeze_concurrency_limit")
 
     async def ready_segment(
-        self, thread_id: str, *, chunk_id: str, revision: int, epoch: str
+        self, thread_id: str, *, chunk_id: str, revision: int, epoch: str,
+        passport_status: str = "complete",
     ) -> bool:
         """Finish a background range independently of prompt-window eviction."""
         key = self._meta_key(thread_id)
@@ -172,18 +173,42 @@ class SessionRepository:
                     pipe.hset(
                         key,
                         mapping={
-                            "passport_ready_at": str(time.time()),
-                            "ledger_revision": str(revision),
+                            "archive_committed_at": str(time.time()),
                             "archive_status": "committed",
                         },
                     )
                     pipe.hdel(key, "freeze_job", "segment_state", "pending_capsule",
                               "pending_capsule_hash", "pending_capsule_revision")
+                    if revision >= int(meta.get("ledger_revision", 0)):
+                        pipe.hset(key, mapping={"ledger_revision": str(revision), "passport_status": passport_status})
+                        if passport_status == "complete":
+                            pipe.hset(key, "passport_ready_at", str(time.time()))
+                        else:
+                            pipe.hdel(key, "passport_ready_at")
                     await pipe.execute()
                 return True
             except WatchError:
                 continue
         raise RuntimeError("segment_ready_concurrency_limit")
+
+    async def record_passport_status(self, thread_id, *, revision, status, covered_seq_to, epoch):
+        """Refresh derived-state health without touching the source or hot-window cursor."""
+        script = """
+        if redis.call('hget', KEYS[1], 'epoch') ~= ARGV[1] then return 0 end
+        if tonumber(redis.call('hget', KEYS[1], 'ledger_revision') or '0') > tonumber(ARGV[2]) then return 0 end
+        redis.call('hset', KEYS[1], 'ledger_revision', ARGV[2], 'passport_status', ARGV[3])
+        if ARGV[3] == 'complete' then redis.call('hset', KEYS[1], 'passport_ready_at', ARGV[4])
+        else redis.call('hdel', KEYS[1], 'passport_ready_at') end
+        if redis.call('hget', KEYS[1], 'state') == 'ended'
+            and tonumber(redis.call('hget', KEYS[1], 'sealed_seq_to') or '0') <= tonumber(ARGV[5])
+            and tonumber(redis.call('hget', KEYS[1], 'archived_seq_to') or '0') >=
+                tonumber(redis.call('hget', KEYS[1], 'sealed_seq_to') or '0') then
+            redis.call('hset', KEYS[1], 'finalization_status', ARGV[3])
+        end
+        return 1
+        """
+        return bool(await self.redis.eval(script, 1, self._meta_key(thread_id),
+            epoch, revision, status, time.time(), covered_seq_to))
 
     async def switch_segment(
         self, thread_id: str, *, message_seq_to: int, chunk_no: int,

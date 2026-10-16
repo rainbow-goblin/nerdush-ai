@@ -160,6 +160,41 @@ class PersistenceOutbox:
             await pipeline.execute()
         return attempts
 
+    async def dead_jobs(self, *, min_id="-", max_id="+"):
+        """Read exhausted work in bounded pages without changing unrelated jobs."""
+        cursor = min_id
+        while True:
+            rows = await self.redis.xrange(self.DEAD_STREAM_KEY, min=cursor, max=max_id, count=128)
+            if not rows:
+                return
+            for stream_id, fields in rows:
+                try:
+                    yield stream_id, self.decode(stream_id, fields)
+                except (KeyError, ValueError, TypeError):
+                    logger.warning("PERSISTENCE_INVALID_DEAD_JOB stream_id=%s", stream_id)
+            last = rows[-1][0]
+            cursor = "(" + (last.decode() if isinstance(last, bytes) else last)
+
+    async def recover_dead(self, job: OutboxJob, *, stream_id: str | None = None) -> bool:
+        """Atomically move exact exhausted work back, preserving its identity/range."""
+        async for candidate_id, candidate in self.dead_jobs(min_id=stream_id or "-", max_id=stream_id or "+"):
+            if candidate == job and (stream_id is None or stream_id == candidate_id):
+                script = """
+                if redis.call('exists', KEYS[3]) == 1 then return 0 end
+                local rows = redis.call('xrange', KEYS[1], ARGV[1], ARGV[1])
+                if #rows == 0 then return 0 end
+                local unpack = unpack or table.unpack
+                redis.call('xadd', KEYS[2], '*', unpack(rows[1][2]))
+                redis.call('xdel', KEYS[1], ARGV[1])
+                return 1
+                """
+                recovered = bool(await self.redis.eval(script, 3, self.DEAD_STREAM_KEY,
+                    self.STREAM_KEY, self._done_key(job.job_id), candidate_id))
+                if recovered:
+                    logger.warning("PERSISTENCE_DEAD_JOB_RECOVERED job_id=%s kind=%s", job.job_id, job.kind)
+                return recovered
+        return False
+
     # Produce claim for conversation persistence.
     async def claim(
         self,
@@ -358,6 +393,6 @@ class PersistenceWorker:
             stop.set()
             if not work.done():
                 work.cancel()
-            with suppress(asyncio.CancelledError):
-                await work
+                with suppress(asyncio.CancelledError):
+                    await work
             await heartbeat

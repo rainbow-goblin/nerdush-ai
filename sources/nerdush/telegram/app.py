@@ -64,6 +64,7 @@ def build_telegram_application(container: Container) -> Application:
         persistence = container.settings.agent.persistence
         if persistence.enabled:
             await container.persistence_worker.initialize()
+            await container.segment_manager.recover_stalled_archives()
         if not container.settings.session_lifecycle.retention_cleanup_enabled:
             # Remove legacy TTLs before the first scheduled janitor run so old
             # conversations cannot expire during the preservation rollout.

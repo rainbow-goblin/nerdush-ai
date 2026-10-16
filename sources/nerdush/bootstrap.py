@@ -139,6 +139,7 @@ def build_container(settings: Settings) -> Container:
         persistence_outbox,
         {
             "segment_archive": segment_manager.process_segment_archive,
+            "segment_extract": segment_manager.process_segment_extract,
             "session_finalize": segment_manager.process_session_finalize,
             "passport_index": segment_manager.process_passport_index,
         },

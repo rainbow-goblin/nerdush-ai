@@ -16,7 +16,8 @@ from array import array
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, create_model
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, create_model
+from langchain_core.exceptions import OutputParserException
 from redis.commands.search.field import NumericField, TagField, TextField, VectorField
 from redis.commands.search.index_definition import IndexDefinition, IndexType
 from redis.commands.search.query import Query
@@ -214,6 +215,7 @@ class SegmentPassport(BaseModel):
 
 
 class SummaryBase(BaseModel):
+    _extraction_errors: list[str] = PrivateAttr(default_factory=list)
     title: str
     summary: str
     topics: list[str] = Field(default_factory=list)
@@ -631,68 +633,73 @@ class SegmentSummarizer:
             else [max_tokens]
         )
 
-    async def _run(self, source: str, *, options, schema, previous: str = ""):
-        prompt = (
-            options.prompt
-            + "\n\n"
-            + previous
-            + "\n\n"
-            + options.transcript_header
-            + "\n"
-            + source
-        )
+    async def _run(self, source: str, *, options, schema, previous: str = "", validator=None):
+        base_prompt = (options.prompt + "\n\nPREVIOUS CONTEXT (read only; do not re-extract its events):\n"
+                       + previous + "\n\n" + options.transcript_header + "\n" + source)
+        feedback, validation_errors, partial = "", [], None
         for candidate in self._candidates(options.models):
-            for limit in self._token_limits(
-                options.summary_max_tokens, options.summary_retry_max_tokens
-            ):
-                try:
-                    if hasattr(self.models, "model"):
-                        context_length = (
-                            self.models.model(candidate.model_name).context_length
-                            or self.settings.context_length
-                        )
-                        input_cost = estimate_tokens(
-                            prompt + json.dumps(schema.model_json_schema()),
-                            chars_per_token=self.settings.chars_per_token,
-                        )
-                        if (
-                            input_cost + limit + self.settings.safety_margin_tokens
-                            > context_length
-                        ):
-                            raise ValueError(
-                                "passport_extraction_candidate_context_too_small"
-                            )
-                    model = self.models.chat(
-                        candidate.model_name,
-                        candidate.connection_name,
-                        options={
-                            "temperature": options.temperature,
-                            "max_tokens": limit,
-                        },
-                        log_profile=options.log_profile,
-                    )
-                    value = await model.with_structured_output(schema).ainvoke(prompt)
-                    if not isinstance(value, SummaryBase):
-                        value = schema.model_validate(value)
-                    driver = self.models.connection(candidate.connection_name).driver
-                    return (
-                        value,
-                        "local_llm" if driver == "ollama" else f"{driver}_llm",
-                        "complete",
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "PASSPORT_EXTRACTION_FAILED candidate=%s error=%s",
-                        candidate.label,
-                        type(exc).__name__,
-                    )
-                    if type(exc).__name__ != "LengthFinishReasonError":
+            for limit in self._token_limits(options.summary_max_tokens, options.summary_retry_max_tokens):
+                retry_length = False
+                for attempt in range(getattr(options, "validation_max_attempts", 1)):
+                    prompt = base_prompt + feedback
+                    try:
+                        if hasattr(self.models, "model"):
+                            context_length = self.models.model(candidate.model_name).context_length or self.settings.context_length
+                            input_cost = estimate_tokens(prompt + json.dumps(schema.model_json_schema()),
+                                                         chars_per_token=self.settings.chars_per_token)
+                            if input_cost + limit + self.settings.safety_margin_tokens > context_length:
+                                raise ValueError("passport_extraction_candidate_context_too_small")
+                        model = self.models.chat(candidate.model_name, candidate.connection_name,
+                            options={"temperature": options.temperature, "max_tokens": limit},
+                            log_profile=options.log_profile)
+                        value = await model.with_structured_output(schema).ainvoke(prompt)
+                        if not isinstance(value, SummaryBase):
+                            value = schema.model_validate(value)
+                        validation_errors = validator(value) if validator else []
+                        if not validation_errors:
+                            driver = self.models.connection(candidate.connection_name).driver
+                            return value, "local_llm" if driver == "ollama" else f"{driver}_llm", "complete"
+                        driver = self.models.connection(candidate.connection_name).driver
+                        if partial is None or len(validation_errors) < len(partial[2]):
+                            partial = (value, "local_llm" if driver == "ollama" else f"{driver}_llm",
+                                       list(validation_errors))
+                    except (ValidationError, OutputParserException) as exc:
+                        validation_errors = ([error["type"] for error in exc.errors(include_input=False)]
+                                             if isinstance(exc, ValidationError) else ["structured_output_invalid"])
+                    except Exception as exc:
+                        logger.warning("PASSPORT_EXTRACTION_FAILED candidate=%s error=%s", candidate.label, type(exc).__name__)
+                        retry_length = type(exc).__name__ == "LengthFinishReasonError"
                         break
-        return (
-            schema(title=options.fallback_title, summary=options.fallback_summary),
-            "deterministic_fallback",
-            "summary_unavailable",
-        )
+                    logger.warning("PASSPORT_VALIDATION_FAILED candidate=%s attempt=%s errors=%s",
+                                   candidate.label, attempt + 1, sorted(set(validation_errors)))
+                    feedback = ("\n\nREPAIR REQUIRED: The previous extraction was rejected: "
+                                + json.dumps(sorted(set(validation_errors)))
+                                + ". Return a fresh corrected passport for this source page only. "
+                                "Every event needs nonempty message_seqs from this page's schema. "
+                                "Do not copy previous-context events. Corrections need an explicit user source "
+                                "and a supplied earlier event ID; never invent references.")
+                if not retry_length:
+                    break
+        if partial is not None:
+            value, origin, errors = partial
+            value._extraction_errors = errors
+            return value, origin, "partial"
+        fallback = schema(title=options.fallback_title, summary=options.fallback_summary)
+        fallback._extraction_errors = validation_errors
+        return fallback, "deterministic_fallback", "summary_unavailable"
+
+    @staticmethod
+    def _page_schema(schema, records, previous_ids):
+        seq_type = Literal.__getitem__(tuple(sorted({row.seq for row in records})))
+        event_fields = {"message_seqs": (list[seq_type], Field(min_length=1))}
+        if previous_ids:
+            id_type = Literal.__getitem__(tuple(sorted(previous_ids)))
+            event_fields["supersedes"] = (list[id_type], Field(default_factory=list))
+        else:
+            event_fields["supersedes"] = (list[str], Field(default_factory=list, max_length=0))
+        event = create_model("SegmentPageEvent", __base__=ConversationEventDraft, **event_fields)
+        return create_model("SegmentPageSummary", __base__=schema,
+                            events=(list[event], Field(default_factory=list)))
 
     async def summarize(
         self,
@@ -705,7 +712,7 @@ class SegmentSummarizer:
             self.settings.continuity.extraction_input_tokens
             * self.settings.chars_per_token
         )
-        pages, page, used = [], [], 0
+        pages, page, page_records, used = [], [], [], 0
         for row in records:
             # One giant source message is sliced for extraction, never in storage.
             for offset in range(0, max(1, len(row.content)), max_chars // 2):
@@ -714,12 +721,13 @@ class SegmentSummarizer:
                 )
                 text = self.transcript([part])
                 if page and used + len(text) > max_chars:
-                    pages.append("\n".join(page))
-                    page, used = [], 0
+                    pages.append(("\n".join(page), page_records))
+                    page, page_records, used = [], [], 0
                 page.append(text)
+                page_records.append(part)
                 used += len(text)
         if page:
-            pages.append("\n".join(page))
+            pages.append(("\n".join(page), page_records))
         previous_context = (
             previous.continuity_capsule(
                 self.settings.continuity.max_prompt_tokens,
@@ -729,9 +737,14 @@ class SegmentSummarizer:
             else ""
         )
         values, origins, statuses = [], [], []
-        for source in pages:
+        previous_ids = {event.event_id for event in previous.events} if previous else set()
+        for source, source_records in pages:
+            visible_ids = {identity for identity in previous_ids if identity in previous_context or identity in source}
+            page_schema = self._page_schema(schema, source_records, visible_ids)
+            def validator(value):
+                return validate_events(value.events, source_records, previous_ids)[1]
             value, origin, status = await self._run(
-                source, options=options, schema=schema, previous=previous_context
+                source, options=options, schema=page_schema, previous=previous_context, validator=validator
             )
             values.append(value)
             origins.append(origin)
@@ -752,12 +765,13 @@ class SegmentSummarizer:
             ),
             events=[e for v in values for e in v.events],
         )
+        merged._extraction_errors = [error for value in values for error in value._extraction_errors]
         return (
             merged,
             origins[0],
             "complete"
             if all(s == "complete" for s in statuses)
-            else "summary_unavailable",
+            else "partial" if any(s == "partial" for s in statuses) else "summary_unavailable",
         )
 
     async def summarize_session(self, state: SessionPassport):
@@ -1265,6 +1279,7 @@ def build_passport(
         records,
         {e.event_id for e in previous.events} if previous else set(),
     )
+    errors = list(dict.fromkeys([*summary._extraction_errors, *errors]))
     refs = extract_literal_refs(records)
     # Model values enter the registry only if they occur verbatim in a source.
     literals = list(

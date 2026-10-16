@@ -1090,6 +1090,7 @@ class SegmentSummarySettings(BaseModel):
     transcript_header: str = "RAW TRANSCRIPT"
     log_profile: str = "conversation-segment-summary"
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
+    validation_max_attempts: int = Field(default=2, ge=1, le=5)
     models: list[str] = Field(default_factory=list)
     # Own output-token ceiling, isolated from session_passport's. This path
     # normally runs on low-effort defaults; keep its budget modest so an
@@ -1174,7 +1175,7 @@ class ConversationSegmentSettings(BaseModel):
     tool_result_reserve_tokens: int = Field(default=4096, ge=0, le=65_536)
     safety_margin_tokens: int = Field(default=2048, ge=0, le=65_536)
     # Soft source-history targets; neither limits a complete model/tool call.
-    segment_target_tokens: int = Field(default=15_000, ge=64, le=1_000_000)
+    segment_target_tokens: int = Field(default=16_384, ge=64, le=1_000_000)
     hot_history_target_tokens: int = Field(default=100_000, ge=128, le=1_000_000)
     overlap_turns: int = Field(default=2, ge=1, le=3)
     chars_per_token: float = Field(default=3.0, ge=1.0, le=8.0)

@@ -146,29 +146,38 @@ async def test_prepared_prefix_switch_preserves_entire_tail_and_fixed_capsule():
     assert s.summarizer.summarize.await_count == 1
 
 
-async def test_extraction_failure_keeps_raw_window_and_retries_same_range():
+async def test_extraction_failure_archives_source_preserves_hot_window_and_repairs_same_range():
     s = await system()
     await turn(s, 1)
     s.summarizer.summarize.return_value = (
         SegmentSummary(title="Unavailable", summary="Use source"),
-        "deterministic_fallback",
-        "summary_unavailable",
-    )
+        "deterministic_fallback", "summary_unavailable")
     job = await freeze(s)
-    with pytest.raises(RuntimeError, match="retry_pending"):
-        await s.manager.process_segment_archive(job)
+    await s.manager.process_segment_archive(job)
     failed = await s.sessions.metadata(s.thread)
-    assert failed["archive_status"] == "queued" and failed["archived_seq_to"] == "0"
+    assert failed["archive_status"] == "committed" and failed["archived_seq_to"] == "2"
+    assert failed["passport_status"] == "partial" and "freeze_job" not in failed
+    assert "passport_ready_at" not in failed
     assert len(await s.manager.working_messages(s.thread)) == 2
     assert (await s.store.get(job["chunk_id"])).archive_status == "summary_unavailable"
+    repairs = [fields for _, fields in await s.raw.xrange(s.outbox.STREAM_KEY) if fields["kind"] == "segment_extract"]
+    assert len(repairs) == 1 and json.loads(repairs[0]["payload"]) == job
+    # A later segment can be archived while this passport remains incomplete.
+    await turn(s, 2)
+    next_job = await freeze(s)
+    assert next_job["message_seq_from"] == 3
     s.summarizer.summarize.return_value = (
-        SegmentSummary(title="Available", summary="hello"),
-        "test_llm",
-        "complete",
-    )
-    await s.manager.process_segment_archive(job)
-    assert "freeze_job" not in await s.sessions.metadata(s.thread)
+        SegmentSummary(title="Available", summary="hello"), "test_llm", "complete")
+    await s.manager.process_segment_archive(next_job)
+    assert (await s.sessions.metadata(s.thread))["archived_seq_to"] == "4"
+    assert (await s.passports.get(job["chunk_id"].rsplit(":", 1)[0])).archive_status == "partial"
+    # Partial source prefixes are retained raw rather than silently summarized away.
+    assert len(await s.manager.working_messages(s.thread)) == 4
+    await s.manager.process_segment_extract(job)
+    meta = await s.sessions.metadata(s.thread)
+    assert meta["archived_seq_to"] == "4" and meta["passport_status"] == "complete"
     assert (await s.store.get(job["chunk_id"])).revision == 2
+    assert len(await s.sessions.load_records(s.thread, 0, -1)) == 4
 
 
 async def test_old_epoch_and_v1_jobs_cannot_publish_or_move_cursor():

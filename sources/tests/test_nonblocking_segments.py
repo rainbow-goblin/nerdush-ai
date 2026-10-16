@@ -76,13 +76,14 @@ async def test_paused_or_failed_worker_does_not_hold_conversation_lease(fail):
     finally:
         release.set()
         stats = await asyncio.wait_for(task, 3)
-    assert stats["retried" if fail else "completed"] == 1
+    assert stats["completed"] == 1
     assert len(await s.sessions.load_records(s.thread)) == 8
     if fail:
-        assert (await s.sessions.metadata(s.thread))["archived_seq_to"] == "0"
-        # A subsequent successful delivery archives the identical frozen source.
+        assert (await s.sessions.metadata(s.thread))["archived_seq_to"] == "2"
+        assert (await s.store.get(job["chunk_id"])).archive_status == "partial"
+        # Repair is independent of the newly scheduled source range.
         s.summarizer.summarize.side_effect = None
-        await s.manager.process_segment_archive(job)
+        await s.manager.process_segment_extract(job)
     meta = await s.sessions.metadata(s.thread)
     next_job = json.loads(meta["freeze_job"])
     assert next_job["chunk_no"] == 2 and next_job["message_seq_from"] == 3
@@ -152,7 +153,7 @@ async def test_archive_failure_and_oversized_capsule_keep_raw_source_available()
     assert [m.content for m in again.messages] == [m.content for m in prompt.messages]
 
 
-async def test_completed_job_retry_ignores_later_partial_segment_and_keeps_its_pending_reference():
+async def test_completed_job_retry_ignores_later_partial_segment_and_keeps_source_progress():
     s = await system()
     policy(s)
     await turn(s, 0, "first " + "x" * 600)
@@ -164,13 +165,12 @@ async def test_completed_job_retry_ignores_later_partial_segment_and_keeps_its_p
         SummaryBase(title="Unavailable", summary="Read original source"),
         "deterministic_fallback", "summary_unavailable",
     )
-    with pytest.raises(RuntimeError, match="retry_pending"):
-        await s.manager.process_segment_archive(second)
+    await s.manager.process_segment_archive(second)
     calls = s.summarizer.summarize.await_count
     await s.manager.process_segment_archive(first)
     meta = await s.sessions.metadata(s.thread)
-    assert meta["archived_seq_to"] == "2" and meta["window_start_seq"] == "1"
-    assert json.loads(meta["freeze_job"]) == second
+    assert meta["archived_seq_to"] == "4" and meta["window_start_seq"] == "1"
+    assert "freeze_job" not in meta
     assert s.summarizer.summarize.await_count == calls
     assert (await s.store.get(second["chunk_id"])).archive_status == "summary_unavailable"
     assert len((await prepare(s)).messages) == 5
@@ -299,7 +299,7 @@ async def test_automatic_retrieval_does_not_repeat_archived_segments_still_raw()
 
 async def test_soft_history_targets_are_independent_of_model_window():
     settings = ConversationSegmentSettings(context_length=24_576)
-    assert settings.segment_target_tokens == 15_000
+    assert settings.segment_target_tokens == 16_384
     assert settings.hot_history_target_tokens == 100_000
     with pytest.raises(ValueError, match="smaller"):
         ConversationSegmentSettings(segment_target_tokens=200_000)

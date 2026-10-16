@@ -14,7 +14,7 @@ walking the whole graph. Exact lookup APIs share those same generation-pinned
 maps; `reindex()` replaces them together and existing captured generations keep
 their previous bundle.
 
-Conversation source segments are prepared around 15,000 estimated tokens while
+Conversation source segments are prepared around 16,384 estimated tokens while
 several recent segments stay raw in the roughly 100,000-token hot window. These
 are independent soft history targets. Interactive turns never await archival
 extraction; only complete prepared prefixes can replace raw history. Since 1.1.03

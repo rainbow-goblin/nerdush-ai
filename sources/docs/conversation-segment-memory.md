@@ -48,19 +48,23 @@ references require the existing infrastructure acquisition path.
    Persisted source messages, UI context, usage, receipt and request marker commit
    atomically. Stable IDs and a completion marker make retries idempotent.
 2. After commit, a best-effort scheduling check selects the oldest complete-turn
-   source range reaching `segment_target_tokens` (15,000). A short WATCH/CAS
+   source range reaching `segment_target_tokens` (16,384). A short WATCH/CAS
    transaction fixes its boundaries and enqueues its reference in the existing
    outbox. Preparation repeats this check after a crash or enqueue failure.
    One pending range reuses its existing job reference; no raw transcript copy is
    placed in the queue. A single large turn stays whole.
-3. The worker extracts and saves a canonical passport independently of embeddings.
-   Only a complete passport and ordered reducer prefix advance `archived_seq_to`.
-   Its completion clears that job reference and can enqueue the next bounded range
+3. The worker validates source coverage and saves a canonical passport independently
+   of embeddings. Durable source coverage and an ordered reducer prefix advance
+   `archived_seq_to`, even when derived extraction is partial or unavailable.
+   `passport_status` records this separately from the committed archive cursor.
+   An incomplete passport queues a separate `segment_extract` job for the same
+   immutable source range. Source archival clears its job reference and can enqueue the next bounded range
    from the backlog. It does not move `window_start_seq` or rewrite the active
    capsule. The archive worker never acquires the interactive session lease.
 4. Several already archived segments remain raw in the hot window. Above the soft
    `hot_history_target_tokens` target (100,000), or under actual model pressure,
    inspect complete passports and reduce exactly the prefix chosen for eviction.
+   Stop at the first incomplete passport; later complete segments cannot bridge it.
    Prefer the oldest useful boundary that reaches the target. A transaction
    installs its capsule/hash/revision/covered sequence and advances the window,
    retaining two complete overlap turns and every later source message.
@@ -94,7 +98,10 @@ only while PersistenceWorker is idle. Pending-poll deduplication and an exclusiv
 worker invocation protect local recovery; renewable Redis job leases retain
 cross-process protection. Worker health reports last poll/completion, active job,
 last error and last batch statistics. Restart resumes pending stream jobs without
-resetting history; dead-stream jobs need the explicit recovery described below.
+resetting history. Startup also restores exact dead-stream archive jobs still
+referenced by `freeze_job`, and finalizers matching an ended session's sealed
+watermark and epoch. Preparation/finalization can restore a matching frozen job
+too. Completed, stale-epoch and unrelated jobs remain untouched.
 
 Close atomically seals the source watermark and clears the active pointer. A
 session finalizer waits in the background for a pending prefix, extracts the
@@ -104,10 +111,26 @@ committed capsule and working cursor. It retains archived segments that are stil
 hot, as well as every unarchived tail message. A delayed finalizer cannot close a resumed session.
 Checkpoint message state is a projection and is repaired from canonical records.
 
-Exhausted retries go to the existing outbox dead stream. After correcting the
-provider/index fault, re-enqueue the same referenced job through PersistenceOutbox;
+Extraction schemas restrict event references to nonempty sequence numbers from
+the current source page and corrections to supplied earlier event IDs. Prior
+context is read-only. Schema/reference/authority errors trigger bounded correction
+attempts with explicit validation codes (`segment_summary.validation_max_attempts`,
+default 2 per candidate/output budget). Valid partial events and error codes remain
+in the passport when correction is exhausted. Unexpected extractor exceptions
+produce an unavailable derived passport and retain their original traceback.
+Canonical storage/source-integrity failures still prevent cursor advancement.
+Only the contiguous complete earlier prefix supplies correction targets to later
+extraction; provisional event IDs may change during repair and are not exported
+as stable targets.
+
+Background extraction uses the existing worker retry budget (default 5) and dead
+stream; exhausted extraction jobs are not automatically resurrected on every
+restart. They do not freeze later source ranges. After correcting the provider
+fault, re-enqueue the same referenced extraction job through PersistenceOutbox;
 immutable source hashes and idempotency make this safe. Raw source remains readable
-while extraction is incomplete. The archive is not implicitly marked resolved.
+and hot-window eviction cannot cross an incomplete passport. Finalization can
+finish source archival with an explicit partial status; a successful later repair
+updates derived health without reopening the session or moving its source cursor.
 
 ## History tools and isolation
 
@@ -131,7 +154,7 @@ and tool-call pairing; omitted previews never claim full source coverage.
 
 ## Settings and status
 
-Under `agent.conversation_segments`, `segment_target_tokens: 15000` and
+Under `agent.conversation_segments`, `segment_target_tokens: 16384` and
 `hot_history_target_tokens: 100000` are independent soft source-history targets.
 They do not replace the actual selected model's context budget. Retired settings
 are the model-utilization freeze/switch/hard ratios, `catalog_budget_ratio`,

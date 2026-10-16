@@ -21,6 +21,7 @@ from nerdush.context_budget import (
 )
 from .conversation_segments import (
     SegmentSummarizer,
+    SummaryBase,
     TopologyReference,
     build_passport,
     message_reference,
@@ -307,6 +308,7 @@ class ConversationSegmentManager:
                 )
                 meta = await self.sessions.metadata(thread_id)
             if meta.get("freeze_job"):
+                await self._recover_frozen(meta)
                 return None
             records = await self.sessions.load_records(
                 thread_id, int(meta.get("archived_seq_to", 0)), -1
@@ -527,7 +529,42 @@ class ConversationSegmentManager:
             state = await self.session_passport_store.upsert(state)
         return state
 
-    async def process_segment_archive(self, payload):
+    async def _recover_frozen(self, meta):
+        if self.outbox and meta.get("freeze_job"):
+            payload = json.loads(meta["freeze_job"])
+            await self.outbox.recover_dead(OutboxJob(job_id="segment-archive:" + payload["chunk_id"],
+                kind="segment_archive", payload=payload))
+
+    async def recover_stalled_archives(self):
+        """Recover legacy frozen archives/finalizers once on startup, not extraction retries."""
+        if not self.outbox:
+            return 0
+        recovered = 0
+        async for stream_id, job in self.outbox.dead_jobs():
+            payload = job.payload
+            if job.kind not in {"segment_archive", "session_finalize"} or payload.get("schema_version") != "v2":
+                continue
+            meta = await self.sessions.metadata(payload.get("thread_id", ""))
+            if not meta or meta.get("epoch", "") != payload.get("epoch", ""):
+                continue
+            if job.kind == "segment_archive":
+                expected = json.loads(meta.get("freeze_job", "null"))
+                if expected != payload or job.job_id != "segment-archive:" + payload.get("chunk_id", ""):
+                    continue
+            else:
+                expected_id = "session-finalize:" + self.sessions._request_digest(
+                    payload.get("thread_id", ""), str(payload.get("message_seq_to", "")))
+                if (meta.get("state") != "ended" or meta.get("sealed_seq_to") != str(payload.get("message_seq_to"))
+                        or job.job_id != expected_id):
+                    continue
+            recovered += await self.outbox.recover_dead(job, stream_id=stream_id)
+        return recovered
+
+    async def process_segment_extract(self, payload):
+        """Retry derived extraction independently of the durable archive cursor."""
+        await self.process_segment_archive(payload, extraction_only=True)
+
+    async def process_segment_archive(self, payload, *, extraction_only=False):
         if payload.get("schema_version") != "v2":
             logger.info("LEGACY_CONVERSATION_JOB_RETIRED")
             return
@@ -548,34 +585,32 @@ class ConversationSegmentManager:
         if payload["chunk_id"] != chunk_id:
             raise RuntimeError("segment_archive_identity_mismatch")
         existing = await self.store.get(chunk_id)
-        previous = (
-            await self.session_passport_store.get(identity.session_id)
-            if self.session_passport_store
-            else None
-        )
-        # A retry must see only the earlier prefix, not its own provisional events.
-        if previous and any(
-            s["chunk_id"] == chunk_id for s in previous.source_segments
-        ):
-            prefix = [
-                p
-                for p in await self.store.session_chunks(
-                    identity.tenant_id, identity.user_id, identity.session_id
-                )
-                if p.chunk_no < chunk_no
-            ]
-            previous = reduce_passports(prefix) if prefix else None
+        # Only complete earlier passports have immutable event IDs. Provisional
+        # events can change during repair and must not become correction targets
+        # in later segments. A retry never sees its own or a future segment.
+        prefix = []
+        for prior in await self.store.session_chunks(identity.tenant_id, identity.user_id, identity.session_id):
+            if prior.chunk_no >= chunk_no or prior.archive_status != "complete":
+                break
+            prefix.append(prior)
+        previous = reduce_passports(prefix) if prefix else None
         if existing and existing.content_hash != transcript_content_hash(records):
             raise RuntimeError("existing_segment_source_hash_conflict")
         if existing and existing.archive_status == "complete":
             passport = existing
         else:
-            if isinstance(self.summarizer, SegmentSummarizer):
-                summary, origin, status = await self.summarizer.summarize(
-                    records, previous
-                )
-            else:
-                summary, origin, status = await self.summarizer.summarize(records)
+            try:
+                if isinstance(self.summarizer, SegmentSummarizer):
+                    summary, origin, status = await self.summarizer.summarize(records, previous)
+                else:
+                    summary, origin, status = await self.summarizer.summarize(records)
+            except Exception as exc:
+                logger.exception("SEGMENT_EXTRACTION_FAILED chunk_id=%s seq_from=%s seq_to=%s",
+                                 chunk_id, seq_from, seq_to)
+                summary = SummaryBase(title=self.settings.segment_summary.fallback_title,
+                                      summary=self.settings.segment_summary.fallback_summary)
+                summary._extraction_errors = ["extractor_exception:" + type(exc).__name__]
+                origin, status = "deterministic_fallback", "summary_unavailable"
             passport = build_passport(
                 records=records,
                 tenant_id=identity.tenant_id,
@@ -593,13 +628,27 @@ class ConversationSegmentManager:
             passport = await self.store.upsert(passport, records)
         state = await self._refresh_state(identity)
         archived_to = int(meta.get("archived_seq_to", 0))
-        if (passport.archive_status != "complete" or not state
-                or (archived_to < seq_to and state.archive_status != "complete")):
-            raise RuntimeError("segment_extraction_retry_pending")
+        if not state:
+            raise RuntimeError("segment_reducer_state_unavailable")
+        await self.sessions.record_passport_status(thread_id, revision=state.revision,
+            status=state.archive_status, covered_seq_to=state.message_seq_to, epoch=payload.get("epoch", ""))
+        if passport.archive_status != "complete":
+            logger.warning("SEGMENT_EXTRACTION_INCOMPLETE chunk_id=%s seq_from=%s seq_to=%s "
+                           "status=%s errors=%s extraction_only=%s", chunk_id, seq_from, seq_to,
+                           passport.archive_status, passport.extraction_errors, extraction_only)
+            if extraction_only:
+                raise RuntimeError("segment_extraction_retry_pending:" + passport.archive_status + ":" +
+                                   ",".join(sorted(set(passport.extraction_errors))))
+            if self.outbox:
+                async with self.sessions.redis.pipeline(transaction=True) as pipe:
+                    self.outbox.enqueue(pipe, OutboxJob(job_id="segment-extract:" + chunk_id,
+                        kind="segment_extract", payload=payload))
+                    await pipe.execute()
         # A duplicate delivery for an already committed prefix must not fail
         # because a later, independently scheduled segment is still partial.
-        # New cursor progress still requires the complete ordered reducer state.
-        if archived_to < seq_to:
+        # Cursor progress requires durable source coverage, independently of
+        # derived passport readiness. Prompt eviction still requires completeness.
+        if not extraction_only and archived_to < seq_to:
             committed = await self.sessions.commit_segment_archive(
                 thread_id,
                 expected_archived_seq_to=seq_from - 1,
@@ -612,12 +661,16 @@ class ConversationSegmentManager:
                 refreshed = await self.sessions.metadata(thread_id)
                 if int(refreshed.get("archived_seq_to", 0)) < seq_to:
                     raise RuntimeError("segment_archive_cursor_cas_failed")
-        await self.sessions.ready_segment(
-            thread_id, chunk_id=chunk_id, revision=state.revision,
-            epoch=payload.get("epoch", ""),
-        )
-        logger.info("SEGMENT_PASSPORT_READY chunk_id=%s revision=%s seq_to=%s",
-                    chunk_id, state.revision, seq_to)
+        if not extraction_only:
+            await self.sessions.ready_segment(
+                thread_id, chunk_id=chunk_id, revision=state.revision,
+                epoch=payload.get("epoch", ""), passport_status=state.archive_status,
+            )
+        logger.info("SEGMENT_ARCHIVE_COMMITTED chunk_id=%s revision=%s seq_to=%s passport_status=%s",
+                    chunk_id, state.revision, seq_to, passport.archive_status)
+        if passport.archive_status == "complete":
+            logger.info("SEGMENT_PASSPORT_READY chunk_id=%s revision=%s seq_to=%s",
+                        chunk_id, state.revision, seq_to)
         # Drain a delayed tail in bounded whole-turn segments through the same
         # outbox, without tying the next segment to a prompt-window switch.
         await self.queue_completed_turn(thread_id)
@@ -638,6 +691,7 @@ class ConversationSegmentManager:
         sealed_to = int(payload["message_seq_to"])
         pending = json.loads(meta.get("freeze_job", "{}"))
         if pending and int(meta.get("archived_seq_to", 0)) < pending["message_seq_to"]:
+            await self._recover_frozen(meta)
             raise RuntimeError("session_finalization_waiting_for_frozen_segment")
         archived = int(meta.get("archived_seq_to", 0))
         while archived < sealed_to:
@@ -692,16 +746,11 @@ class ConversationSegmentManager:
                         "SESSION_NARRATIVE_UNAVAILABLE source_ledger_complete=%s",
                         state.archive_status == "complete",
                     )
-                await self.session_passport_store.upsert(state)
+                state = await self.session_passport_store.upsert(state)
             except Exception:
                 logger.exception("SESSION_NARRATIVE_UNAVAILABLE")
-        await self.sessions.redis.hset(
-            self.sessions._meta_key(thread_id),
-            mapping={
-                "finalization_status": state.archive_status,
-                "ledger_revision": str(state.revision),
-            },
-        )
+        await self.sessions.record_passport_status(thread_id, revision=state.revision,
+            status=state.archive_status, covered_seq_to=state.message_seq_to, epoch=payload.get("epoch", ""))
         await self._queue_projection(self.session_passport_store, state, kind="session")
         logger.info(
             "SESSION_PASSPORT_FINALIZED session_id=%s revision=%s status=%s",
