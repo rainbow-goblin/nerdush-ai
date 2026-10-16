@@ -229,7 +229,7 @@ templates:
   commands.live_discovery.usage_live_discovery_fping_network: |-
     Usage:
     /live_discovery fping [network_id|all] - force-refresh reachability
-    /live_discovery nmap [network_id|all] - refresh expired per-host fast/deep stages
+    /live_discovery nmap [network_id|all] - refresh expired per-host fast scans
     /live_discovery show [network_id|all] - show Redis caches without scanning
   commands.live_discovery.network_discovery_refreshed_fping: Network discovery refreshed (fping)
   commands.live_discovery.networks_value_alive_hosts_value: 'Networks: {value_1} | Alive hosts: {value_2}'
@@ -237,22 +237,19 @@ templates:
   commands.live_discovery.title_value_value: '{title} [{value_2}] {value_3}'
   commands.live_discovery.alive_value: 'Alive ({value_1}):'
   commands.live_discovery.none: None
-  commands.live_discovery.fast_nmap_stage_complete_deep: Fast nmap stage complete — deep scan has not started yet
+  commands.live_discovery.fast_nmap_stage_complete: Fast nmap scan complete
   commands.live_discovery.networks_value_hosts_value: 'Networks: {value_1} | Hosts: {value_2}'
   commands.live_discovery.fast_ttl_value_s: 'Fast TTL: {value_1} s'
-  commands.live_discovery.deep_nmap_stage_complete: Deep nmap stage complete
-  commands.live_discovery.networks_value_hosts_value_2: 'Networks: {value_1} | Hosts: {value_2}'
-  commands.live_discovery.deep_ttl_value_s: 'Deep TTL: {value_1} s'
   commands.live_discovery.discovery_redis_cache_no_scan: Discovery Redis cache (no scan)
   commands.live_discovery.title_value_no_cached_result: '{title} [{value_2}]: no cached result'
   commands.live_discovery.title_value_value_alive_ttl: '{title} [{value_2}]: {value_3} alive, TTL {value_4} s'
   commands.live_discovery.network_discovery_failed_name_exc: 'Network discovery failed: {__name__}: {exc}'
   commands.format_nmap_networks.title_network_id_cidr: '{title} [{network_id}] {cidr}'
   commands.format_nmap_networks.no_cached_nmap_table: No cached nmap table
-  commands.format_nmap_networks.fast_cached_value_deep_cached: ' | fast cached {value_1} | deep cached {value_2}'
+  commands.format_nmap_networks.fast_cached_value: ' | fast cached {value_1}'
   commands.format_nmap_networks.title_network_id_cidr_2: '{title} [{network_id}] {cidr}'
   commands.format_nmap_networks.hosts_value_suffix: 'Hosts ({value_1}){suffix}:'
-  commands.format_nmap_networks.refreshed_fast_value_deep_value: '  refreshed: fast {value_1} | deep {value_2}'
+  commands.format_nmap_networks.refreshed_fast_value: '  refreshed: fast {value_1}'
   commands.format_nmap_networks.hostname: ' ({hostname})'
   commands.format_nmap_networks.mac_mac: MAC {mac}
   commands.format_nmap_networks.vendor: ' [{vendor}]'
@@ -268,7 +265,6 @@ templates:
   commands.format_nmap_networks.details: ' {details}'
   commands.format_nmap_networks.open_none_detected: '  open: none detected'
   commands.format_nmap_networks.value_more: ', +{value_1} more'
-  commands.format_nmap_networks.deep_skipped_fast_unavailable_rendered: '  deep skipped (fast unavailable): {rendered}'
   commands.format_nmap_networks.value_more_2: ', +{value_1} more'
   commands.format_nmap_networks.warning_stage_protocol_failed_for: '  warning: {stage}/{protocol} failed for {value_3}:
     {error_type}: {message}'

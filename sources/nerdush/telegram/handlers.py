@@ -914,30 +914,12 @@ async def live_discovery_command(
                 stage="fast",
                 force_refresh=False,
             )
-            fast_lines = [
-                formats.render('commands.live_discovery.fast_nmap_stage_complete_deep'),
+            lines = [
+                formats.render('commands.live_discovery.fast_nmap_stage_complete'),
                 formats.render('commands.live_discovery.networks_value_hosts_value', value_1=fast_result['network_count'], value_2=fast_result['host_count']),
                 formats.render('commands.live_discovery.fast_ttl_value_s', value_1=fast_result['fast_cache_ttl_seconds']),
             ]
-            fast_lines.extend(_format_nmap_networks(fast_result["networks"], formats=formats))
-            await _reply_text_chunks(update, formats.separators['line'].join(fast_lines), container, context=context)
-
-            # Publish reverse DNS and current TCP openness before starting the
-            # expensive all-port/service/OS/NSE/UDP enrichment. Deep consumes
-            # the exact target snapshot returned by fast; it must not reread a
-            # concurrently refreshed fping table and introduce unscanned hosts.
-            deep_result = await container.network_discovery.discover_nmap(
-                network_id=network_id,
-                stage="deep",
-                force_refresh=False,
-                target_hosts_by_network=fast_result["target_hosts_by_network"],
-            )
-            lines = [
-                formats.render('commands.live_discovery.deep_nmap_stage_complete'),
-                formats.render('commands.live_discovery.networks_value_hosts_value_2', value_1=deep_result['network_count'], value_2=deep_result['host_count']),
-                formats.render('commands.live_discovery.deep_ttl_value_s', value_1=deep_result['deep_cache_ttl_seconds']),
-            ]
-            lines.extend(_format_nmap_networks(deep_result["networks"], formats=formats))
+            lines.extend(_format_nmap_networks(fast_result["networks"], formats=formats))
             repository = getattr(container, "topology2", None)
             if repository is not None:
                 # Publish cached observations through the normal staged build;
@@ -1017,14 +999,14 @@ def _format_nmap_networks(
         suffix = ""
         if show_cache_state:
             suffix = (
-                formats.render('commands.format_nmap_networks.fast_cached_value_deep_cached', value_1=network.get('fast_cached_host_count', 0), value_2=network.get('deep_cached_host_count', 0))
+                formats.render('commands.format_nmap_networks.fast_cached_value', value_1=network.get('fast_cached_host_count', 0))
             )
         lines.extend(
             [
                 "",
                 formats.render('commands.format_nmap_networks.title_network_id_cidr_2', title=title, network_id=network_id, cidr=cidr),
                 formats.render('commands.format_nmap_networks.hosts_value_suffix', value_1=network.get('host_count', 0), suffix=suffix),
-                formats.render('commands.format_nmap_networks.refreshed_fast_value_deep_value', value_1=network.get('fast_scanned_host_count', 0), value_2=network.get('deep_scanned_host_count', 0)),
+                formats.render('commands.format_nmap_networks.refreshed_fast_value', value_1=network.get('fast_scanned_host_count', 0)),
             ]
         )
         for host in network.get("hosts", []):
@@ -1055,7 +1037,7 @@ def _format_nmap_networks(
             stages = host.get("scan_stages")
             if isinstance(stages, dict):
                 stage_labels = []
-                for stage_name in ("fast", "deep"):
+                for stage_name in ("fast",):
                     stage = stages.get(stage_name)
                     if not isinstance(stage, dict) or not stage.get("available"):
                         stage_labels.append(formats.render('commands.format_nmap_networks.stage_name_missing', stage_name=stage_name))
@@ -1089,13 +1071,6 @@ def _format_nmap_networks(
                     lines.append(formats.render("commands.discovery.ports", text=formats.separators["items"].join(rendered_ports)))
             else:
                 lines.append(formats.render('commands.format_nmap_networks.open_none_detected'))
-
-        skipped = network.get("deep_skipped_no_fast_hosts", [])
-        if isinstance(skipped, list) and skipped:
-            rendered = formats.separators['items'].join(str(ip) for ip in skipped[:10])
-            if len(skipped) > 10:
-                rendered += formats.render('commands.format_nmap_networks.value_more', value_1=len(skipped) - 10)
-            lines.append(formats.render('commands.format_nmap_networks.deep_skipped_fast_unavailable_rendered', rendered=rendered))
 
         errors = network.get("scan_errors", [])
         if isinstance(errors, list):

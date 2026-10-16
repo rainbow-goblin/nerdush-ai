@@ -15,9 +15,9 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
-[1.1.09](releases/1.1.09.md) restores the staged network discovery command and
-associates retained scan/DNS evidence with existing assets. See
-[network discovery and DNS placement](topology-sources.md#restored-network-discovery).
+[1.1.10](releases/1.1.10.md) removes deep discovery and keeps the fping-filtered
+fast scan with the existing DNS/asset association. See
+[network discovery and DNS placement](topology-sources.md#network-discovery).
 
 Version [1.0.94](releases/1.0.94.md) restores initial-page table delivery with
 Next / All buttons and moves runtime delivery policy into `config.yml` under

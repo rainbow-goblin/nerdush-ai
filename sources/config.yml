@@ -121,15 +121,10 @@ network_discovery:
   # Open ports change with a service restart; keep them fresh but not per-run.
   nmap_fast_cache_ttl_seconds: 7200
   nmap_fast_top_ports: 1000
-  # The deep stage carries fingerprints and host keys: expensive to collect and
-  # slow to change, so it is cached far longer than reachability.
-  nmap_cache_ttl_seconds: 172800
   nmap_process_timeout_seconds: 1800
   nmap_scan_batch_size: 32
   nmap_reverse_dns: true
   nmap_dns_servers: []
-  nmap_udp_enabled: true
-  nmap_udp_top_ports: 50
   networks:
     - id: NET52
       name: NET52

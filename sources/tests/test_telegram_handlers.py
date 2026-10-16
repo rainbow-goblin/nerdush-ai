@@ -468,11 +468,11 @@ def test_live_discovery_force_refreshes_without_calling_llm() -> None:
 
 
 # Regression case: live discovery nmap refreshes only expired host stages.
-def test_live_discovery_nmap_refreshes_only_expired_host_stages() -> None:
+def test_live_discovery_nmap_publishes_fast_without_launching_deep() -> None:
     result = {
         "network_count": 1,
         "host_count": 1,
-        "profile": "two-stage-v3",
+        "profile": "fast-v3",
         "fast_cache_ttl_seconds": 21600,
         "deep_cache_ttl_seconds": 259200,
         "target_hosts_by_network": {"servers": ["192.0.2.2"]},
@@ -506,7 +506,7 @@ def test_live_discovery_nmap_refreshes_only_expired_host_stages() -> None:
             }
         ],
     }
-    discovery = SimpleNamespace(discover_nmap=AsyncMock(side_effect=[result, result]))
+    discovery = SimpleNamespace(discover_nmap=AsyncMock(return_value=result))
     message = SimpleNamespace(reply_text=AsyncMock())
     update = SimpleNamespace(effective_message=message)
     container = SimpleNamespace(
@@ -526,33 +526,23 @@ def test_live_discovery_nmap_refreshes_only_expired_host_stages() -> None:
         "stage": "fast",
         "force_refresh": False,
     }
-    assert discovery.discover_nmap.await_args_list[1].kwargs == {
-        "network_id": "servers",
-        "stage": "deep",
-        "force_refresh": False,
-        "target_hosts_by_network": {"servers": ["192.0.2.2"]},
-    }
-    first_response = message.reply_text.await_args_list[0].args[0]
-    second_response = message.reply_text.await_args_list[1].args[0]
-    assert "Fast nmap stage complete" in first_response
-    assert "deep scan has not started yet" in first_response
-    assert "fast: refreshed" in first_response
-    assert "Deep nmap stage complete" in second_response
-    assert "deep: cached" in second_response
+    assert discovery.discover_nmap.await_count == 1
+    response = message.reply_text.await_args_list[0].args[0]
+    assert "Fast nmap scan complete" in response
+    assert "fast: refreshed" in response
+    assert "deep" not in response.casefold()
 
     container.topology2.refresh.assert_awaited_once_with()
 
 
-# Regression case: live discovery does not start deep when fast reply cannot be
-# delivered.
-def test_live_discovery_does_not_start_deep_when_fast_reply_cannot_be_delivered() -> (
+# Regression case: delivery failure must not repeat acquisition or discard publication.
+def test_live_discovery_does_not_repeat_scan_when_reply_cannot_be_delivered() -> (
     None
 ):
     result = {
         "network_count": 1,
         "host_count": 0,
         "fast_cache_ttl_seconds": 21600,
-        "deep_cache_ttl_seconds": 259200,
         "networks": [],
     }
     discovery = SimpleNamespace(discover_nmap=AsyncMock(return_value=result))
@@ -564,6 +554,7 @@ def test_live_discovery_does_not_start_deep_when_fast_reply_cannot_be_delivered(
     update = SimpleNamespace(effective_message=message)
     container = SimpleNamespace(
         network_discovery=discovery,
+        topology2=SimpleNamespace(refresh=AsyncMock()),
         settings=SimpleNamespace(
             telegram=SimpleNamespace(
                 reply_chunk_size=4000,
@@ -588,10 +579,11 @@ def test_live_discovery_does_not_start_deep_when_fast_reply_cannot_be_delivered(
         force_refresh=False,
     )
     assert message.reply_text.await_count == 4
+    container.topology2.refresh.assert_awaited_once_with()
 
 
 # Regression case: nmap partial failures are rendered with skipped hosts and reason.
-def test_nmap_partial_failures_are_rendered_with_skipped_hosts_and_reason() -> None:
+def test_nmap_partial_failures_are_rendered_with_hosts_and_reason() -> None:
     lines = _format_nmap_networks(
         [
             {
@@ -614,7 +606,7 @@ def test_nmap_partial_failures_are_rendered_with_skipped_hosts_and_reason() -> N
     )
 
     rendered = "\n".join(lines)
-    assert "deep skipped (fast unavailable): 192.0.2.3" in rendered
+    assert "deep" not in rendered.casefold()
     assert "fast/fast failed for 192.0.2.3: RuntimeError: nmap timeout" in rendered
 
 

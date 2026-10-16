@@ -17,28 +17,17 @@ logger = logging.getLogger(__name__)
 
 
 class NetworkDiscoveryService:
-    """Read-only staged network discovery backed by Redis TTL caches.
+    """Fping-filtered fast nmap discovery backed by per-host Redis TTL caches.
 
-    Stage 1 (fping) discovers ICMP-reachable IPv4 hosts.
-    Stage 2a (nmap fast) records reverse DNS and common open TCP ports.
-    Stage 2b (nmap deep) enriches each host independently with all-port TCP,
-    service/version, OS, selected non-destructive NSE, traceroute, and optional
-    UDP results. Fast and deep records have independent per-host Redis TTLs.
+    Fping selects reachable IPv4 targets. Fast nmap records reverse DNS and
+    common open TCP ports; no deep, UDP, OS or NSE probes are launched.
     """
 
     FPING_CACHE_PREFIX = "nerdush:network-discovery:fping:v1"
     CACHE_PREFIX = FPING_CACHE_PREFIX  # backward-compatible alias from v0.7.8
     NMAP_CACHE_PREFIX = "nerdush:network-discovery:nmap:v3"
     NMAP_PROFILE_VERSION = 3
-    NMAP_PROFILE = "two-stage-v3"
-    NMAP_SCRIPTS = (
-        "ssl-cert",
-        "ssh-hostkey",
-        "http-title",
-        "smb-os-discovery",
-        "rdp-ntlm-info",
-        "http-ntlm-info",
-    )
+    NMAP_PROFILE = "fast-v3"
 
     # Initialize NetworkDiscoveryService from the supplied settings and collaborators.
     def __init__(self, redis_client: Any, settings: NetworkDiscoverySettings) -> None:
@@ -322,34 +311,15 @@ class NetworkDiscoveryService:
         self,
         network_id: str = "",
         *,
-        stage: Literal["all", "fast", "deep"] = "all",
+        stage: Literal["fast"] = "fast",
         force_refresh: bool = False,
-        target_hosts_by_network: dict[str, list[str]] | None = None,
     ) -> dict[str, Any]:
         if not self.settings.nmap_enabled:
             raise RuntimeError("nmap discovery is disabled")
-        if stage not in {"all", "fast", "deep"}:
-            raise ValueError(f"unsupported nmap discovery stage: {stage}")
-        if target_hosts_by_network is not None and stage != "deep":
-            raise ValueError("target host snapshots are supported only for the deep stage")
-        selected = self._select_networks(network_id)
-        results = []
-        for network in selected:
-            snapshot = None
-            if target_hosts_by_network is not None:
-                if network.id not in target_hosts_by_network:
-                    raise ValueError(
-                        f"target host snapshot is missing network {network.id!r}"
-                    )
-                snapshot = target_hosts_by_network[network.id]
-            results.append(
-                await self._discover_nmap_network(
-                    network,
-                    stage=stage,
-                    force_refresh=force_refresh,
-                    target_hosts=snapshot,
-                )
-            )
+        if stage != "fast":
+            raise ValueError(f"unsupported nmap discovery stage: {stage}; only fast is supported")
+        results = [await self._discover_nmap_network(network, force_refresh=force_refresh)
+                   for network in self._select_networks(network_id)]
 
         all_rows = [row for result in results for row in result["hosts"]]
         return {
@@ -359,15 +329,10 @@ class NetworkDiscoveryService:
             "stage": stage,
             "force_refresh": bool(force_refresh),
             "fast_cache_ttl_seconds": self.settings.nmap_fast_cache_ttl_seconds,
-            "deep_cache_ttl_seconds": self.settings.nmap_cache_ttl_seconds,
             "network_count": len(results),
             "host_count": len(all_rows),
             "hosts": all_rows,
             "networks": results,
-            "target_hosts_by_network": {
-                result["network_id"]: list(result["target_hosts"])
-                for result in results
-            },
         }
 
     async def get_cached_nmap(self, network_id: str = "") -> dict[str, Any]:
@@ -380,17 +345,15 @@ class NetworkDiscoveryService:
                 results.append(self._missing_nmap_network(network))
                 continue
             hosts = list(fping.get("hosts", []))
-            fast, deep = await self._load_nmap_host_records(network, hosts)
+            fast = await self._load_nmap_host_records(network, hosts)
             result = self._assemble_nmap_network(
                 network,
                 hosts=hosts,
                 fast=fast,
-                deep=deep,
                 fast_scanned=set(),
-                deep_scanned=set(),
                 forced=False,
             )
-            result["cache_missing"] = not fast and not deep
+            result["cache_missing"] = not fast
             results.append(result)
         return {
             "source": "nmap",
@@ -398,7 +361,6 @@ class NetworkDiscoveryService:
             "profile": self.NMAP_PROFILE,
             "profile_version": self.NMAP_PROFILE_VERSION,
             "fast_cache_ttl_seconds": self.settings.nmap_fast_cache_ttl_seconds,
-            "deep_cache_ttl_seconds": self.settings.nmap_cache_ttl_seconds,
             "network_count": len(results),
             "host_count": sum(item["host_count"] for item in results),
             "networks": results,
@@ -436,14 +398,14 @@ class NetworkDiscoveryService:
     async def cached_observations(self) -> list[dict[str, Any]]:
         """Expose original host/stage evidence without scans or timestamp refresh."""
         # fping filters acquisition, not the lifetime of independently cached
-        # nmap evidence. Deep can finish after the reachability cache expires.
+        # nmap evidence; reachability may expire while a fast scan is running.
         networks = {network.id: network for network in self._select_networks("all")}
         hosts = {network_id: set() for network_id in networks}
         prefix = self.NMAP_CACHE_PREFIX + ":"
-        async for key in self.redis.scan_iter(match=prefix + "*", count=256):
+        async for key in self.redis.scan_iter(match=prefix + "*:fast:*", count=256):
             key = key.decode() if isinstance(key, bytes) else key
             parts = key.removeprefix(prefix).split(":", 2)
-            if len(parts) != 3 or parts[0] not in networks or parts[1] not in {"fast", "deep"}:
+            if len(parts) != 3 or parts[0] not in networks or parts[1] != "fast":
                 continue
             try:
                 hosts[parts[0]].update(self._normalize_target_hosts(networks[parts[0]], [parts[2]]))
@@ -451,9 +413,9 @@ class NetworkDiscoveryService:
                 continue
         entries = []
         for network_id, network in networks.items():
-            fast, deep = await self._load_nmap_host_records(network, sorted(hosts[network_id]))
+            fast = await self._load_nmap_host_records(network, sorted(hosts[network_id]))
             now = dt.datetime.now(dt.timezone.utc)
-            entries.extend(entry for stage in (fast, deep) for entry in stage.values()
+            entries.extend(entry for entry in fast.values()
                            if dt.datetime.fromisoformat(entry["expires_at"]) > now)
         return entries
 
@@ -475,125 +437,31 @@ class NetworkDiscoveryService:
             "cache_hit": False,
             "cache_missing": True,
             "fast_cached_host_count": 0,
-            "deep_cached_host_count": 0,
             "fast_scanned_host_count": 0,
-            "deep_scanned_host_count": 0,
         }
 
     # Discover nmap network.
     # Probe scope and timeouts come from discovery settings; the parsed result is kept
     # separate from raw probe output.
     async def _discover_nmap_network(
-        self,
-        network: NetworkDiscoveryNetworkSettings,
-        *,
-        stage: Literal["all", "fast", "deep"],
-        force_refresh: bool,
-        target_hosts: list[str] | None = None,
+        self, network: NetworkDiscoveryNetworkSettings, *, force_refresh: bool,
     ) -> dict[str, Any]:
-        lock = self._nmap_locks[network.id]
-        async with lock:
-            if target_hosts is None:
-                # Validate both Redis TTL and persisted expires_at. Missing,
-                # incompatible, corrupt, or stale fping evidence is rescanned.
-                fping_result = await self._discover_fping_network(
-                    network, force_refresh=False
-                )
-                hosts = list(fping_result.get("hosts", []))
-                fping_refreshed = not bool(fping_result.get("cache_hit"))
-                fping_ttl = int(
-                    fping_result.get("cache_ttl_remaining_seconds", 0)
-                )
-                target_source = (
-                    "fping_refresh" if fping_refreshed else "validated_fping_cache"
-                )
-            else:
-                # The Telegram workflow publishes fast evidence before deep runs.
-                # Freeze that exact target set so a concurrent/expired fping refresh
-                # cannot introduce a host that did not complete the fast stage.
-                hosts = self._normalize_target_hosts(network, target_hosts)
-                fping_refreshed = False
-                fping_ttl = None
-                target_source = "fast_stage_snapshot"
-            fast, deep = await self._load_nmap_host_records(network, hosts)
-            logger.info(
-                "Network discovery nmap stage start network_id=%s stage=%s targets=%d "
-                "target_source=%s fast_cached=%d deep_cached=%d forced=%s",
-                network.id,
-                stage,
-                len(hosts),
-                target_source,
-                len(fast),
-                len(deep),
-                force_refresh,
-            )
-
-            fast_scanned: dict[str, dict[str, Any]] = {}
-            scan_errors: list[dict[str, Any]] = []
-            if stage in {"all", "fast"}:
-                fast_targets = (
-                    hosts if force_refresh else [ip for ip in hosts if ip not in fast]
-                )
-                fast_scanned, fast_errors = await self._scan_nmap_stage(
-                    network, stage="fast", hosts=fast_targets
-                )
-                fast.update(fast_scanned)
-                scan_errors.extend(fast_errors)
-
-            deep_scanned: dict[str, dict[str, Any]] = {}
-            missing_fast: list[str] = []
-            if stage in {"all", "deep"}:
-                missing_fast = [ip for ip in hosts if ip not in fast]
-                if missing_fast:
-                    logger.warning(
-                        "Network discovery deep stage skipping hosts without fast records "
-                        "network_id=%s skipped=%d hosts=%s",
-                        network.id,
-                        len(missing_fast),
-                        ",".join(missing_fast[:10]),
-                    )
-                # For stage=all this starts only after fast has completed. The
-                # Telegram handler uses two calls so it can publish fast evidence
-                # before this long-running stage begins.
-                deep_targets = (
-                    [ip for ip in hosts if ip in fast]
-                    if force_refresh
-                    else [ip for ip in hosts if ip in fast and ip not in deep]
-                )
-                deep_scanned, deep_errors = await self._scan_nmap_stage(
-                    network, stage="deep", hosts=deep_targets
-                )
-                deep.update(deep_scanned)
-                scan_errors.extend(deep_errors)
-
-            result = self._assemble_nmap_network(
-                network,
-                hosts=hosts,
-                fast=fast,
-                deep=deep,
-                fast_scanned=set(fast_scanned),
-                deep_scanned=set(deep_scanned),
-                forced=force_refresh,
-            )
-            result["target_hosts"] = list(hosts)
-            result["target_source"] = target_source
-            result["fping_refreshed"] = fping_refreshed
-            result["fping_cache_ttl_remaining_seconds"] = fping_ttl
-            result["deep_skipped_no_fast_hosts"] = missing_fast
-            result["deep_skipped_no_fast_host_count"] = len(missing_fast)
-            result["scan_errors"] = scan_errors
-            result["scan_error_count"] = len(scan_errors)
-            logger.info(
-                "Network discovery nmap stage complete network_id=%s stage=%s targets=%d "
-                "fast_scanned=%d deep_scanned=%d deep_skipped=%d errors=%d",
-                network.id,
-                stage,
-                len(hosts),
-                len(fast_scanned),
-                len(deep_scanned),
-                len(missing_fast),
-                len(scan_errors),
-            )
+        async with self._nmap_locks[network.id]:
+            fping = await self._discover_fping_network(network, force_refresh=False)
+            hosts = list(fping["hosts"])
+            fast = await self._load_nmap_host_records(network, hosts)
+            targets = hosts if force_refresh else [ip for ip in hosts if ip not in fast]
+            scanned, errors = await self._scan_nmap_stage(network, stage="fast", hosts=targets)
+            fast.update(scanned)
+            result = self._assemble_nmap_network(network, hosts=hosts, fast=fast,
+                                                 fast_scanned=set(scanned), forced=force_refresh)
+            result.update(target_hosts=list(hosts),
+                          target_source="validated_fping_cache" if fping.get("cache_hit") else "fping_refresh",
+                          fping_refreshed=not bool(fping.get("cache_hit")),
+                          fping_cache_ttl_remaining_seconds=fping.get("cache_ttl_remaining_seconds", 0),
+                          scan_errors=errors, scan_error_count=len(errors))
+            logger.info("Network discovery fast complete network_id=%s targets=%d scanned=%d errors=%d",
+                        network.id, len(hosts), len(scanned), len(errors))
             return result
 
     # Normalize target hosts.
@@ -629,6 +497,8 @@ class NetworkDiscoveryService:
         stage: str,
         ip: str,
     ) -> dict[str, Any] | None:
+        if stage != "fast":
+            return None
         key = self._nmap_host_cache_key(network.id, stage, ip)
         raw = await self.redis.get(key)
         if not raw:
@@ -663,15 +533,6 @@ class NetworkDiscoveryService:
                 and int(value.get("fast_top_ports", -1))
                 != self.settings.nmap_fast_top_ports
             )
-            or (
-                stage == "deep"
-                and (
-                    bool(value.get("udp_enabled", False))
-                    != self.settings.nmap_udp_enabled
-                    or int(value.get("udp_top_ports", -1))
-                    != self.settings.nmap_udp_top_ports
-                )
-            )
         ):
             await self.redis.delete(key)
             return None
@@ -686,35 +547,19 @@ class NetworkDiscoveryService:
 
     # Load nmap host records.
     async def _load_nmap_host_records(
-        self,
-        network: NetworkDiscoveryNetworkSettings,
-        hosts: list[str],
-    ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-        fast: dict[str, dict[str, Any]] = {}
-        deep: dict[str, dict[str, Any]] = {}
-        # Read a bounded host batch concurrently. The former per-host loop made
-        # cache-only /show latency grow by two Redis round trips per host.
+        self, network: NetworkDiscoveryNetworkSettings, hosts: list[str],
+    ) -> dict[str, dict[str, Any]]:
+        records = {}
         size = self.settings.nmap_scan_batch_size
         for offset in range(0, len(hosts), size):
-            batch = hosts[offset : offset + size]
-            values = await asyncio.gather(
-                *(
-                    self._load_nmap_host_cache(network, stage=stage, ip=ip)
-                    for ip in batch
-                    for stage in ("fast", "deep")
-                )
-            )
-            for index, ip in enumerate(batch):
-                fast_value = values[index * 2]
-                deep_value = values[index * 2 + 1]
-                if fast_value is not None:
-                    fast[ip] = fast_value
-                if deep_value is not None:
-                    deep[ip] = deep_value
-        return fast, deep
+            batch = hosts[offset:offset + size]
+            values = await asyncio.gather(*(self._load_nmap_host_cache(network, stage="fast", ip=ip)
+                                            for ip in batch))
+            records.update((ip, value) for ip, value in zip(batch, values) if value is not None)
+        return records
 
     # Run one bounded Nmap stage over the configured target set.
-    # The next stage uses these observations rather than rescanning every host blindly.
+    # Valid per-host observations avoid repeated network work.
     async def _scan_nmap_stage(
         self,
         network: NetworkDiscoveryNetworkSettings,
@@ -722,7 +567,7 @@ class NetworkDiscoveryService:
         stage: str,
         hosts: list[str],
     ) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-        if stage not in {"fast", "deep"}:
+        if stage != "fast":
             raise ValueError(f"unsupported nmap stage: {stage}")
         results: dict[str, dict[str, Any]] = {}
         errors: list[dict[str, Any]] = []
@@ -736,7 +581,7 @@ class NetworkDiscoveryService:
             batch = hosts[offset : offset + size]
             batch_number = offset // size + 1
             started = time.monotonic()
-            protocol = "fast" if stage == "fast" else "tcp"
+            protocol = "fast"
             logger.info(
                 "Network discovery nmap batch start network_id=%s stage=%s batch=%d hosts=%d",
                 network.id,
@@ -766,47 +611,6 @@ class NetworkDiscoveryService:
                     len(batch),
                 )
                 continue
-
-            if stage == "deep":
-                by_ip = {row["ip"]: row for row in rows}
-                if self.settings.nmap_udp_enabled and self.settings.nmap_udp_top_ports > 0:
-                    try:
-                        udp_rows = await self._run_nmap(
-                            batch, protocol="udp", dns_servers=dns_servers
-                        )
-                    except Exception as exc:
-                        errors.append(
-                            self._nmap_scan_error(
-                                stage=stage,
-                                protocol="udp",
-                                hosts=batch,
-                                exc=exc,
-                            )
-                        )
-                        logger.exception(
-                            "Network discovery nmap UDP batch failed; preserving TCP "
-                            "results network_id=%s batch=%d hosts=%d",
-                            network.id,
-                            batch_number,
-                            len(batch),
-                        )
-                    else:
-                        for udp_row in udp_rows:
-                            current = by_ip.setdefault(udp_row["ip"], udp_row)
-                            if current is not udp_row:
-                                current["ports"] = self._merge_ports(
-                                    current.get("ports", []), udp_row.get("ports", [])
-                                )
-                                if not current.get("hostname") and udp_row.get("hostname"):
-                                    current["hostname"] = udp_row["hostname"]
-                                if not current.get("mac") and udp_row.get("mac"):
-                                    current["mac"] = udp_row["mac"]
-                                    current["mac_vendor"] = udp_row.get("mac_vendor", "")
-                                current["host_scripts"] = self._merge_script_maps(
-                                    current.get("host_scripts", {}),
-                                    udp_row.get("host_scripts", {}),
-                                )
-                rows = list(by_ip.values())
 
             duration_ms = round((time.monotonic() - started) * 1000)
             by_ip = {row["ip"]: row for row in rows}
@@ -898,8 +702,6 @@ class NetworkDiscoveryService:
             "reverse_dns": self.settings.nmap_reverse_dns,
             "dns_servers": dns_servers,
             "fast_top_ports": self.settings.nmap_fast_top_ports,
-            "udp_enabled": stage == "deep" and self.settings.nmap_udp_enabled,
-            "udp_top_ports": self.settings.nmap_udp_top_ports if stage == "deep" else 0,
         }
         # Redis SET with EX is atomic for this host/stage. Other hosts retain
         # their own independent TTL and are unaffected by this update.
@@ -918,24 +720,14 @@ class NetworkDiscoveryService:
         *,
         hosts: list[str],
         fast: dict[str, dict[str, Any]],
-        deep: dict[str, dict[str, Any]],
         fast_scanned: set[str],
-        deep_scanned: set[str],
         forced: bool,
     ) -> dict[str, Any]:
         rows = []
         for ip in hosts:
             fast_entry = fast.get(ip)
-            deep_entry = deep.get(ip)
-            row = self._merge_fast_deep_rows(
-                ip,
-                fast_entry.get("row") if fast_entry else None,
-                deep_entry.get("row") if deep_entry else None,
-            )
-            row["scan_stages"] = {
-                "fast": self._nmap_stage_status(fast_entry, ip in fast_scanned),
-                "deep": self._nmap_stage_status(deep_entry, ip in deep_scanned),
-            }
+            row = dict(fast_entry["row"]) if fast_entry else self._empty_nmap_row(ip)
+            row["scan_stages"] = {"fast": self._nmap_stage_status(fast_entry, ip in fast_scanned)}
             rows.append(row)
         return {
             "network_id": network.id,
@@ -953,14 +745,11 @@ class NetworkDiscoveryService:
             ),
             "hosts": rows,
             "host_count": len(rows),
-            "cache_hit": not fast_scanned and not deep_scanned,
+            "cache_hit": not fast_scanned,
             "forced": bool(forced),
             "fast_cached_host_count": len(fast) - len(fast_scanned),
-            "deep_cached_host_count": len(deep) - len(deep_scanned),
             "fast_scanned_host_count": len(fast_scanned),
-            "deep_scanned_host_count": len(deep_scanned),
             "fast_cache_ttl_seconds": self.settings.nmap_fast_cache_ttl_seconds,
-            "deep_cache_ttl_seconds": self.settings.nmap_cache_ttl_seconds,
         }
 
     # Produce nmap stage status for network discovery.
@@ -982,8 +771,6 @@ class NetworkDiscoveryService:
     def _nmap_stage_ttl(self, stage: str) -> int:
         if stage == "fast":
             return self.settings.nmap_fast_cache_ttl_seconds
-        if stage == "deep":
-            return self.settings.nmap_cache_ttl_seconds
         raise ValueError(f"unsupported nmap stage: {stage}")
 
     # Run nmap.
@@ -996,7 +783,7 @@ class NetworkDiscoveryService:
         protocol: str,
         dns_servers: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        if protocol not in {"fast", "tcp", "udp"}:
+        if protocol != "fast":
             raise ValueError(f"unsupported nmap protocol: {protocol}")
 
         args = [self.settings.nmap_binary, "-Pn"]
@@ -1006,57 +793,18 @@ class NetworkDiscoveryService:
                 args.extend(["--dns-servers", ",".join(dns_servers)])
         else:
             args.append("-n")
-        if protocol == "fast":
-            args.extend(
-                [
-                    "-sS",
-                    "--top-ports",
-                    str(self.settings.nmap_fast_top_ports),
-                    "--open",
-                    "--reason",
-                    "--max-retries",
-                    "1",
-                    "-T4",
-                ]
-            )
-        elif protocol == "tcp":
-            args.extend(
-                [
-                    "-sS",
-                    "-p-",
-                    "--open",
-                    "--reason",
-                    "-sV",
-                    "--version-light",
-                    "-O",
-                    "--osscan-limit",
-                    "--max-os-tries",
-                    "1",
-                    "--max-retries",
-                    "1",
-                    "-T3",
-                    "--traceroute",
-                    "--script-timeout",
-                    "30s",
-                    "--script",
-                    ",".join(self.NMAP_SCRIPTS),
-                ]
-            )
-        else:
-            args.extend(
-                [
-                    "-sU",
-                    "--top-ports",
-                    str(self.settings.nmap_udp_top_ports),
-                    "--open",
-                    "--reason",
-                    "-sV",
-                    "--version-light",
-                    "--max-retries",
-                    "1",
-                    "-T3",
-                ]
-            )
+        args.extend(
+            [
+                "-sS",
+                "--top-ports",
+                str(self.settings.nmap_fast_top_ports),
+                "--open",
+                "--reason",
+                "--max-retries",
+                "1",
+                "-T4",
+            ]
+        )
         args.extend(["-oX", "-", "-iL", "-"])
 
         target_input = ("\n".join(hosts) + "\n").encode("ascii")
@@ -1298,74 +1046,3 @@ class NetworkDiscoveryService:
             return float(value)
         except ValueError:
             return None
-
-    @classmethod
-    def _merge_fast_deep_rows(
-        cls,
-        ip: str,
-        fast: dict[str, Any] | None,
-        deep: dict[str, Any] | None,
-    ) -> dict[str, Any]:
-        """Use fast TCP openness as current truth and deep data as enrichment."""
-        if fast is None and deep is None:
-            return cls._empty_nmap_row(ip)
-        if fast is None:
-            return dict(deep or cls._empty_nmap_row(ip))
-        if deep is None:
-            return dict(fast)
-
-        result = dict(deep)
-        result["ip"] = ip
-        if fast.get("hostname"):
-            result["hostname"] = fast["hostname"]
-        if not result.get("mac") and fast.get("mac"):
-            result["mac"] = fast["mac"]
-            result["mac_vendor"] = fast.get("mac_vendor", "")
-
-        deep_ports = {
-            (item.get("protocol"), int(item.get("port", 0))): item
-            for item in deep.get("ports", [])
-        }
-        ports: list[dict[str, Any]] = []
-        # The fast stage covers current TCP openness. Retain deep service/script
-        # metadata only for TCP ports that are still reported open by fast scan.
-        for fast_port in fast.get("ports", []):
-            key = (fast_port.get("protocol"), int(fast_port.get("port", 0)))
-            enriched = dict(deep_ports.get(key, {}))
-            enriched.update(fast_port)
-            deep_service = deep_ports.get(key, {}).get("service", {})
-            fast_service = fast_port.get("service", {})
-            service = dict(deep_service) if isinstance(deep_service, dict) else {}
-            if isinstance(fast_service, dict):
-                service.update(fast_service)
-            enriched["service"] = service
-            if "scripts" in deep_ports.get(key, {}) and "scripts" not in enriched:
-                enriched["scripts"] = deep_ports[key]["scripts"]
-            ports.append(enriched)
-
-        # Fast scan is TCP-only. Deep UDP results remain valid until deep TTL.
-        ports.extend(
-            item for item in deep.get("ports", []) if item.get("protocol") == "udp"
-        )
-        result["ports"] = sorted(
-            ports, key=lambda item: (str(item.get("protocol", "")), int(item.get("port", 0)))
-        )
-        return result
-
-    # Merge ports.
-    @staticmethod
-    def _merge_ports(
-        left: list[dict[str, Any]], right: list[dict[str, Any]]
-    ) -> list[dict[str, Any]]:
-        merged = {
-            (item.get("protocol"), int(item.get("port", 0))): item
-            for item in [*left, *right]
-        }
-        return [merged[key] for key in sorted(merged)]
-
-    # Merge script maps.
-    @staticmethod
-    def _merge_script_maps(left: dict[str, str], right: dict[str, str]) -> dict[str, str]:
-        result = dict(left)
-        result.update(right)
-        return result

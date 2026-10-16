@@ -292,15 +292,12 @@ class NetworkDiscoverySettings(BaseModel):
     nmap_binary: str = "nmap"
     nmap_fast_cache_ttl_seconds: int = Field(default=1_209_600, ge=1, le=31_536_000)
     nmap_fast_top_ports: int = Field(default=1000, ge=1, le=65_535)
-    nmap_cache_ttl_seconds: int = Field(default=1_209_600, ge=1, le=31_536_000)
     nmap_process_timeout_seconds: float = Field(default=1800.0, ge=1.0, le=7200.0)
     nmap_scan_batch_size: int = Field(default=32, ge=1, le=256)
     nmap_reverse_dns: bool = True
     # Default custom resolvers for nmap PTR lookups. An empty list uses the
     # resolver configuration available to nmap. Per-network dns_servers may override.
     nmap_dns_servers: list[str] = Field(default_factory=list)
-    nmap_udp_enabled: bool = True
-    nmap_udp_top_ports: int = Field(default=50, ge=0, le=1000)
     networks: list[NetworkDiscoveryNetworkSettings] = Field(default_factory=list)
 
     # Produce discovery is valid for operator settings validation.

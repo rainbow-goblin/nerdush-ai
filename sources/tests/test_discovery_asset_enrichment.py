@@ -22,7 +22,7 @@ DECLARATION = default_catalogue().declaration
 
 
 async def discovery(address="192.168.55.167", hostname="scan-alias.example", mac=""):
-    settings = NetworkDiscoverySettings(nmap_udp_enabled=False,
+    settings = NetworkDiscoverySettings(
         nmap_dns_servers=["192.0.2.53"], networks=[{"id": "net", "cidr": "192.168.52.0/22"}])
     instance = NetworkDiscoveryService(FakeRedis(), settings)
     instance._run_fping = AsyncMock(return_value=[address])
@@ -162,32 +162,32 @@ async def test_missing_resolver_view_cannot_confirm_a_new_address():
     assert all(SOURCE not in h.sources for h in snapshot.hosts.values())
 
 
-async def test_fast_and_deep_evidence_keeps_independent_times_and_validity():
+async def test_legacy_deep_cache_is_ignored_and_cannot_extend_fast_validity():
     import json
     from nerdush.dns_resolution import iso_time, epoch_time
     instance, fast = await discovery()
-    network = instance.settings.networks[0]
-    deep = await instance._cache_nmap_host(network, stage="deep", ip=fast["ip"],
-                                          row=fast["row"], scan_duration_ms=20)
-    deep["scanned_at"] = iso_time(epoch_time(deep["scanned_at"]) - 300)
-    key = instance._nmap_host_cache_key(network.id, "deep", fast["ip"])
-    await instance.redis.set(key, json.dumps(deep), ex=deep["cache_ttl_seconds"])
+    deep = {**fast, "stage": "deep", "expires_at": iso_time(epoch_time(fast["expires_at"]) + 1000),
+            "row": {**fast["row"], "hostname": "deep-only.example"}}
+    legacy_fast = {**fast, "profile": "two-stage-v3"}
+    await instance.redis.set(instance._nmap_host_cache_key("net", "fast", fast["ip"]),
+                             json.dumps(legacy_fast), ex=fast["cache_ttl_seconds"])
+    key = instance._nmap_host_cache_key("net", "deep", fast["ip"])
+    await instance.redis.set(key, json.dumps(deep), ex=fast["cache_ttl_seconds"] + 1000)
     entries = await instance.cached_observations()
-    assert {entry["stage"]: entry["scanned_at"] for entry in entries} == {
-        "fast": fast["scanned_at"], "deep": deep["scanned_at"]}
+    assert [entry["stage"] for entry in entries] == ["fast"]
     snapshot = graph()
     await apply(snapshot, instance)
     owner = snapshot.hosts[asset(4)]
     evidence = owner.sources[SOURCE]
+    assert set(evidence.raw.objects) == {f"net/fast/{fast['ip']}"}
     origin = owner.resolution.branches[BRANCH].origins[fast["ip"]]
-    assert epoch_time(origin.observed_at) + origin.freshness_max_age_seconds == epoch_time(deep["expires_at"])
-    assert len(origin.contributors) == 2
-    for original in (fast, deep):
-        retained = restore(evidence.raw.objects[f"net/{original['stage']}/{fast['ip']}"])
-        assert retained["scanned_at"] == original["scanned_at"]
-        assert retained["expires_at"] == original["expires_at"]
-    await instance.redis.delete(instance._nmap_host_cache_key(network.id, "fast", fast["ip"]))
-    assert [entry["stage"] for entry in await instance.cached_observations()] == ["deep"]
+    assert epoch_time(origin.observed_at) + origin.freshness_max_age_seconds == epoch_time(fast["expires_at"])
+    assert "deep-only.example" not in owner.network.discovered_addresses[fast["ip"]].dns_names
+    await instance.redis.delete(instance._nmap_host_cache_key("net", "fast", fast["ip"]))
+    assert await instance.cached_observations() == []
+    assert key in instance.redis.values
+    cached = await instance.get_cached_nmap("net")
+    assert cached["networks"][0]["cache_missing"]
     instance._run_nmap.assert_not_awaited()
 
 

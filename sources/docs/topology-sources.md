@@ -211,42 +211,38 @@ forward/reverse/cross modes and TTL-cache bypass, and leaves the pinned graph
 generation unchanged. Refresh publishes an independently staged generation.
 
 
-## Restored network discovery
+## Network discovery
 
-`/live_discovery nmap [network_id|all]` uses the existing `fping → nmap fast →
-nmap deep` pipeline and configured network ranges. A valid fping cache supplies
-only responding targets; fast/deep keep their existing profiles, reverse DNS
-flags and independent per-host cache lifetimes. Deep consumes the exact fast
-stage target snapshot. `/live_discovery fping [network_id|all]` explicitly
-refreshes reachability; `/live_discovery show [network_id|all]` only reads caches.
-The command remains subject to the normal Telegram authorization wrapper.
+`/live_discovery nmap [network_id|all]` runs `fping → nmap fast` over the
+configured ranges. Fping filters targets; fast nmap retains its common TCP port
+profile, reverse DNS flags and per-host cache lifetime. Deep discovery is removed:
+there are no all-port, UDP, OS, service-version, NSE or traceroute probes.
+`/live_discovery fping [network_id|all]` refreshes reachability;
+`/live_discovery show [network_id|all]` reads caches without network probes.
+The command uses the normal Telegram authorization wrapper.
 
-After nmap completes, the normal staged topology refresh publishes cached
-observations before DNS enrichment. Startup and other topology refreshes can
-reuse valid caches without launching fping or nmap. Retained nmap evidence is
-read by its own validity even if the earlier fping cache has expired. This adds no
-automatic network scan schedule.
+After fast nmap completes, a normal staged topology refresh publishes cached
+observations before DNS enrichment. Startup and other topology refreshes reuse
+valid fast caches without launching fping or nmap. Fping cache expiry does not
+discard independently valid fast observations. Old deep cache records are
+ignored, including for display and asset association; they expire normally.
+No automatic network scan schedule is added.
 
 | Evidence | Graph location |
 |---|---|
-| Full fast/deep rows, including ports, services, fingerprints and reported names | `Host.sources.network_discovery.raw.objects[network_id/stage/ip]` |
-| Associated address with no known interface | `Host.network.discovered_addresses[ip]` |
-| Source, original observation time and validity of that association | `Host.resolution.branches["network.discovered_addresses"].origins[ip]` |
-| DNS-verified names and supporting lookup keys/TTLs | `Host.dns_names[name]` and root `dns_lookups` / `dns_resolutions` |
+| Full fast rows, including addresses, reported names and common open TCP ports | `Host.sources.network_discovery.raw.objects[network_id/fast/ip]` |
+| Associated address with no fabricated interface or prefix | `Host.network.discovered_addresses[ip]` |
+| Source, original observation time and association validity | `Host.resolution.branches["network.discovered_addresses"].origins[ip]` |
+| DNS-verified names with lookup keys and TTLs | `Host.dns_names[name]` and root `dns_lookups` / `dns_resolutions` |
 
-Association uses exact IP, MAC and registered-name evidence together. Conflicting
-or shared owners remain ambiguous; an unrecognized name is not sufficient to
-create a host or merge assets. Name-only association additionally needs complete,
-consistent forward DNS in every configured view. Hosts absent from Checkmk may
-be skipped. Names found in mounts or other indirect references belong to the
-resolved server asset, while the reference retains the reporting client.
+Association combines exact IP, MAC and registered-name evidence. Conflicting
+or shared owners remain ambiguous; names cannot create or merge hardware assets.
+Name-only association needs complete, consistent forward DNS in every configured
+view, and expires with either the fast observation or DNS proof, whichever comes
+first. Hosts absent from Checkmk may be skipped. Indirect mount/fstab references
+retain the reporting client, while the resolved name belongs to the server asset.
 
-Nmap guesses do not replace canonical hardware or OS facts. Discovery addresses
-have no fabricated interface/prefix, and reported nmap names remain distinct
-from verified `dns_names`. Original fast/deep timestamps survive capture; an
-address stays usable while at least one supporting scan is valid. A name-only
-association also expires with its DNS proof, whichever expires first. Expired
-observations stop resolving assets unless independent inventory evidence still
-owns the same locator. Source validity is the scan cache lifetime, not a DNS RR
-TTL. The Ansible DNS projection also preserves configured nameservers and search
-domains alongside existing interface data.
+Original observation times survive capture and queries. Expired scan observations
+stop resolving assets unless independent inventory evidence owns the locator.
+Scan validity is the fast cache lifetime, separate from DNS RR TTL. The Ansible
+DNS projection preserves nameservers and search domains alongside interfaces.
