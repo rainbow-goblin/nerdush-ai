@@ -97,6 +97,7 @@ class Expression:
             raise QueryError(f"invalid_expression: {self.text}") from exc
         self.expanded_nodes = 0
         self.tree = self._expand_aliases(self.tree, schema.aliases, set())
+        self.tree = self._expand_field_aliases(self.tree)
         if budget and sum(1 for _ in ast.walk(self.tree)) > budget.limits.max_expression_nodes:
             raise QueryError("expression_node_limit")
         self.value_type = self._validate(self.tree, schema, kind)
@@ -185,6 +186,23 @@ class Expression:
             node.right = self._expand_aliases(node.right, aliases, stack)
         elif isinstance(node, ast.UnaryOp):
             node.operand = self._expand_aliases(node.operand, aliases, stack)
+        return node
+
+    def _expand_field_aliases(self, node):
+        """Compile declared field aliases to original operands for values and lineage."""
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            path = self.schema.canonical_path(self.kind, path_parts(node))
+            result = ast.Name(id=path[0], ctx=ast.Load())
+            for name in path[1:]:
+                result = ast.Attribute(value=result, attr=name, ctx=ast.Load())
+            return result
+        if isinstance(node, ast.Call):
+            node.args = [self._expand_field_aliases(arg) for arg in node.args]
+        elif isinstance(node, ast.BinOp):
+            node.left = self._expand_field_aliases(node.left)
+            node.right = self._expand_field_aliases(node.right)
+        elif isinstance(node, ast.UnaryOp):
+            node.operand = self._expand_field_aliases(node.operand)
         return node
 
     def _validate(self, node, schema, kind):

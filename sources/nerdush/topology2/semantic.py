@@ -263,6 +263,9 @@ class SemanticIndexes:
     placements_by_guest: dict[str, tuple[str, ...]] = field(default_factory=dict)
     links_by_host: dict[str, tuple[str, ...]] = field(default_factory=dict)
     aliases: dict[str, str] = field(default_factory=dict)
+    # Query-local dependencies into canonical inventory_origins, rebuilt with
+    # this generation. These references contain no copied values or new store.
+    origins: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
 
     def report(self) -> dict[str, int]:
         return {
@@ -341,13 +344,28 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
     links: dict[str, SemanticLink] = {}
     subnet_attachments: dict[str, SemanticSubnetAttachment] = {}
     subnets = []
+    origins: dict[str, tuple[tuple[str, str], ...]] = {}
+
+    def retain(collection, key, references, field_paths=None):
+        """Keep the actual construction operands beside their derived record."""
+        path = f"semantic.{collection}.{key}"
+        origins[path] = tuple(dict.fromkeys((*origins.get(path, ()), *references)))
+        for name, paths in (field_paths or {}).items():
+            origins[path + "." + name] = tuple(dict.fromkeys(paths))
+
+    def local_paths(host, *paths):
+        return tuple((host, path) for path in paths)
+
+    def add_storage(host, kind, name, evidence, source_path):
+        _add_storage(storage_facts, host, kind, name, evidence)
+        retain("storage", f"{host}|{kind}|{name}", local_paths(host, source_path))
     for _key, subnet in _items(_get(snapshot, "subnets", {})):
         try:
             subnets.append(ipaddress.ip_network(_text(_get(subnet, "cidr")), strict=False))
         except ValueError:
             continue
 
-    def add_link(local_host: str, local_port: str, neighbor: Any, evidence: str):
+    def add_link(local_host: str, local_port: str, neighbor: Any, evidence: str, source_paths):
         reported = _text(_get(neighbor, "reported_system") or _get(neighbor, "system"))
         remote = canonical_names.get(_text(_get(neighbor, "system") or reported).casefold(), "")
         remote_port = _text(_get(neighbor, "port"))
@@ -357,8 +375,9 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
         proofs = tuple(dict.fromkeys((*previous.evidence, evidence))) if previous else (evidence,)
         links[key] = SemanticLink(local_host, local_port, remote, reported, remote_port,
                                   management, bool(remote), proofs)
+        retain("links", key, source_paths)
 
-    def add_placement(guest: str, hypervisor: str, provider: str, confidence: str, evidence: str):
+    def add_placement(guest: str, hypervisor: str, provider: str, confidence: str, evidence: str, source_paths):
         if not guest or not hypervisor or guest == hypervisor:
             return
         key = f"{guest}|{hypervisor}"
@@ -367,6 +386,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
         selected_confidence = confidence if previous is None or _placement_rank(confidence) > _placement_rank(previous.confidence) else previous.confidence
         selected_provider = provider or (previous.provider if previous else "")
         placements[key] = SemanticPlacement(guest, hypervisor, selected_provider, selected_confidence, proofs)
+        retain("placements", key, source_paths)
 
     for asset, host in hosts.items():
         check_cancel(cancel)
@@ -393,6 +413,12 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             pci = _text(_get(gpu, "pci_address")) or _text(key)
             gpus[f"{name}|{pci}"] = SemanticGpu(name, pci, _text(_get(gpu, "vendor")),
                                                  _text(_get(gpu, "model")), component_class)
+            base = f"hardware.gpus.{key}"
+            retain("gpus", f"{name}|{pci}", local_paths(name, base), {
+                "vendor": local_paths(name, base + ".vendor"),
+                "model": local_paths(name, base + ".model"),
+                "pci_address": local_paths(name, base + ".pci_address"),
+            })
         aliases = tuple(dict.fromkeys(_text(value) for value in _values(_get(host, "aliases", ())) if _text(value)))
         groups = tuple(dict.fromkeys(_text(value) for value in _values(_get(host, "checkmk_groups", ())) if _text(value)))
         parents = tuple(dict.fromkeys(_text(value) for value in _values(_get(host, "checkmk_parents", ())) if _text(value)))
@@ -413,6 +439,29 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             compute_gpus=counts["compute_gpu"], integrated_gpus=counts["integrated_gpu"],
             bmc_displays=counts["bmc_display"], virtual_displays=counts["virtual_display"],
         )
+        dimensions = {key: local_paths(name, key) for key in (
+            "asset", "aliases", "platform", "machine_type", "device_type", "checkmk_address",
+            "checkmk_groups", "checkmk_parents", "criticality")}
+        dimensions["host"] = local_paths(name, "name")
+        dimensions.update({
+            "canonical_vendor": local_paths(name, "hardware.server.vendor" if _get(server, "vendor") else "hardware.chassis.vendor"),
+            "hardware_model": local_paths(name, "hardware.server.model" if _get(server, "model") else "hardware.chassis.model"),
+            "hardware_serial": local_paths(name, "hardware.server.serial" if _get(server, "serial") else "hardware.chassis.serial"),
+            "installed_memory_bytes": local_paths(name, "hardware.memory.installed_bytes") if _get(memory, "installed_bytes") is not None
+                else local_paths(name, *(f"hardware.memory.modules.{key}.size_bytes" for key, _ in _items(_get(memory, "modules", {})))),
+            "usable_memory_bytes": local_paths(name, "hardware.memory.usable_bytes"),
+            "reported_logical_cpus": local_paths(name, "hardware.cpu.vcpus"),
+            "physical_cores": local_paths(name, "hardware.cpu.sockets", "hardware.cpu.cores_per_socket"),
+            "logical_threads": local_paths(name, "hardware.cpu.sockets", "hardware.cpu.cores_per_socket", "hardware.cpu.threads_per_core"),
+            "hypervisor": local_paths(name, "checkmk_groups", "virtualization.role"),
+        })
+        for dimension in ("canonical_os", "os_release", "os_major"):
+            dimensions[dimension] = local_paths(name, "os")
+        for dimension in ("cpu_model", "canonical_cpu_model", "cpu_family"):
+            dimensions[dimension] = local_paths(name, "hardware.cpu.model")
+        for dimension in ("compute_gpus", "integrated_gpus", "bmc_displays", "virtual_displays"):
+            dimensions[dimension] = local_paths(name, "hardware.gpus")
+        retain("hosts", name, tuple(ref for refs in dimensions.values() for ref in refs), dimensions)
         if vendor:
             vendor_index.setdefault(vendor.casefold(), set()).add(name)
         if os_name:
@@ -439,25 +488,27 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 key = f"{name}|{interface_name}|{address}"
                 subnet_attachments[key] = SemanticSubnetAttachment(name, _text(address), cidr,
                     "interface_address_prefix", interface_name)
+                retain("subnets", key, local_paths(name, f"network.interfaces.{interface_key}.addresses.{address}.prefix"))
 
         hosted = _get(host, "hosted_on")
         if hosted is not None:
             hypervisor = canonical_names.get(_text(_get(hosted, "host")).casefold(), _text(_get(hosted, "host")))
-            add_placement(name, hypervisor, _text(_get(hosted, "provider")), "recorded", "hosted_on")
+            add_placement(name, hypervisor, _text(_get(hosted, "provider")), "recorded", "hosted_on", local_paths(name, "hosted_on"))
         for parent in _values(_get(host, "checkmk_parents", ())):
             parent_name = canonical_names.get(_text(parent).casefold())
             parent_host = hosts_by_name.get(parent_name)
             if parent_host is not None and _is_hypervisor(parent_host):
-                add_placement(name, parent_name, "check_mk", "indirect", f"check_mk_parent:{parent}")
+                add_placement(name, parent_name, "check_mk", "indirect", f"check_mk_parent:{parent}",
+                    (*local_paths(name, "checkmk_parents"), *local_paths(parent_name, "checkmk_groups", "virtualization.role")))
 
         storage = _get(host, "storage")
         structured_zfs = set()
         for pool_name, _pool in _items(_get(storage, "zfs", {})):
             structured_zfs.add(_text(pool_name))
-            _add_storage(storage_facts, name, "zfs", _text(pool_name), f"storage.zfs:{pool_name}")
+            add_storage(name, "zfs", _text(pool_name), f"storage.zfs:{pool_name}", f"storage.zfs.{pool_name}")
         for array_name, array in _items(_get(storage, "raid", {})):
             if _text(_get(array, "kind")).casefold() == "mdraid":
-                _add_storage(storage_facts, name, "mdraid", _text(array_name), f"storage.raid:{array_name}")
+                add_storage(name, "mdraid", _text(array_name), f"storage.raid:{array_name}", f"storage.raid.{array_name}")
         for mount_name, mount in _items(_get(storage, "mounts", {})):
             if _text(_get(mount, "kind")).casefold() != "nfs":
                 continue
@@ -466,6 +517,13 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             fact = SemanticNfsMount(name, _text(mount_name), source, authority, authority_type,
                                     source_path, _text(_get(mount, "source_host")))
             mounts[f"{name}|{mount_name}"] = fact
+            base = f"storage.mounts.{mount_name}"
+            retain("nfs_mounts", f"{name}|{mount_name}", local_paths(name, base), {
+                "mount": local_paths(name, base), "source": local_paths(name, base + ".source"),
+                "authority": local_paths(name, base + ".source"), "authority_type": local_paths(name, base + ".source"),
+                "source_path": local_paths(name, base + ".source", base + ".source_path"),
+                "source_host": local_paths(name, base + ".source_host"),
+            })
             if authority:
                 clients_by_authority.setdefault(authority, set()).add(name)
 
@@ -480,41 +538,46 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 evidence = f"service:{description}"
                 proofs = tuple(dict.fromkeys((*previous.evidence, evidence))) if previous else (evidence,)
                 exports[key] = SemanticNfsExport(name, path, proofs)
+                retain("nfs_exports", key, local_paths(name, f"services.{service_key}"))
                 exporters_by_path.setdefault(path, set()).add(name)
             if folded.startswith("md softraid "):
-                _add_storage(storage_facts, name, "mdraid", description[len("MD Softraid "):].strip(),
-                             f"service:{description}")
+                add_storage(name, "mdraid", description[len("MD Softraid "):].strip(),
+                            f"service:{description}", f"services.{service_key}")
             if folded.startswith("storage pool "):
                 pool = description[len("Storage Pool "):].strip()
-                _add_storage(storage_facts, name, "zfs", pool, f"service:{description}")
+                add_storage(name, "zfs", pool, f"service:{description}", f"services.{service_key}")
                 service_zfs = True
             elif folded.startswith("zpool status"):
                 pool = description[len("zpool status"):].strip() or (next(iter(structured_zfs)) if len(structured_zfs) == 1 else "unknown")
-                _add_storage(storage_facts, name, "zfs", pool, f"service:{description}")
+                add_storage(name, "zfs", pool, f"service:{description}", f"services.{service_key}")
                 service_zfs = True
         if service_zfs and not any(row.host == name and row.kind == "zfs" for row in storage_facts.values()):
-            _add_storage(storage_facts, name, "zfs", "unknown", "service:zfs")
+            add_storage(name, "zfs", "unknown", "service:zfs", "services")
 
         for branch_name in ("ports",):
             for local_port, port in _items(_get(hardware, branch_name, {})):
                 for neighbor in _neighbors(port):
-                    add_link(name, _text(local_port), neighbor, f"hardware.{branch_name}:{local_port}")
+                    source_paths = local_paths(name, f"hardware.{branch_name}.{local_port}.lldp_neighbors",
+                                               f"hardware.{branch_name}.{local_port}.lldp_neighbor")
+                    add_link(name, _text(local_port), neighbor, f"hardware.{branch_name}:{local_port}", source_paths)
                     peer = canonical_names.get(_text(_get(neighbor, "system") or _get(neighbor, "reported_system")).casefold())
                     remote_port = _text(_get(neighbor, "port"))
                     if re.fullmatch(r"(?:tap\d+i\d+|vnet\d+)", _text(local_port), re.IGNORECASE) and peer:
-                        add_placement(peer, name, "lldp", "strong_indirect", f"lldp:{name}/{local_port}")
+                        add_placement(peer, name, "lldp", "strong_indirect", f"lldp:{name}/{local_port}", source_paths)
                     elif re.fullmatch(r"(?:tap\d+i\d+|vnet\d+)", remote_port, re.IGNORECASE) and peer:
-                        add_placement(name, peer, "lldp", "strong_indirect", f"lldp:{peer}/{remote_port}")
+                        add_placement(name, peer, "lldp", "strong_indirect", f"lldp:{peer}/{remote_port}", source_paths)
         network = _get(host, "network")
         for local_port, interface in _items(_get(network, "interfaces", {})):
             for neighbor in _neighbors(interface):
-                add_link(name, _text(local_port), neighbor, f"network.interfaces:{local_port}")
+                source_paths = local_paths(name, f"network.interfaces.{local_port}.lldp_neighbors",
+                                           f"network.interfaces.{local_port}.lldp_neighbor")
+                add_link(name, _text(local_port), neighbor, f"network.interfaces:{local_port}", source_paths)
                 peer = canonical_names.get(_text(_get(neighbor, "system") or _get(neighbor, "reported_system")).casefold())
                 remote_port = _text(_get(neighbor, "port"))
                 if re.fullmatch(r"(?:tap\d+i\d+|vnet\d+)", _text(local_port), re.IGNORECASE) and peer:
-                    add_placement(peer, name, "lldp", "strong_indirect", f"lldp:{name}/{local_port}")
+                    add_placement(peer, name, "lldp", "strong_indirect", f"lldp:{name}/{local_port}", source_paths)
                 elif re.fullmatch(r"(?:tap\d+i\d+|vnet\d+)", remote_port, re.IGNORECASE) and peer:
-                    add_placement(name, peer, "lldp", "strong_indirect", f"lldp:{peer}/{remote_port}")
+                    add_placement(name, peer, "lldp", "strong_indirect", f"lldp:{peer}/{remote_port}", source_paths)
 
         address = _text(_get(host, "checkmk_address"))
         try:
@@ -526,6 +589,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             if matches:
                 selected = max(matches, key=lambda network: network.prefixlen)
                 subnet_attachments[name] = SemanticSubnetAttachment(name, address, str(selected), "checkmk_address")
+                retain("subnets", name, local_paths(name, "checkmk_address"))
 
     dependencies: dict[str, SemanticDependency] = {}
     descendants: dict[str, tuple[str, ...]] = {}
@@ -544,6 +608,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
         descendants[root] = tuple(sorted(best))
         for dependent, path in best.items():
             dependencies[f"{root}|{dependent}"] = SemanticDependency(root, dependent, len(path) - 1, path)
+            retain("dependencies", f"{root}|{dependent}", tuple((child, "checkmk_parents") for child in path[1:]))
 
     placements_by_guest: dict[str, set[str]] = {}
     for placement in placements.values():
@@ -559,6 +624,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                         links, subnet_attachments)
     return SemanticIndexes(
         view=view,
+        origins=origins,
         hosts_by_vendor={key: tuple(sorted(value)) for key, value in vendor_index.items()},
         hosts_by_os={key: tuple(sorted(value)) for key, value in os_index.items()},
         nfs_clients_by_authority={key: tuple(sorted(value)) for key, value in clients_by_authority.items()},

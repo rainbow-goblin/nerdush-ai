@@ -585,6 +585,10 @@ def _coverage_summary(result: dict, values: _Values, columns: list) -> list[str]
     if coverage.get("objects") in {"partial", "unknown"}:
         notice("coverage_objects")
     counts = coverage.get("field_counts") or coverage.get("matched_field_counts") or {}
+    explicit_field_assessment = bool(columns and counts)
+    if columns:
+        selected = {column.key for column in columns}
+        counts = {key: count for key, count in counts.items() if key in selected}
     for key, count in counts.items():
         missing = count.get("missing", count.get("unknown", 0))
         uncertain = count.get("uncertain", 0)
@@ -597,7 +601,7 @@ def _coverage_summary(result: dict, values: _Values, columns: list) -> list[str]
         if count.get("unknown"):
             notice("coverage_aggregate", label=caption(key), count=count["unknown"])
     if coverage.get("fields") in {"partial", "unknown"} and not any(
-            count.get("unknown") for count in counts.values()) and not coverage.get("aggregate_operands"):
+            count.get("unknown") for count in counts.values()) and not coverage.get("aggregate_operands") and not explicit_field_assessment:
         notice("coverage_fields")
     if coverage.get("unknown_filters"):
         notice("coverage_predicates", count=coverage.get("unknown_filters", 0))
@@ -810,6 +814,7 @@ def render_answer(
             if presentation.result_titles.get(reference):
                 blocks.append(presentation.result_titles[reference])
             details = result.get("group_details", {})
+            visible_unknown = values.unknown
             if details:
                 source = details["source"]
                 detail_source = record_view(source.get("rows", []), source.get("column_semantics", {}))[0]
@@ -835,6 +840,9 @@ def render_answer(
                     values.detail_rows = tuple((tuple(values.cell(_visible(row.get(column.key),
                         presentation.show_references, values.formats), column) for column in full_columns),)
                         for row in full_view)
+            # Preparing retained Details must not emit a missing-value legend
+            # for cells which are absent from the primary presentation.
+            values.unknown = visible_unknown
             blocks.append(_render_rows(rows, columns, presentation, values))
             values.detail_headers, values.detail_rows = (), ()
         for name, summary in result.get("summaries", {}).items():

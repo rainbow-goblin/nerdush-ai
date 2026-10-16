@@ -192,6 +192,8 @@ class GraphView:
             spec = self.schema.kinds.get(value.kind, {}).get("fields", {}).get(name)
             if spec is None:
                 self.schema.field(value.kind, name)
+            if spec.get("alias_of"):
+                return self.property(value, spec["alias_of"])
             raw = member(value.value, name)
             declared = spec["type"].removesuffix("?")
             collection = collection_type(declared)
@@ -220,6 +222,17 @@ class GraphView:
         if value is None:
             return None
         raise QueryError(f"property_requires_record: {name}")
+
+    def canonical_origins(self, node, field):
+        """Resolve derived operands through this generation's construction lineage."""
+        field = self.schema.kinds.get(node.kind, {}).get("fields", {}).get(field, {}).get("alias_of", field)
+        bundle = getattr(self.snapshot, "indexes", None)
+        semantic = getattr(bundle, "semantic", None)
+        origins = getattr(semantic, "origins", {})
+        if node.path in origins:
+            return origins.get(node.path + "." + field, origins[node.path])
+        path = ".".join(part for part in (node.path, field) if part)
+        return ((member(node.host, "name"), path),) if node.host is not None else ()
 
     def descendants(self, node, path):
         """Follow a declared shortcut while preserving individual child identities."""

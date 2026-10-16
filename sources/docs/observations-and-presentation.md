@@ -271,3 +271,61 @@ saved-result transforms. Unknown collector parent groups no longer override
 known original observation times of selected cells. facts.records describes the
 unwrapped record population; facts.observation_rows counts row freshness. These
 counts are distinct from evidence-group cardinality and preview/delivery size.
+
+# Data definitions and derived provenance
+
+`YAML/schema.yml` remains the authority for topology record fields, their
+descriptions, references, collection keys and read-only query aliases.
+`YAML/queries.yml` and `YAML/standards/collectors.yml` map source responses;
+`YAML/standards/interface.yml` owns the exchange shapes. Presentation catalogues
+own labels and layout. No additional field dictionary or semantic interpreter
+is introduced.
+
+The generated model catalogue preserves field descriptions, units, reference
+targets and collection-key roles. Descriptive `alias_of` entries in the existing
+`query_aliases` section resolve directly to one original field or the virtual
+entry key. They are owner-scoped, cannot shadow a stored field, change its type,
+units, reference, enum choices or unknown-value policy, and do not copy values.
+Legacy names, source payloads, snapshot format and saved result columns remain
+valid. Source contributions still inherit canonical Host forms through
+`fields_from`; `SourceEvidence.contribution` reads the existing `patch` record.
+
+SemanticView construction retains its canonical operand references in the
+existing generation-local semantic index bundle. CPU and memory dimensions,
+display devices, remote mounts/exports, storage facts, LLDP, placements,
+monitoring dependency paths and subnet attachments resolve through these
+references into the existing observation contract. Multiple supporting records
+retain their sources and times. No query time is substituted for an unknown
+observation time. Source contribution queries resolve their source-owned
+coverage, independently of the preferred canonical source.
+
+`semantic-fields.yml` continues to supply declared performance metric bindings
+and legacy CLI definitions. It is not a second complete topology schema.
+The legacy memory-total definition explicitly does not establish installed
+capacity; installed and OS-usable capacities remain distinct canonical fields.
+
+Prompt text lists accept strings only; malformed YAML text fails at loading
+instead of emitting a Python mapping as an instruction. The model owns field
+selection, roles, comparison categories and answer substance. Schema aliases
+and provenance do not reinterpret user text or judge answer completeness.
+
+Hidden Details preparation does not set the primary view's missing-value flag.
+Missing-column notices follow explicitly selected columns; predicate and
+execution gaps remain visible. Grid compression checks the complete supplied
+column vectors. When prefix shortening collides, it preserves distinguishing
+suffixes; when no unambiguous compact view fits, delivery uses the existing
+full-record layout. Retained selections and Details keep full values.
+
+Extensions belong in these existing declarations and consumers. CI checks
+shipped field descriptions and prompt shapes, alias compatibility, domain
+lineage, source isolation and display preservation. Meaning changes still
+require source-backed review and model evaluation; structural tests are not
+live model acceptance.
+
+Repository maintainers review these declarations through the existing Git and
+CI workflow. A collector change updates its source mapping and canonical field
+description together; a query alias belongs beside its target's existing owner
+and must preserve that target's meaning. Generated query catalogues and both
+query executors consume the same declaration. CI enforces the structural
+contract; maintainers review meaning and runtime evaluations check model use.
+There is no separate dictionary owner or synchronization process.

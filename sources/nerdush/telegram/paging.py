@@ -135,6 +135,7 @@ def _compact_grid(headers, rows, width_chars):
             for row, match in zip(rows, units, strict=True):
                 if match is not None:
                     row[column] = match[1]
+    original_rows = [list(row) for row in rows]
     natural = [max(1, *(_display_width(row[i]) for row in rows)) for i in range(len(headers))]
     # One separator cell is sufficient for a dense mobile grid.
     budget = width_chars - max(0, len(headers)-1)
@@ -162,6 +163,38 @@ def _compact_grid(headers, rows, width_chars):
             for i,value in enumerate(row):
                 if _display_width(value) > widths[i]:
                     row[i] = _header_lines(value, max(1,widths[i]-1))[0] + "…" if widths[i]>1 else "…"
+        # Display compression must not collapse distinct retained values into
+        # one visible identifier. Try both ends before the full-record fallback.
+        for column in range(len(headers)):
+            originals = [row[column] for row in original_rows]
+            if len({row[column] for row in rows}) == len(set(originals)):
+                continue
+
+            def edge(value, budget, tail=False):
+                pieces, used = [], 0
+                for char in reversed(value) if tail else value:
+                    width = _display_width(char)
+                    if used + width > budget:
+                        break
+                    pieces.append(char)
+                    used += width
+                result = "".join(reversed(pieces) if tail else pieces)
+                if tail:
+                    while result and unicodedata.combining(result[0]):
+                        result = result[1:]
+                return result
+
+            for suffix_width in range(1, widths[column]):
+                prefix_width = widths[column] - suffix_width - 1
+                proposed = [value if _display_width(value) <= widths[column] else
+                            edge(value, prefix_width) + "…" + edge(value, suffix_width, True)
+                            for value in originals]
+                if len(set(proposed)) == len(set(originals)):
+                    for row, value in zip(rows, proposed, strict=True):
+                        row[column] = value
+                    break
+            else:
+                return None
     used = set()
     for i, header in enumerate(headers):
         if len(_header_lines(header,widths[i])) <= 2 and all(_display_width(word) <= widths[i] for word in header.split()):

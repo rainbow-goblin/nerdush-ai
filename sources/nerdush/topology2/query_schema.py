@@ -65,6 +65,17 @@ class QuerySchema:
         """Reject unknown fields independently of the presence of runtime values."""
         self.path_type(kind, path)
 
+    def canonical_path(self, kind: str, path: list[str]) -> list[str]:
+        """Resolve explicit owner-scoped aliases; never infer meaning from spelling."""
+        result = []
+        for index, name in enumerate(path):
+            # Type discovery is not a data operand. DependencySchema records
+            # only the final canonical path during the ordinary validation.
+            owner = QuerySchema.path_type(self, kind, path[:index]) if index else kind
+            spec = self.kinds.get(owner, {}).get("fields", {}).get(name, {})
+            result.append(spec.get("alias_of", name))
+        return result
+
     def path_type(self, kind: str, path: list[str]) -> str:
         """Resolve field types, owner aliases and parent keys before reading data."""
         path = list(path)
@@ -152,6 +163,14 @@ class QuerySchema:
                     declared += "[" + "|".join(map(str, choices)) + "]"
                 if field.get("unknown_values"):
                     declared += "{uncertain:" + "|".join(map(str, field["unknown_values"])) + "}"
+                metadata = []
+                for attribute in ("description", "unit", "ref", "alias_of"):
+                    if field.get(attribute):
+                        metadata.append(f"{attribute}=" + str(field[attribute]).strip().replace("\n", " "))
+                if field.get("key"):
+                    metadata.append("entry key=" + str(field["key"]))
+                if metadata:
+                    declared += " (" + "; ".join(metadata) + ")"
                 fields.append(f"{name}:{declared}")
             lines.append(f"{kind}" + (f" — {summary}" if summary else "") + ": " + ", ".join(fields))
         return "\n".join(lines)

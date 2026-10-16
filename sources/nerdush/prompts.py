@@ -91,12 +91,13 @@ def _as_lines(value: Any) -> list[str]:
     if isinstance(value, list):
         lines: list[str] = []
         for item in value:
-            text = str(item).strip()
+            if not isinstance(item, str):
+                raise ValueError("Prompt text items must be strings; quote YAML text containing ': '")
+            text = item.strip()
             if text:
                 lines.append(text)
         return lines
-    text = str(value).strip()
-    return [text] if text else []
+    raise ValueError("Prompt text must be a string or a list of strings")
 
 
 def render_prompt(spec: Any) -> str:

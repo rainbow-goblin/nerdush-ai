@@ -770,14 +770,327 @@ inventory_extensions:
 # Read compatibility only: extensions is a view of sources.raw, not graph storage.
 query_aliases:
   Snapshot:
-    identity_references: {type: 'map[str -> IdentityReference]', description: "Read-only view of the current complete reverse identity index. Includes names, aliases, observed IPs and MACs; never MonitoringTarget placeholders."}
-    semantic: {type: SemanticView, description: "Generation-local derived infrastructure facts. Rebuilt from canonical records and never persisted as a second source of truth."}
+    identity_references:
+      type: map[str -> IdentityReference]
+      description: Read-only view of the current complete reverse identity index. Includes names, aliases, observed IPs and
+        MACs; never MonitoringTarget placeholders.
+    semantic:
+      type: SemanticView
+      description: Generation-local derived infrastructure facts. Rebuilt from canonical records and never persisted as a
+        second source of truth.
   Cpu:
-    physical_cores: {type: int, dependencies: [sockets, cores_per_socket], description: "sockets * cores_per_socket; unknown if any factor is unknown. Never use vcpus as physical cores."}
-    logical_threads: {type: int, dependencies: [sockets, cores_per_socket, threads_per_core], description: "physical_cores * threads_per_core; unknown if any factor is unknown."}
+    physical_cores:
+      type: int
+      dependencies:
+      - sockets
+      - cores_per_socket
+      description: sockets * cores_per_socket; unknown if any factor is unknown. Never use vcpus as physical cores.
+    logical_threads:
+      type: int
+      dependencies:
+      - sockets
+      - cores_per_socket
+      - threads_per_core
+      description: physical_cores * threads_per_core; unknown if any factor is unknown.
+    logical_cpu_count:
+      type: int
+      alias_of: vcpus
+      dependencies:
+      - vcpus
+      description: Logical processors visible to the host; not physical cores.
   Host:
-    extensions: {type: 'map[str -> ExtensionSource]'}
-
+    extensions:
+      type: map[str -> ExtensionSource]
+      description: Read-only compatibility view of source-owned raw values. Prefer sources.raw; this is not canonical inventory.
+  Mount:
+    local_mount_path:
+      type: str
+      alias_of: key
+      dependencies:
+      - key
+      description: Local client filesystem path, obtained from the mount collection key.
+    remote_path:
+      type: path
+      alias_of: source_path
+      dependencies:
+      - source_path
+      description: Path on the remote server; never the local mount path.
+    reported_remote_source:
+      type: str
+      alias_of: source
+      dependencies:
+      - source
+      description: Original reported server:/path string.
+    resolved_server_host:
+      type: str
+      alias_of: source_host
+      dependencies:
+      - source_host
+      description: Uniquely resolved canonical server host; unknown does not mean the reported server address is missing.
+  SemanticNfsMount:
+    client_host:
+      type: str
+      alias_of: host
+      dependencies:
+      - host
+      description: Canonical host using the remote export.
+    local_mount_path:
+      type: path
+      alias_of: mount
+      dependencies:
+      - mount
+      description: Filesystem path on the client.
+    remote_path:
+      type: path
+      alias_of: source_path
+      dependencies:
+      - source_path
+      description: Filesystem path on the server.
+    reported_remote_source:
+      type: str
+      alias_of: source
+      dependencies:
+      - source
+      description: Original reported server:/path string.
+    reported_server:
+      type: str
+      alias_of: authority
+      dependencies:
+      - authority
+      description: Exact name or IP parsed from reported_remote_source; not necessarily a resolved graph identity.
+    resolved_server_host:
+      type: str
+      alias_of: source_host
+      dependencies:
+      - source_host
+      description: Canonical server identity when uniquely resolved.
+  SemanticNfsExport:
+    server_host:
+      type: str
+      alias_of: host
+      dependencies:
+      - host
+      description: Canonical host on which the export service was reported.
+    export_path:
+      type: path
+      alias_of: path
+      dependencies:
+      - path
+      description: Server-side exported filesystem path; not a client mount point.
+  SemanticHost:
+    canonical_host:
+      type: str
+      alias_of: host
+      dependencies:
+      - host
+      description: Canonical registered host name.
+    normalized_vendor:
+      type: str
+      alias_of: canonical_vendor
+      dependencies:
+      - canonical_vendor
+      description: Normalized vendor spelling; not a new source observation.
+    normalized_os:
+      type: str
+      alias_of: canonical_os
+      dependencies:
+      - canonical_os
+      description: Normalized OS identity; not the original description.
+  SemanticStorageFact:
+    owner_host:
+      type: str
+      alias_of: host
+      dependencies:
+      - host
+      description: Canonical host owning this storage observation.
+    storage_kind:
+      type: enum
+      alias_of: kind
+      dependencies:
+      - kind
+      description: Storage technology, distinct from collection or execution state.
+      values:
+      - zfs
+      - mdraid
+    storage_name:
+      type: str
+      alias_of: name
+      dependencies:
+      - name
+      description: Pool or array identity within its owner; unknown remains unknown.
+  SemanticGpu:
+    owner_host:
+      type: str
+      alias_of: host
+      dependencies:
+      - host
+      description: Canonical host containing the display component.
+  SemanticPlacement:
+    guest_host:
+      type: str
+      alias_of: guest
+      dependencies:
+      - guest
+      description: Canonical guest being placed.
+    hypervisor_host:
+      type: str
+      alias_of: hypervisor
+      dependencies:
+      - hypervisor
+      description: Canonical host reported or inferred as the placement provider.
+  SemanticDependency:
+    monitoring_ancestor_host:
+      type: str
+      alias_of: root
+      dependencies:
+      - root
+      description: Ancestor in the monitoring parent graph; not proof of a physical network link.
+    monitoring_descendant_host:
+      type: str
+      alias_of: dependent
+      dependencies:
+      - dependent
+      description: Descendant in the monitoring parent graph.
+    monitoring_hops:
+      type: int
+      alias_of: depth
+      dependencies:
+      - depth
+      description: Number of edges in the retained monitoring dependency path.
+    monitoring_host_path:
+      type: list[str]
+      alias_of: path
+      dependencies:
+      - path
+      description: Ordered monitoring dependency hosts, retaining edge direction.
+  SemanticLink:
+    resolved_remote_host:
+      type: str
+      alias_of: remote_host
+      dependencies:
+      - remote_host
+      description: Canonical neighbor host when identity is uniquely resolved.
+    reported_remote_system:
+      type: str
+      alias_of: reported_system
+      dependencies:
+      - reported_system
+      description: Neighbor system name as reported by LLDP.
+    reported_remote_port:
+      type: str
+      alias_of: remote_port
+      dependencies:
+      - remote_port
+      description: Port associated with this LLDP neighbor observation; host resolution alone does not prove port resolution.
+  SemanticSubnetAttachment:
+    observed_address:
+      type: str
+      alias_of: address
+      dependencies:
+      - address
+      description: IP address used by this subnet attachment.
+    attachment_basis:
+      type: str
+      alias_of: source
+      dependencies:
+      - source
+      description: Derivation basis, such as interface prefix or monitoring address; not a collector name.
+  SourceEvidence:
+    contribution:
+      type: SourcePatch
+      alias_of: patch
+      dependencies:
+      - patch
+      description: Normalized contribution of this source before reconciliation; not a mutation command.
+  SourceOrigin:
+    source_observed_at:
+      type: text
+      alias_of: observed_at
+      dependencies:
+      - observed_at
+      description: Time of the source observation, when known; not query or publication time.
+    acquisition_attempted_at:
+      type: text
+      alias_of: attempted_at
+      dependencies:
+      - attempted_at
+      description: Time collection was attempted; does not establish when the retained value was observed.
+    collector_source:
+      type: str
+      alias_of: source
+      dependencies:
+      - source
+      description: Collector/source responsible for this contributing observation.
+  SourceCoverage:
+    source_observed_at:
+      type: text
+      alias_of: observed_at
+      dependencies:
+      - observed_at
+      description: Observation time of this retained source branch when known.
+    acquisition_attempted_at:
+      type: text
+      alias_of: attempted_at
+      dependencies:
+      - attempted_at
+      description: Time collection of this branch was attempted, independent of retained observation age.
+    acquisition_state:
+      type: str
+      alias_of: state
+      dependencies:
+      - state
+      description: Acquisition/applicability state of this source branch, not infrastructure health.
+    coverage_complete:
+      type: bool
+      alias_of: complete
+      dependencies:
+      - complete
+      description: Whether acquisition reported complete coverage of this branch.
+  SourceMetadata:
+    source_observed_at:
+      type: text
+      alias_of: observed_at
+      dependencies:
+      - observed_at
+      description: Observation time reported for source acquisition, when known.
+    acquisition_attempted_at:
+      type: text
+      alias_of: attempted_at
+      dependencies:
+      - attempted_at
+      description: Time of the latest acquisition attempt; independent of retained value age.
+    acquisition_state:
+      type: str
+      alias_of: state
+      dependencies:
+      - state
+      description: Acquisition outcome for this source; not the observed infrastructure state.
+  ExtensionObject:
+    source_object_path:
+      type: str
+      alias_of: source_path
+      dependencies:
+      - source_path
+      description: Object path inside the original source payload; not a filesystem path or canonical graph path.
+  SourceConflict:
+    canonical_field_path:
+      type: text
+      alias_of: path
+      dependencies:
+      - path
+      description: Canonical field path of the disagreement; not a filesystem path.
+    canonical_branch:
+      type: text
+      alias_of: branch
+      dependencies:
+      - branch
+      description: Canonical branch containing the disagreement.
+    conflicting_source:
+      type: str
+      alias_of: source
+      dependencies:
+      - source
+      description: Source contributing the conflicting observation.
 kinds:
 
   SemanticView:
@@ -796,108 +1109,108 @@ kinds:
   SemanticHost:
     description: "Canonical aggregation dimensions for one registered host."
     fields:
-      asset: {type: str, required: true, constructor_required: true}
-      host: {type: str, required: true, constructor_required: true}
-      aliases: {type: 'list[str]'}
-      platform: {type: str}
-      machine_type: {type: str}
-      device_type: {type: str}
-      checkmk_address: {type: str}
-      checkmk_groups: {type: 'list[str]'}
-      checkmk_parents: {type: 'list[str]'}
-      criticality: {type: str}
-      canonical_vendor: {type: str}
-      canonical_os: {type: str}
-      os_release: {type: str}
+      asset: {type: str, required: true, constructor_required: true, description: Canonical stable asset identifier.}
+      host: {type: str, required: true, constructor_required: true, description: Canonical registered host name; not a source-reported alias.}
+      aliases: {type: 'list[str]', description: Observed alternate names associated with this asset.}
+      platform: {type: str, description: 'Canonical OS/platform family, not hardware vendor.'}
+      machine_type: {type: str, description: 'Canonical physical, virtual or unknown machine classification.'}
+      device_type: {type: str, description: Canonical device role classification.}
+      checkmk_address: {type: str, description: Monitoring address reported for this host; not proof of a physical interface.}
+      checkmk_groups: {type: 'list[str]', description: 'Monitoring group membership, not physical topology.'}
+      checkmk_parents: {type: 'list[str]', description: Monitoring dependency parents; not proof of physical links or guest placement.}
+      criticality: {type: str, description: 'Configured business criticality, not current operational health.'}
+      canonical_vendor: {type: str, description: Normalized vendor spelling derived from the selected server or chassis vendor.}
+      canonical_os: {type: str, description: Normalized OS distribution/product identity.}
+      os_release: {type: str, description: OS release reported or parsed from canonical OS fields.}
       os_major: {type: int, description: "Major release derived from the canonical OS release; unknown if not numeric."}
       hardware_model: {type: str, description: "Reported server or chassis model; preserve the exact source string."}
       hardware_serial: {type: str, description: "Reported server or chassis serial; includes network equipment."}
-      cpu_model: {type: str}
+      cpu_model: {type: str, description: Exact selected CPU model string before semantic normalization.}
       canonical_cpu_model: {type: str, description: "Reported model with trademark/frequency spelling normalized; original cpu_model remains available."}
       cpu_family: {type: str, description: "Recognized processor product family; empty for unrecognized models. Does not imply topology or capacities."}
       reported_logical_cpus: {type: int, description: "Reported hardware.cpu.vcpus, independent of physical topology."}
       physical_cores: {type: int, description: "Derived physical cores; missing factors remain unknown."}
       logical_threads: {type: int, description: "Derived threads; missing factors remain unknown."}
       hypervisor: {type: bool, required: true, default: false, description: "Evidence-backed hypervisor role; technology capability alone is insufficient."}
-      installed_memory_bytes: {type: int, unit: byte}
-      usable_memory_bytes: {type: int, unit: byte}
-      compute_gpus: {type: int, required: true, default: 0}
-      integrated_gpus: {type: int, required: true, default: 0}
-      bmc_displays: {type: int, required: true, default: 0}
-      virtual_displays: {type: int, required: true, default: 0}
+      installed_memory_bytes: {type: int, unit: byte, description: Installed or assigned capacity; unknown stays unknown. Distinct from memory usable by the OS.}
+      usable_memory_bytes: {type: int, unit: byte, description: 'Memory usable by the OS in bytes, distinct from installed capacity.'}
+      compute_gpus: {type: int, required: true, default: 0, description: Count of display devices classified as compute GPUs on this host.}
+      integrated_gpus: {type: int, required: true, default: 0, description: 'Count of integrated GPUs, distinct from compute GPUs.'}
+      bmc_displays: {type: int, required: true, default: 0, description: 'Count of BMC display controllers, distinct from compute GPUs.'}
+      virtual_displays: {type: int, required: true, default: 0, description: 'Count of virtual display devices, distinct from physical GPUs.'}
 
   SemanticStorageFact:
     description: "Storage technology fact retaining every canonical or service-derived proof."
     fields:
-      host: {type: str, required: true, constructor_required: true}
-      kind: {type: enum, values: [zfs, mdraid], required: true, constructor_required: true}
-      name: {type: str, required: true, constructor_required: true}
-      confidence: {type: enum, values: [confirmed], required: true, constructor_required: true}
-      evidence: {type: 'list[str]', required: true}
+      host: {type: str, required: true, constructor_required: true, description: Canonical owner of this storage observation; prefer owner_host.}
+      kind: {type: enum, values: [zfs, mdraid], required: true, constructor_required: true, description: Storage technology; prefer storage_kind.}
+      name: {type: str, required: true, constructor_required: true, description: Pool or array identity within its owner; prefer storage_name.}
+      confidence: {type: enum, values: [confirmed], required: true, constructor_required: true, description: 'Confidence of this storage fact, not current pool health.'}
+      evidence: {type: 'list[str]', required: true, description: References to the canonical records used to derive the storage fact.}
 
   SemanticNfsMount:
     description: "One client NFS mount parsed into exact authority and export path."
     fields:
-      host: {type: str, required: true, constructor_required: true}
-      mount: {type: path, required: true, constructor_required: true}
-      source: {type: str, required: true, constructor_required: true}
-      authority: {type: str, required: true, constructor_required: true}
-      authority_type: {type: enum, values: [hostname, short_name, ipv4, ipv6], required: true, constructor_required: true}
-      source_path: {type: path, required: true, constructor_required: true}
-      source_host: {type: str}
+      host: {type: str, required: true, constructor_required: true, description: Canonical client host; prefer client_host in new queries.}
+      mount: {type: path, required: true, constructor_required: true, description: Local client mount path; prefer local_mount_path in new queries.}
+      source: {type: str, required: true, constructor_required: true, description: 'Original server:/path string; prefer reported_remote_source.'}
+      authority: {type: str, required: true, constructor_required: true, description: Exact reported server name or IP; prefer reported_server. This is not necessarily a resolved Host.}
+      authority_type: {type: enum, values: [hostname, short_name, ipv4, ipv6], required: true, constructor_required: true, description: 'Syntax of the reported server identifier, independent of identity resolution.'}
+      source_path: {type: path, required: true, constructor_required: true, description: Remote filesystem path on the server; prefer remote_path. Never substitute for the local mount path.}
+      source_host: {type: str, description: 'Uniquely resolved server Host name, when known; prefer resolved_server_host.'}
 
   SemanticNfsExport:
     description: "One server-side NFS export derived from source monitoring evidence."
     fields:
-      host: {type: str, required: true, constructor_required: true}
-      path: {type: path, required: true, constructor_required: true}
-      evidence: {type: 'list[str]', required: true}
+      host: {type: str, required: true, constructor_required: true, description: Canonical exporting server; prefer server_host.}
+      path: {type: path, required: true, constructor_required: true, description: Server-side exported path; prefer export_path.}
+      evidence: {type: 'list[str]', required: true, description: References to services declaring this server-side export; existence does not prove current accessibility.}
 
   SemanticGpu:
     description: "One PCI display device with a stable infrastructure component class."
     fields:
-      host: {type: str, required: true, constructor_required: true}
-      pci_address: {type: str, required: true, constructor_required: true}
-      vendor: {type: str}
-      model: {type: str}
-      component_class: {type: enum, values: [compute_gpu, integrated_gpu, bmc_display, virtual_display, unknown_display], required: true, constructor_required: true}
+      host: {type: str, required: true, constructor_required: true, description: Canonical owner host of this PCI display component.}
+      pci_address: {type: str, required: true, constructor_required: true, description: 'PCI identifier within the owner host, retained for component identity.'}
+      vendor: {type: str, description: Selected component manufacturer.}
+      model: {type: str, description: Selected original component model string.}
+      component_class: {type: enum, values: [compute_gpu, integrated_gpu, bmc_display, virtual_display, unknown_display], required: true, constructor_required: true, description: 'Display-device role; compute, integrated, BMC and virtual devices remain distinct.'}
 
   SemanticPlacement:
     description: "Guest placement with explicit confidence and supporting evidence."
     fields:
-      guest: {type: str, required: true, constructor_required: true}
-      hypervisor: {type: str, required: true, constructor_required: true}
-      provider: {type: str}
-      confidence: {type: enum, values: [recorded, strong_indirect, indirect], required: true, constructor_required: true}
-      evidence: {type: 'list[str]', required: true}
+      guest: {type: str, required: true, constructor_required: true, description: Canonical guest host; prefer guest_host.}
+      hypervisor: {type: str, required: true, constructor_required: true, description: Placement provider host; prefer hypervisor_host. Confidence determines whether placement is recorded or inferred.}
+      provider: {type: str, description: 'Placement evidence provider, such as recorded inventory or LLDP.'}
+      confidence: {type: enum, values: [recorded, strong_indirect, indirect], required: true, constructor_required: true, description: Evidence strength of the placement relation; inferred placement is not a recorded confirmation.}
+      evidence: {type: 'list[str]', required: true, description: References supporting this guest-to-hypervisor relationship.}
 
   SemanticDependency:
     description: "One transitive parent-tree dependency and its complete path."
     fields:
-      root: {type: str, required: true, constructor_required: true}
-      dependent: {type: str, required: true, constructor_required: true}
-      depth: {type: int, required: true, constructor_required: true}
-      path: {type: 'list[str]', required: true}
+      root: {type: str, required: true, constructor_required: true, description: Monitoring ancestor host; prefer monitoring_ancestor_host. Does not establish a physical link.}
+      dependent: {type: str, required: true, constructor_required: true, description: Monitoring descendant host; prefer monitoring_descendant_host.}
+      depth: {type: int, required: true, constructor_required: true, description: Number of monitoring parent edges in path; prefer monitoring_hops.}
+      path: {type: 'list[str]', required: true, description: Ordered host path through the monitoring dependency graph; not a filesystem path.}
 
   SemanticLink:
     description: "One unique LLDP observation; resolved=false retains an unmatched reported neighbor."
     fields:
-      local_host: {type: str, required: true, constructor_required: true}
-      local_port: {type: str, required: true, constructor_required: true}
-      remote_host: {type: str}
-      reported_system: {type: str}
-      remote_port: {type: str}
-      management_address: {type: str}
-      resolved: {type: bool, required: true, constructor_required: true}
-      evidence: {type: 'list[str]', required: true}
+      local_host: {type: str, required: true, constructor_required: true, description: Canonical host on the local side of this LLDP observation.}
+      local_port: {type: str, required: true, constructor_required: true, description: Local port associated with this LLDP observation.}
+      remote_host: {type: str, description: Uniquely resolved neighbor host; does not prove remote port resolution.}
+      reported_system: {type: str, description: Neighbor system identifier reported in this same observation.}
+      remote_port: {type: str, description: Reported port belonging to this neighbor observation; keep its association with the reported remote system.}
+      management_address: {type: str, description: Neighbor management address reported in this observation; not a resolved host identity.}
+      resolved: {type: bool, required: true, constructor_required: true, description: Whether the reported neighbor host resolves uniquely. Does not assert physical peer port resolution.}
+      evidence: {type: 'list[str]', required: true, description: References to the canonical LLDP observations supporting this link.}
 
   SemanticSubnetAttachment:
     description: "A management-address declared subnet or observed interface address/prefix, even without network_id."
     fields:
-      host: {type: str, required: true, constructor_required: true}
-      address: {type: str, required: true, constructor_required: true}
-      cidr: {type: str, required: true, constructor_required: true}
-      source: {type: str, required: true, constructor_required: true}
+      host: {type: str, required: true, constructor_required: true, description: Canonical owner of the observed address.}
+      address: {type: str, required: true, constructor_required: true, description: Observed IP used by this attachment; prefer observed_address.}
+      cidr: {type: str, required: true, constructor_required: true, description: Subnet prefix established by an observed interface prefix or configured subnet membership.}
+      source: {type: str, required: true, constructor_required: true, description: 'Derivation basis for attachment, not the collector name; prefer attachment_basis.'}
       interface: {type: str, description: "Interface name for observed address-prefix evidence; empty for management address."}
 
   Host:
@@ -973,7 +1286,7 @@ kinds:
   ExtensionObject:
     description: "Unmapped inventory leaves belonging to one source object. Paths use JSON pointer escaping."
     fields:
-      source_path: {type: str, required: true, description: "Source object identity/path; never a guessed canonical identity.", constructor_required: true}
+      source_path: {type: str, required: true, description: Object path inside the original source payload; not a filesystem path or canonical graph path., constructor_required: true}
       fields: {type: 'map[str -> ExtensionValue]', required: true, description: "Typed values keyed by escaped source-relative paths.", default: {}}
       complete: {type: bool, required: true, description: "False when excluded sensitive data, unsupported values or incomplete acquisition prevent complete preservation.", default: true}
       issues: {type: 'list[str]', description: "Explicit preservation gaps without excluded values."}
@@ -2977,53 +3290,55 @@ kinds:
 
 
   SourcePatch:
-    description: "One source's normalized contribution before reconciliation; reuses canonical Host field forms."
+    description: >-
+      One source's normalized inventory contribution before reconciliation.
+      It is neither a command nor the canonical Host. Canonical Host field forms are inherited.
     fields_from: {kind: Host, exclude: [sources, resolution]}
     fields: {}
 
   IdentityReference:
     description: "Derived index entry; its virtual key is the exact reference and count is the number of distinct canonical assets."
     fields:
-      hosts: {type: 'list[str]', required: true}
-      count: {type: int, required: true}
+      hosts: {type: 'list[str]', required: true, description: All canonical asset candidates for this exact reverse-index key; ambiguity is retained.}
+      count: {type: int, required: true, description: 'Number of distinct canonical assets for this reference, not number of observations.'}
 
   SourceOrigin:
     description: "Existing branch/field observation provenance, retaining mixed capture times."
     fields:
-      source: {type: str, required: true}
-      observed_at: {type: text}
-      attempted_at: {type: text}
-      state: {type: str}
-      contributors: {type: 'list[SourceOrigin]'}
+      source: {type: str, required: true, description: Collector/source responsible for this contributing observation.}
+      observed_at: {type: text, description: 'Time of the source observation, when known; not query or publication time.'}
+      attempted_at: {type: text, description: Time collection was attempted; does not establish when the retained value was observed.}
+      state: {type: str, description: 'State of the contributing observation, not operational health of the host.'}
+      contributors: {type: 'list[SourceOrigin]', description: All contributing observations when provenance is combined; their original times are retained.}
 
   SourceCoverage:
     description: "BranchObservation metadata; values reside only in the source patch."
     fields:
-      observed_at: {type: text}
-      attempted_at: {type: text}
-      complete: {type: bool, required: true}
-      state: {type: str, required: true}
-      issues: {type: 'list[str]', required: true}
-      origins: {type: 'map[str -> SourceOrigin]', required: true}
-      coverage_only: {type: bool, default: false}
+      observed_at: {type: text, description: Observation time of this retained source branch when known.}
+      attempted_at: {type: text, description: 'Time collection of this branch was attempted, independent of retained observation age.'}
+      complete: {type: bool, required: true, description: Whether acquisition reported complete coverage of this branch.}
+      state: {type: str, required: true, description: 'Acquisition/applicability state of this source branch, not infrastructure health.'}
+      issues: {type: 'list[str]', required: true, description: Reported coverage gaps or acquisition problems for this branch.}
+      origins: {type: 'map[str -> SourceOrigin]', required: true, description: Contributing source observation metadata indexed by the branch field keys.}
+      coverage_only: {type: bool, default: false, description: True for applicability/coverage metadata without a new branch value.}
 
   SourceMetadata:
     description: "Latest source acquisition outcome, distinct from retained observation age."
     fields:
-      state: {type: str}
-      observed_at: {type: text}
-      attempted_at: {type: text}
-      reason: {type: text}
-      adapter: {type: str}
-      content_hash: {type: str}
+      state: {type: str, description: Acquisition outcome for this source; not the observed infrastructure state.}
+      observed_at: {type: text, description: 'Observation time reported for source acquisition, when known.'}
+      attempted_at: {type: text, description: Time of the latest acquisition attempt; independent of retained value age.}
+      reason: {type: text, description: Explanation of the acquisition outcome or failure.}
+      adapter: {type: str, description: Adapter used for this acquisition; not an observed infrastructure property.}
+      content_hash: {type: str, description: Hash identifying the retained source payload; not an asset identity.}
 
   SourceEvidence:
     description: "Source-owned retained evidence; raw contains sanitized typed source values. Live results are excluded."
     fields:
-      raw: {type: ExtensionSource}
-      patch: {type: SourcePatch, construct: true, required: true}
-      metadata: {type: SourceMetadata, construct: true, required: true}
-      coverage: {type: 'map[str -> SourceCoverage]', default: {}, required: true}
+      raw: {type: ExtensionSource, description: Sanitized typed values preserving original source names and paths.}
+      patch: {type: SourcePatch, construct: true, required: true, description: Normalized contribution before reconciliation; prefer contribution. Reuses canonical Host field forms.}
+      metadata: {type: SourceMetadata, construct: true, required: true, description: 'Latest acquisition outcome, separate from the age of retained values.'}
+      coverage: {type: 'map[str -> SourceCoverage]', default: {}, required: true, description: Per-branch acquisition coverage and field observation provenance.}
     runtime_fields:
       lldp: {type: any, default: {}}
     construction: {mutable: true}
@@ -3031,23 +3346,23 @@ kinds:
   ResolutionBranch:
     description: "Origins of the selected canonical leaves in one writable branch."
     fields:
-      origins: {type: 'map[str -> SourceOrigin]', required: true}
+      origins: {type: 'map[str -> SourceOrigin]', required: true, description: 'Provenance for selected canonical leaves, indexed by their field keys.'}
 
   SourceConflict:
     description: "Retained conflict with exact typed safe values and source attribution."
     fields:
-      branch: {type: text}
-      path: {type: text}
-      source: {type: str}
-      reason: {type: text}
-      preferred: {type: ExtensionObject}
-      other: {type: ExtensionObject}
+      branch: {type: text, description: Canonical branch containing the disagreement.}
+      path: {type: text, description: Canonical field path of the disagreement; not a filesystem path.}
+      source: {type: str, description: Source contributing the conflicting observation.}
+      reason: {type: text, description: Reason the observations are incompatible or one was preferred.}
+      preferred: {type: ExtensionObject, description: Retained preferred value and its typed source representation.}
+      other: {type: ExtensionObject, description: Conflicting alternative value; not silently discarded evidence.}
 
   Resolution:
     description: "Canonical selection provenance and conflicts; diagnostic reports are derived views."
     fields:
-      branches: {type: 'map[str -> ResolutionBranch]', default: {}}
-      conflicts: {type: 'list[SourceConflict]', default: [], mutable_list: true}
-      classification: {type: ExtensionObject}
+      branches: {type: 'map[str -> ResolutionBranch]', default: {}, description: Canonical branch reconciliation metadata and selected-field origins.}
+      conflicts: {type: 'list[SourceConflict]', default: [], mutable_list: true, description: All retained source disagreements for this host.}
+      classification: {type: ExtensionObject, description: Evidence supporting the canonical host classification.}
     construction: {mutable: true}
 

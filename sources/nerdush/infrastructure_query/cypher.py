@@ -18,7 +18,7 @@ from nerdush.topology2.cypher_graph import GraphSchema, GraphView, Node
 from nerdush.topology2.cypher_parser import Query, parse, walk
 from nerdush.topology2.cypher_runtime import Executor, Frame, Validator, expressions_in
 from nerdush.topology2.enrichment_provenance import attach
-from nerdush.topology2.query_common import QueryError, WorkBudget, member
+from nerdush.topology2.query_common import QueryError, WorkBudget
 from nerdush.topology2.query_results import restore, row_schema
 from nerdush.topology2.repository import Topology2Unavailable
 
@@ -411,6 +411,17 @@ class CypherRequest:
             for (host, branch), entries in getattr(self.resident.snapshot, "inventory_origins", {}).items():
                 for leaf, origin in entries.items():
                     origins.setdefault(host, {})[f"{branch}.{leaf}".strip(".")] = origin
+            # A source contribution has its own observations. Querying it must
+            # not inherit the preferred canonical value's source or timestamp.
+            from nerdush.topology2.source_views import origins_mapping
+            for host in self.resident.snapshot.hosts.values():
+                for source, evidence in getattr(host, "sources", {}).items():
+                    for branch, coverage in evidence.coverage.items():
+                        base = f"sources.{source}.patch"
+                        if branch != "$host":
+                            base += "." + branch
+                        for leaf, origin in origins_mapping(coverage.origins).items():
+                            origins.setdefault(host.name, {})[f"{base}.{leaf}".strip(".")] = origin
         static_cells, selection_ids = {}, []
 
         def references(reads):
@@ -423,19 +434,20 @@ class CypherRequest:
                 if node.origin is not None:
                     source, offset = node.origin
                     ids.extend(inherited_evidence(self.inputs[source].get("observations", {}), offset, path))
-                elif node.host is not None:
-                    entries = origins.get(member(node.host, "name"), {})
-                    current = path
-                    matched = []
-                    while current:
-                        if current in entries:
-                            matched.append(entries[current])
-                            break
-                        current = current.rpartition(".")[0]
-                    matched.extend(origin for leaf, origin in entries.items() if not path or leaf.startswith(path + "."))
-                    for origin in matched:
-                        for contribution in origin.get("contributors", [origin]):
-                            retained[repr(contribution)] = contribution
+                else:
+                    for host, canonical in self.view.canonical_origins(node, field):
+                        entries = origins.get(host, {})
+                        current = canonical
+                        matched = []
+                        while current:
+                            if current in entries:
+                                matched.append(entries[current])
+                                break
+                            current = current.rpartition(".")[0]
+                        matched.extend(origin for leaf, origin in entries.items() if not canonical or leaf.startswith(canonical + "."))
+                        for origin in matched:
+                            for contribution in origin.get("contributors", [origin]):
+                                retained[repr(contribution)] = contribution
             return list(dict.fromkeys(ids)), list(retained.values())
 
         for index, frame in enumerate(frames):

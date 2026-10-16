@@ -1,5 +1,5 @@
 schema: nerdush-semantic-fields/v1
-catalog_version: 7
+catalog_version: 8
 fields:
   host.cpu.logical_count:
     description: Number of logical processors visible to the host.
@@ -28,7 +28,7 @@ fields:
     coverage:
       accepted_keys: [physical_cores]
   host.memory.total:
-    description: Total installed or assigned memory capacity.
+    description: Legacy source-reported memory total; its source-native value does not establish installed capacity. Use canonical hardware.memory.installed_bytes and usable_bytes for that distinction.
     aliases: [ram, memory, memory_size, memory_total, total_memory, memory_mb, memtotal, memtotal_mb, ram_size]
     value_type: integer
     unit: source_native

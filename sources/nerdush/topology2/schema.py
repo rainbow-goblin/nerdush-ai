@@ -106,8 +106,24 @@ class Declaration:
                 raise SchemaError("unknown query alias owner")
             for field, spec in aliases.items():
                 self._check_spec(owner, field, spec)
+                target = spec.get("alias_of")
+                if target is not None:
+                    if not isinstance(target, str):
+                        raise SchemaError(f"{owner}.{field}: alias_of must name a field")
+                    target_spec = kinds[owner]["fields"].get(target)
+                    if (field in kinds[owner]["fields"] or target == field
+                            or (target != "key" and target_spec is None)
+                            or spec["type"] != (target_spec["type"] if target_spec else "str")):
+                        raise SchemaError(f"{owner}.{field}: invalid read-only field alias")
+                    if target_spec:
+                        for constraint in ("ref", "unit", "range", "values", "unknown_values"):
+                            if constraint in spec and spec[constraint] != target_spec.get(constraint):
+                                raise SchemaError(f"{owner}.{field}: alias cannot change {constraint}")
+                        inherited = {key: value for key, value in target_spec.items()
+                                     if key not in {"required", "constructor_required", "construct", "default"}}
+                        aliases[field] = spec = {**inherited, **spec}
                 dependencies = spec.get("dependencies", [])
-                if not isinstance(dependencies, list) or any(name not in kinds[owner]["fields"] for name in dependencies):
+                if not isinstance(dependencies, list) or any(name not in kinds[owner]["fields"] and name != "key" for name in dependencies):
                     raise SchemaError(f"{owner}.{field}: invalid query alias dependencies")
         for name, kind in kinds.items():
             fields = kind.get("fields")
@@ -427,6 +443,8 @@ class Declaration:
     def _check_spec(self, kind: str, field: str, spec: Any) -> None:
         if not isinstance(spec, dict) or "type" not in spec:
             raise SchemaError(f"{kind}.{field}: no type")
+        if "description" in spec and (not isinstance(spec["description"], str) or not spec["description"].strip()):
+            raise SchemaError(f"{kind}.{field}: description must be nonempty text")
         declared = str(spec["type"])
         if "unknown_values" in spec:
             values = spec["unknown_values"]
