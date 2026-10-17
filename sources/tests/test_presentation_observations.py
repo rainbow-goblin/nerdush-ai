@@ -17,7 +17,11 @@ def test_unknown_age_sources_share_one_compact_note():
             "selection": {},
         },
     }
-    notes = observation_notes(result, default_message_formats(), "en")
+    formats = default_message_formats()
+    assert observation_notes(result, formats, "en") == []
+    enabled = formats.model_copy(update={
+        "observation_display": {**formats.observation_display, "show_unknown_age": True}})
+    notes = observation_notes(result, enabled, "en")
     assert len(notes) == 1
     assert "check_mk" in notes[0] and "classification" in notes[0]
     assert "unknown" in notes[0]

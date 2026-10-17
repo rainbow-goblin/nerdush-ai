@@ -1810,10 +1810,11 @@ async def _send_pending_batch(update: Update, reply: PendingReply, count: int | 
 async def _send_pending(update: Update, reply: PendingReply, count: int | None,
                         timeout: float) -> None:
     """Complete an all request and replace the previous view after successful delivery."""
-    retired = []
-    if count == 0 and reply.view_fragments:
-        retired = [*reply.view_message_ids, *([reply.notice_message_id] if reply.notice_message_id else [])]
+    if count == 0 and reply.view_fragments and not reply.retiring_view_message_ids:
+        reply.retiring_view_message_ids = [
+            *reply.view_message_ids, *([reply.notice_message_id] if reply.notice_message_id else [])]
         reply.view_message_ids = []
+    retired = reply.retiring_view_message_ids
     while True:
         before = (reply.position, len(reply.fragments), len(reply.observation_fragments), len(reply.message_ids), len(reply.view_fragments))
         await _send_pending_batch(update, reply, count, timeout)
@@ -1866,6 +1867,7 @@ async def _send_pending(update: Update, reply: PendingReply, count: int | None,
                         reply.message_ids.remove(message_id)
                 except TelegramError:
                     logger.warning("TELEGRAM_VIEW_REPLACEMENT old message could not be removed")
+        reply.retiring_view_message_ids = []
 
 
 async def _cancellable_delivery(reply: PendingReply, operation):
@@ -1965,7 +1967,7 @@ async def _continue_reply(update: Update, context, text: str, *, token: str | No
     settings = _container(context).settings.telegram
     timeout = getattr(settings, "reply_timeout_seconds", TelegramSettings.model_fields["reply_timeout_seconds"].default)
     if mode:
-        if mode == reply.view_mode:
+        if mode == reply.view_mode and not reply.view_fragments:
             return True
         if not reply.switch_view(mode):
             return False

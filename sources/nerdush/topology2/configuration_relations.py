@@ -35,6 +35,10 @@ def build_relations(snapshot):
     from .dns_enrichment import fresh_names
     from .discovery_enrichment import fresh_addresses
     from .records import to_mapping
+    providers = [host for host in [*snapshot.hosts.values(), *getattr(snapshot, "monitoring_targets", {}).values()]
+                 if 'pfsense_config' in getattr(host, 'sources', {})]
+    if not providers:
+        return {}, {}
     ips, names = defaultdict(set), defaultdict(set)
     ip_proofs, name_proofs = defaultdict(set), defaultdict(set)
     for asset, host in snapshot.hosts.items():
@@ -61,7 +65,7 @@ def build_relations(snapshot):
             ips[address].add(asset)
             ip_proofs[address].add((host.name, path))
     result, origins = {}, {}
-    for host in [*snapshot.hosts.values(), *snapshot.monitoring_targets.values()]:
+    for host in providers:
         evidence = host.sources.get('pfsense_config')
         if not evidence:
             continue

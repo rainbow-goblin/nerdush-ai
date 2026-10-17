@@ -219,7 +219,7 @@ sources:
     enabled_settings: [pfsense_config_enabled]
     default_user_setting: linux_ssh_default_user
     remote_path: /cf/conf/config.xml
-    safe_raw_fields: [config_sha256, raw_config_stored, configured_services, configured_interface, configured_routes, config_sync_peer, "pfsense_config:dns", "pfsense_config:ntp", "pfsense_config:haproxy", "pfsense_config:firewall"]
+    safe_raw_fields: [config_sha256, raw_config_stored, configured_services, configured_interface, configured_listen_interfaces, configured_routes, config_sync_peer, "pfsense_config:dns", "pfsense_config:ntp", "pfsense_config:haproxy", "pfsense_config:firewall"]
     content_hash_path: source.config_sha256
     retain_sections: [schema, source, summary, system, interfaces, gateways, static_routes, virtual_ips, high_availability, dns, ntp, haproxy, firewall, nat, aliases, packages]
     raw_roots: [schema, source, summary, system, interfaces, gateways, static_routes, virtual_ips, high_availability, dns, ntp, haproxy, firewall, nat, aliases, packages]

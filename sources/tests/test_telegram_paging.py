@@ -690,7 +690,7 @@ async def test_switch_view_removes_previous_delivered_view_only_after_replacemen
     async def send(*args, **kwargs):
         return SimpleNamespace(message_id=next(counter))
     message.reply_text = AsyncMock(side_effect=send)
-    bot = SimpleNamespace(delete_message=AsyncMock())
+    bot = SimpleNamespace(delete_message=AsyncMock(), do_api_request=AsyncMock(side_effect=send))
     message.get_bot = lambda: bot
     await _deliver_reply(update, context=context, container=container, text=table(4))
     pending = runtime.pending_reply("telegram:123:0:456")

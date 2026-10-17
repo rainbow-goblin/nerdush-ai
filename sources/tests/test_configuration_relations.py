@@ -90,6 +90,9 @@ async def test_first_failed_unregistered_capture_remains_diagnosable(settings, m
     assert evidence.metadata.observed_at is None
     assert evidence.coverage['services'].state == 'failed'
     assert not pending.services
+    service = engine(settings, snapshot)
+    result = await service.query('MATCH (r:ConfiguredRelation) RETURN count(r) AS records', scope='provenance')
+    assert not result['query_complete']
 
 
 async def test_successful_dns_binding_does_not_inherit_independent_failure(settings, monkeypatch):
@@ -110,7 +113,7 @@ async def test_successful_dns_binding_does_not_inherit_independent_failure(setti
     await dns_enrichment.enrich(snapshot, resolver, default_catalogue().declaration)
     host = snapshot.hosts[asset]
     assert host.dns_names['good.example'].complete
-    assert snapshot.dns_resolutions['good.example'].issues == []
+    assert not snapshot.dns_resolutions['good.example'].issues
     assert not snapshot.dns_resolutions['bad.example'].complete
     service = engine(settings, snapshot)
     snapshot.source_failures['pfsense_config:unrelated-target'] = 'failed'
@@ -150,7 +153,7 @@ def test_ordinary_dns_table_keeps_metadata_retained_without_empty_disclosures(se
             {'key': 'name', 'label': 'DNS name'}, {'key': 'addresses', 'label': 'Address'},
             {'key': 'observed_at', 'label': 'Observed (UTC)'},
             {'key': 'expires_at', 'label': 'Expires (UTC)'}, {'key': 'complete', 'label': 'Lookup complete'}]}})
-    answer = render_answer(draft, service, scope='turn', settings=settings.agent.presentation,
+    answer = render_answer(draft, service, scope='turn', settings=settings.agent.e0.presentation,
         declaration=settings.agent.e0_declaration, language='en')
     assert 'Observed (UTC)' not in answer and 'Expires (UTC)' not in answer
     assert 'Lookup complete' not in answer

@@ -25,8 +25,9 @@ if TYPE_CHECKING:
 def as_tree(snapshot: Snapshot, declaration: Declaration | None = None) -> dict[str, Any]:
     """Serialize observed branches without omitting required empty collections."""
 
+    semantic = getattr(snapshot, "semantic", None)
     return {
-        "derived": {"configured_relations": {key: asdict(value) for key, value in snapshot.semantic.configured_relations.items()}} if snapshot.semantic else {},
+        "derived": {"configured_relations": {key: asdict(value) for key, value in semantic.configured_relations.items()}} if semantic else {},
         "root": {
             "hosts": {asset: to_mapping(host, declaration) for asset, host in snapshot.hosts.items()},
             "monitoring_targets": {

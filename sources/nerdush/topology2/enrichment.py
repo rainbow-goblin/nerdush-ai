@@ -665,8 +665,10 @@ class GraphEnricher:
                     result.source_states[(target.name, source)] = {"state": "failed", "attempted_at": now(), "reason": reason,
                         "adapter": spec["adapter"]}
                     for branch in spec.get("projections", {}):
-                        result.observations[(target.name, source, branch)] = BranchObservation(
-                            source, branch, {}, None, now(), False, [reason], "failed", {}, True)
+                        key = (target.name, source, branch)
+                        if key not in result.previous_observations:
+                            result.observations[key] = BranchObservation(
+                                source, branch, {}, None, now(), False, [reason], "failed", {}, True)
                 logger.warning("TOPOLOGY2 enrichment failed source=%s hosts=%s error_type=%s reason=%s", source,
                                ",".join(t.name for t in selected), type(exc).__name__, getattr(exc, "safe_reason", type(exc).__name__))
 

@@ -486,7 +486,7 @@ class CypherRequest:
                 failure = "DNS name enumeration is incomplete for the selected host" if dns_reads else str(failure)
             elif role in producers and role not in catalogue.collection:
                 selected = [host for host in populations if not owner or host.name == owner]
-                relevant = False
+                relevant = role in sources
                 for host in selected:
                     evidence = host.sources.get(role)
                     branches = set(evidence.coverage) if evidence else set()

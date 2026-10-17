@@ -470,6 +470,7 @@ class PendingReply:
     view_fragments: list[Page] = field(default_factory=list)
     rich_available: bool = False
     view_message_ids: list[int] = field(default_factory=list)
+    retiring_view_message_ids: list[int] = field(default_factory=list)
     notice_message_id: int | None = None
 
     @classmethod

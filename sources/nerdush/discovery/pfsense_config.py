@@ -169,7 +169,7 @@ def _text(element: ET.Element | None, path: str, default: str = "") -> str:
 
 # Check enabled for discovery observations.
 def _enabled(value: str) -> bool:
-    return str(value).strip().lower() not in {"", "0", "false", "off", "disabled"}
+    return str(value).strip().lower() not in {"", "0", "false", "no", "off", "disabled"}
 
 
 def _flag(element: ET.Element | None, path: str) -> bool:
