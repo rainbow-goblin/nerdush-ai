@@ -180,7 +180,7 @@ topology:
   inventory_platforms:
     pf01: pfsense
     pf02: pfsense
-    pf1.evogrid.internal: pfsense
+    pf1: pfsense
   collectors:
     check_mk: true
     ansible_facts: true
