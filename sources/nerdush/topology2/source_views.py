@@ -128,11 +128,12 @@ def seal(snapshot, declaration, standard=None):
                     "complete": True, "state": "not_applicable", "issues": [],
                     "origins": {}, "coverage_only": False}
                 continue
-            patch = patches.setdefault(source, {})
-            if branch and declaration.path_applies(branch, host.platform):
-                put_path(patch, branch, deepcopy(observation.value))
-            elif not branch:
-                patch.update(deepcopy(observation.value))
+            if observation.state != "failed":
+                patch = patches.setdefault(source, {})
+                if branch and declaration.path_applies(branch, host.platform):
+                    put_path(patch, branch, deepcopy(observation.value))
+                elif not branch:
+                    patch.update(deepcopy(observation.value))
             coverage.setdefault(source, {})[branch or "$host"] = {
                 "observed_at": observation.observed_at, "attempted_at": observation.attempted_at,
                 "complete": observation.complete, "state": observation.state, "issues": observation.issues,

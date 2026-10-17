@@ -91,7 +91,8 @@ async def test_failed_view_replay_keeps_cursor_keyboard_and_retry_fragments():
     bot.do_api_request.side_effect = None
     await reply_page_callback(update, context)
     assert reply.shown == 10 and not reply.view_fragments
-    query.edit_message_reply_markup.assert_awaited_once()
+    # The successful replacement creates its own notice and retires the old view.
+    query.edit_message_reply_markup.assert_not_awaited()
 
 
 async def test_native_failure_commits_only_after_last_long_cell_fragment():

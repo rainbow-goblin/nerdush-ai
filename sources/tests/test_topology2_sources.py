@@ -142,7 +142,10 @@ async def test_additional_source_executes_from_yaml_without_changing_dispatch(st
     assert set(calls) == set(priority)
     assert next(iter(snapshot.hosts.values())).sources["lab_inventory"].patch.hardware.memory.usable_bytes == 2147483648
     if failed_neighbor:
-        assert next(iter(snapshot.hosts.values())).sources["broken_inventory"].metadata.state == "failed"
+        failed = next(iter(snapshot.hosts.values())).sources["broken_inventory"]
+        assert failed.metadata.state == "failed"
+        assert failed.patch.hardware is None and not failed.patch.services
+        assert failed.coverage["hardware.cpu"].state == "failed"
 
 
 def test_checkmk_switch_alias_is_normalized_before_defaults():

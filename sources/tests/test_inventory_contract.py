@@ -31,7 +31,7 @@ async def test_complete_inventory_has_compact_notices_from_all_78_rows(runtime):
     assert "Неизвестно" in answer and "Физический" in answer and "Виртуальный" in answer
     for internal in ("coverage /", "matched_field_counts", "aggregate_operands", "device_type", "предварительном просмотре"):
         assert internal not in answer
-    assert answer.count("давность исходных наблюдений неизвестна") == 1
+    assert "давность исходных наблюдений неизвестна" not in answer
     payload = json.loads(next(message.content for message in model._seen[1]
                              if isinstance(message, ToolMessage) and message.name == "query_infrastructure"))
     assert payload["execution_status"] == "complete"
@@ -138,7 +138,8 @@ async def test_full_coverage_metadata_is_configurable_without_changing_retained_
     graph.begin_scope("diagnostic")
     result = await agent.infrastructure_service.query("MATCH (h:Host) RETURN h.device_type AS device_type", scope="diagnostic")
     before = deepcopy(graph.result(result["result_ref"], scope="diagnostic"))
-    draft = agent.standard.answer_model.model_validate({"presentation": {"kind": "table", "result_refs": [result["result_ref"]]}})
+    draft = agent.standard.answer_model.model_validate({"presentation": {
+        "kind": "table", "purpose": "details", "result_refs": [result["result_ref"]]}})
     agent.settings.e0.presentation.message_formats.table_rendering.coverage_detail = "full"
     answer = render_answer(draft, graph, scope="diagnostic", language="ru",
                           settings=agent.settings.e0.presentation, declaration=agent.settings.e0_declaration)
