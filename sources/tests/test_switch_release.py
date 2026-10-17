@@ -158,11 +158,13 @@ def test_switch_details_and_scalar_facts_do_not_consume_a_message_each(settings)
                "column_semantics": {"neighbor": {"kind": "Host", "field": "name"}}}
     facts = [{"key": "rows.0.port", "label": f"Fact {i}", "result_ref": "saved"} for i in range(6)]
     answer, pending = render(settings, payload, {"columns": [{"key": "port", "label": "Port"},
-        {"key": "neighbor", "label": "Neighbor"}], "preserve_columns": True}, facts)
+        {"key": "neighbor", "label": "Neighbor"}], "preserve_columns": True,
+        "result_titles": {"saved": "Switch ports"}}, facts)
     assert answer.tables[0].owner_column is None
     assert answer.tables[0].detail_headers == ()
     assert str(answer).count("status: up") == 1
     assert len([unit for unit in pending.units if unit.row is None]) == 1
+    assert all("Switch ports" not in unit.text for unit in pending.units if unit.row is None)
 
 
 def test_normal_lldp_collection_has_a_compact_view_without_discarding_source(settings):

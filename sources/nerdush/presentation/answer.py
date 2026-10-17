@@ -903,8 +903,6 @@ def render_answer(
                 _visible(row, presentation.show_references, values.formats)
                 for row in rows
             ]
-            if presentation.result_titles.get(reference):
-                blocks.append(presentation.result_titles[reference])
             values.table_title = presentation.result_titles.get(reference, "")
             values.detail_members = False
             details = result.get("group_details", {})
@@ -949,6 +947,8 @@ def render_answer(
             # Preparing retained Details must not emit a missing-value legend
             # for cells which are absent from the primary presentation.
             values.unknown = visible_unknown
+            if values.table_title:
+                blocks.append(values.table_title)
             blocks.append(_render_rows(rows, columns, presentation, values))
             values.detail_headers, values.detail_rows = (), ()
             values.table_title = ""
