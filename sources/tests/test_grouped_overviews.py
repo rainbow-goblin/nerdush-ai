@@ -12,6 +12,9 @@ from nerdush.agent.answer_contract import validate_answer
 from nerdush.presentation.answer import render_answer
 from nerdush.telegram.handlers import _continue_reply, _deliver_reply
 from nerdush.telegram.paging import PendingReply
+from nerdush.topology2.catalogue import default_catalogue
+from nerdush.topology2.enrichment_collectors import load_standard
+from nerdush.topology2.enrichment_projection import project
 from nerdush.topology2.query_common import QueryError
 from test_agent_service import runtime as runtime  # noqa: PLC0414
 from test_agent_service import ScriptedModel
@@ -181,6 +184,62 @@ async def test_numeric_group_aggregates_count_rows_and_preserve_null_operands(ru
     assert result["rows"] == [{"host": "A", "sum": 10, "min": 0, "max": 10, "avg": 5, "records": 3}]
     assert result["coverage"]["fields"] == "partial"
     assert len(result["group_details"]["source"]["rows"]) == 3
+    graph.release("grouping")
+
+
+async def test_disk_model_overview_retains_device_roles_without_counting_the_raid_array(runtime):
+    declaration = default_catalogue().declaration
+    from pathlib import Path
+    standard = load_standard(str(Path(__file__).parents[1] / "YAML/enrichment.yml"), declaration)
+    payload = {"ansible_devices": {
+        "sda": {"model": "SAMSUNG", "sectors": "1000", "sectorsize": "512",
+            "host": "SATA controller: Intel AHCI", "serial": "A",
+            "partitions": {"sda1": {"links": {"masters": ["md0"]}}}},
+        "sdb": {"model": "SAMSUNG", "sectors": "1000", "sectorsize": "512",
+            "host": "SATA controller: Intel AHCI", "serial": "B",
+            "partitions": {"sdb1": {"links": {"masters": ["md0"]}}}},
+        "sdc": {"model": "Seagate", "sectors": "2000", "sectorsize": "512",
+            "host": "Serial Attached SCSI controller: Broadcom SAS38xx", "serial": "C"},
+        "nvme0n1": {"model": "Samsung PM9A1", "sectors": "2000", "sectorsize": "512",
+            "host": "Non-Volatile memory controller: Samsung NVMe"},
+        "md0": {"sectors": "990", "sectorsize": "512", "partitions": {"md0p1": {}}}},
+        "ansible_mounts": [{"device": "/dev/md0p1", "mount": "/"}]}
+    for index in range(1, 60):
+        payload["ansible_devices"][f"sd{index}"] = {
+            "model": "Seagate", "sectors": "2000", "sectorsize": "512",
+            "host": "Serial Attached SCSI controller: Broadcom SAS38xx", "serial": f"C{index}"}
+    branches = project("ansible_facts", payload, standard, declaration, platform="linux",
+                       observed_at="2026-10-17T17:40:00+00:00")
+    devices = next(branch for branch in branches if branch.path == "hardware.disks")
+    assert devices.complete and not devices.issues
+    assert devices.value["sda"]["storage_roles"] == ["mdraid:md0"]
+    assert devices.value["md0"]["mount_points"] == ["/"]
+    assert devices.value["sdc"]["bus"] == "sas" and devices.value["nvme0n1"]["bus"] == "nvme"
+    assert not devices.value["sdc"]["storage_roles"]  # ZFS pool presence cannot assign a member.
+    rows = [{"disk": name, "model": disk.get("model"), "capacity_bytes": disk["size_bytes"],
+             "transport": disk.get("bus", "unknown"), "storage_roles": disk.get("storage_roles", []),
+             "mount_points": disk.get("mount_points", []), "serial": disk.get("serial")}
+            for name, disk in devices.value.items() if disk["kind"] in {"physical", "unknown"}]
+    agent, graph, reference = saved_source(runtime, rows)
+    draft = agent.standard.answer_model.model_validate({"content": {}, "presentation": {
+        "result_refs": [reference], "result_groupings": {reference: {
+            "keys": [{"key": "model"}, {"key": "capacity_bytes", "unit": "bytes", "display_unit": "TB"},
+                     {"key": "transport"}],
+            "aggregates": [{"key": "number", "operation": "count_rows"}]}}}})
+    draft = await agent.infrastructure_service.finalize_answer(draft, scope="grouping")
+    result = graph.result(draft.presentation.result_refs[0], scope="grouping")
+    assert len(rows) == 63 and len(result["rows"]) == 3
+    assert next(row for row in result["rows"] if row["model"] == "SAMSUNG")["number"] == 2
+    assert next(row for row in result["rows"] if row["model"] == "Seagate")["number"] == 60
+    assert sum(row["number"] for row in result["rows"]) == 63
+    assert len(result["group_details"]["source"]["rows"]) == 63
+    assert not validate_answer(draft, graph, scope="grouping")
+    answer = render_answer(draft, graph, scope="grouping", settings=agent.settings.e0.presentation,
+                           declaration=agent.settings.e0_declaration)
+    assert any("sda" in str(table.detail_rows) and "mdraid:md0" in str(table.detail_rows)
+               for table in answer.tables)
+    pending = PendingReply.parse(answer, chunk_size=3900, page_rows=10, width_chars=64)
+    assert pending.total == 3 and pending.has_details
     graph.release("grouping")
 
 

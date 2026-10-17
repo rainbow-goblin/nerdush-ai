@@ -7,6 +7,7 @@ No credentials or unselected raw payloads enter the resident graph.
 from __future__ import annotations
 
 import ipaddress
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -86,6 +87,49 @@ def _rows(payload: dict, spec: dict, source_spec: dict) -> list[tuple[str, dict]
     if mode == "map":
         return [(str(key), {**row, "name": str(key)}) for key, row in (value or {}).items() if isinstance(row, dict)] \
             if isinstance(value, dict) else []
+    if mode == "devices":
+        if not isinstance(value, dict):
+            return []
+        mounts = payload.get("ansible_mounts")
+        mounted = {}
+        if isinstance(mounts, list):
+            for item in mounts:
+                if not isinstance(item, dict):
+                    continue
+                device, mount = item.get("device"), item.get("mount")
+                if isinstance(device, str) and device.startswith("/dev/") and isinstance(mount, str) and mount:
+                    mounted.setdefault(device, set()).add(mount)
+        owners = {}
+        for name, device in value.items():
+            if not isinstance(device, dict):
+                continue
+            parts = device.get("partitions")
+            for part in (str(name), *map(str, parts if isinstance(parts, dict) else ())):
+                owners.setdefault(part, set()).add(str(name))
+        rows = []
+        for name, device in value.items():
+            if not isinstance(device, dict):
+                continue
+            name = str(name)
+            partitions = device.get("partitions")
+            partitions = partitions if isinstance(partitions, dict) else {}
+            roles = set()
+            names = {name, *map(str, partitions)}
+            for part_name, partition in partitions.items():
+                if owners.get(str(part_name)) != {name}:
+                    continue
+                if not isinstance(partition, dict):
+                    continue
+                links = partition.get("links")
+                masters = links.get("masters") if isinstance(links, dict) else None
+                if isinstance(masters, list):
+                    roles.update("mdraid:" + master for master in masters
+                                 if isinstance(master, str) and re.fullmatch(r"md\d+", master))
+            points = {mount for part in names if owners.get(part) == {name}
+                      for mount in mounted.get("/dev/" + part, ())}
+            rows.append((name, {**device, "name": name, "storage_roles": sorted(roles),
+                                "mount_points": sorted(points)}))
+        return rows
     if mode == "interfaces":
         result = []
         address_only_fields = set(spec.get("address_only_fields", []))
@@ -202,7 +246,7 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
                 selected = value
             else:
                 selected[key] = value
-        supplied_empty = mode == "map" and isinstance(get_path(payload, spec.get("from", "")), dict)
+        supplied_empty = mode in {"map", "devices"} and isinstance(get_path(payload, spec.get("from", "")), dict)
         supplied_empty = supplied_empty or (mode == "interfaces" and "ansible_interfaces" in payload)
         supplied_empty = supplied_empty or (mode in {"rows", "modules"} and isinstance(get_path(payload, spec.get("from", "")), list))
         if spec["kind"] == "Interface" and (selected or supplied_empty):
