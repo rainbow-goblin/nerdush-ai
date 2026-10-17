@@ -69,6 +69,9 @@ def build_relations(snapshot):
         evidence = host.sources.get('pfsense_config')
         if not evidence:
             continue
+        patch = evidence.patch
+        prefix = 'sources.pfsense_config.patch.'
+        captured_at = evidence.raw.observed_at if evidence.raw else evidence.metadata.observed_at
 
         def add(relation, path, address, *, name='', port=None, status='',
                 frontend='', condition='', listener_address='', listener_port=None, proofs=(), backend_status='', listener_status=''):
@@ -94,14 +97,14 @@ def build_relations(snapshot):
                 tuple(sorted(owners)), tuple(sorted(snapshot.hosts[a].name for a in owners)),
                 'unique' if len(owners) == 1 else 'ambiguous' if owners else 'unresolved',
                 name, port, status, frontend, condition, listener_address, listener_port,
-                backend_status, listener_status, observed_at=evidence.metadata.observed_at)
+                backend_status, listener_status, observed_at=captured_at)
             origins[f'semantic.configured_relations.{key}'] = tuple(dict.fromkeys(
                 ((host.name, path), *((host.name, p) for p in proofs), *sorted(target_proofs))))
 
-        for key, service in host.services.items():
+        for key, service in patch.services.items():
             if service.source != 'pfsense_config':
                 continue
-            base = f'services.{key}'
+            base = f'{prefix}services.{key}'
             if service.dns:
                 for i, record in enumerate(service.dns.records):
                     add('dns_record', f'{base}.dns.records.{i}', record.value, name=record.name)
@@ -154,10 +157,11 @@ def build_relations(snapshot):
                 for i, resolver in enumerate(proxy.resolvers):
                     add('proxy_resolver', f'{base}.proxy.resolvers.{i}', resolver.address,
                         name=resolver.name, port=resolver.port)
-        for i, server in enumerate(host.network.dns_servers):
-            add('dns_upstream', f'network.dns_servers.{i}', server)
-        ha = to_mapping(host.network.high_availability) or {}
+        network = patch.network
+        for i, server in enumerate(network.dns_servers if network else ()):
+            add('dns_upstream', f'{prefix}network.dns_servers.{i}', server)
+        ha = to_mapping(network.high_availability) if network and network.high_availability else {}
         for field in ('pfsync_peer', 'config_sync_peer'):
-            add('ha_peer', f'network.high_availability.{field}', ha.get(field), name=field,
+            add('ha_peer', f'{prefix}network.high_availability.{field}', ha.get(field), name=field,
                 status='disabled' if field == 'pfsync_peer' and ha.get('pfsync_enabled') is False else '')
     return result, origins

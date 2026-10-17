@@ -169,3 +169,22 @@ def test_proxy_acl_credentials_are_not_retained():
     acl = payload['haproxy']['frontends'][0]['acls'][0]
     assert acl['redacted'] and acl['value'] is None
     assert 'never-retain-credential' not in str(payload)
+
+
+async def test_configured_operands_use_provider_patch_when_canonical_values_differ(settings, monkeypatch, tmp_path):
+    """Source-owned configuration never borrows a preferred collector's values."""
+    snapshot, _, _ = await acquired(settings, monkeypatch, tmp_path)
+    host = next(h for h in snapshot.hosts.values() if h.name == 'pf01')
+    captured_at = host.sources['pfsense_config'].raw.observed_at
+    host.network.dns_servers = ['203.0.113.53']
+    host.services.pop('pfsense_config:dns')
+    reindex(snapshot)
+    relations = [r for r in snapshot.semantic.configured_relations.values() if r.provider == 'pf01']
+    upstreams = [r for r in relations if r.relation == 'dns_upstream']
+    assert [r.address for r in upstreams] == ['192.168.75.235']
+    assert any(r.relation == 'dns_record' for r in relations)
+    assert all(r.source_path.startswith('sources.pfsense_config.patch.') for r in relations)
+    assert all(r.observed_at == captured_at for r in relations)
+    retained, _, _ = await acquired(settings, monkeypatch, tmp_path, previous=snapshot, fail=True)
+    assert all(r.observed_at == captured_at for r in retained.semantic.configured_relations.values()
+               if r.provider == 'pf01')
