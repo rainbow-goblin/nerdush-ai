@@ -703,3 +703,30 @@ async def test_switch_view_removes_previous_delivered_view_only_after_replacemen
     count = message.reply_text.await_count
     await _continue_reply(update, context, "blocks", token=pending.token)
     assert message.reply_text.await_count == count
+
+
+async def test_view_replacement_retries_notice_before_retiring_old_view():
+    """A sent replacement must survive a failed notice without orphaning its old view."""
+    from telegram.error import BadRequest
+    message, update, context, container, runtime = environment()
+    counter = iter(range(200, 300))
+
+    async def send(*args, **kwargs):
+        return SimpleNamespace(message_id=next(counter))
+
+    message.reply_text = AsyncMock(side_effect=send)
+    bot = SimpleNamespace(delete_message=AsyncMock(), do_api_request=AsyncMock(side_effect=send))
+    message.get_bot = lambda: bot
+    await _deliver_reply(update, context=context, container=container, text=table(4))
+    pending = runtime.pending_reply("telegram:123:0:456")
+    retired = {*pending.view_message_ids, pending.notice_message_id}
+    message.reply_text = AsyncMock(side_effect=BadRequest("notice rejected"))
+    with pytest.raises(BadRequest):
+        await _continue_reply(update, context, "blocks", token=pending.token)
+    assert pending.retiring_view_message_ids and not pending.view_fragments
+    bot.delete_message.assert_not_awaited()
+    message.reply_text = AsyncMock(side_effect=send)
+    await _continue_reply(update, context, "blocks", token=pending.token)
+    assert {call.kwargs["message_id"] for call in bot.delete_message.await_args_list} == retired
+    assert not pending.retiring_view_message_ids
+    assert pending.shown == 4

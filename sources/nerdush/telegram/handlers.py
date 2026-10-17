@@ -1967,7 +1967,7 @@ async def _continue_reply(update: Update, context, text: str, *, token: str | No
     settings = _container(context).settings.telegram
     timeout = getattr(settings, "reply_timeout_seconds", TelegramSettings.model_fields["reply_timeout_seconds"].default)
     if mode:
-        if mode == reply.view_mode and not reply.view_fragments:
+        if mode == reply.view_mode and not reply.view_fragments and not reply.retiring_view_message_ids:
             return True
         if not reply.switch_view(mode):
             return False
