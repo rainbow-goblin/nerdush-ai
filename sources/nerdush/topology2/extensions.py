@@ -33,7 +33,7 @@ def _pointer(parts):
     return "/" + "/".join(str(part).replace("~", "~0").replace("/", "~1") for part in parts)
 
 
-def _object(path, value, observed_at="", *, policy):
+def _object(path, value, observed_at="", *, policy, safe_fields=()):
     """Preserve every supported leaf iteratively, with exact source types."""
     sensitive = re.compile(policy["sensitive_field_pattern"], re.IGNORECASE)
     fields, issues = {}, []
@@ -41,7 +41,7 @@ def _object(path, value, observed_at="", *, policy):
     while pending:
         item, parts = pending.pop()
         pointer = _pointer(parts)
-        if any(sensitive.search(str(part)) for part in parts):
+        if any(sensitive.search(str(part)) and str(part) not in safe_fields for part in parts):
             issues.append(f"sensitive field excluded at {pointer}")
             continue
         if isinstance(item, dict):
@@ -105,7 +105,8 @@ def capture(source, payload, declaration, observed_at, *, complete=True, standar
             return
         # Capture exact safe source evidence before reconciliation. Equality to
         # a source projection does not prove the final canonical winner keeps it.
-        record = _object(path, value, None if source_format == "checkmk" else observed_at, policy=policy)
+        record = _object(path, value, None if source_format == "checkmk" else observed_at, policy=policy,
+                         safe_fields=source_spec.get("safe_raw_fields", ()))
         record["complete"] = record["complete"] and object_complete
         if len(record["fields"]) > 1 or record["issues"] or not isinstance(value, dict) or not value:
             objects[path] = record

@@ -168,8 +168,8 @@ dns_resolution:
   refresh_timeout_seconds: 120
   cache_entries: 20000
   max_cache_ttl_seconds: 3600
-  max_reference_chars_per_host: 131072
-  max_references_per_host: 512
+  max_reference_chars_per_host: 1048576
+  max_references_per_host: 8192
 topology:
   bulk_inspection_concurrency: 4
   redis_prefix: nerdush:topology:v1

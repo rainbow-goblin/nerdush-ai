@@ -41,6 +41,37 @@ def project_config(payload):
         """Resolve an exact pfSense logical interface key to its reported device."""
         return interfaces.get(name, name)
 
+    def bindings(selectors):
+        """Resolve exact interface/VIP selectors while retaining original tokens."""
+        devices, addresses = [], []
+        for selector in selectors:
+            vip = next((v for v in payload.get("virtual_ips", []) if v.get("id") and selector == "_vip" + v["id"]), None)
+            if vip:
+                devices.append(interface(vip.get("interface")))
+                if _is_ip(vip.get("address", "")):
+                    addresses.append(vip["address"])
+                continue
+            devices.append(interface(selector))
+            row = next((v for v in payload.get("interfaces", []) if v.get("key") == selector), {})
+            for key in ("address", "ipv6_address"):
+                if _is_ip(row.get(key, "")):
+                    addresses.append(row[key])
+        return list(dict.fromkeys(devices)), list(dict.fromkeys(addresses))
+
+    def proxy_endpoint(endpoint):
+        """Resolve only uniquely configured interface-family bind tokens."""
+        result = dict(endpoint)
+        address = result.get("address", "")
+        for suffix, key in (("_ipv4", "address"), ("_ipv6", "ipv6_address")):
+            if address.endswith(suffix):
+                selector = address[:-len(suffix)]
+                candidates = [v[key] for v in payload.get("interfaces", [])
+                              if v.get("key") == selector and _is_ip(v.get(key, ""))]
+                if len(set(candidates)) == 1:
+                    result["reported_address"] = address
+                    result["address"] = candidates[0]
+        return result
+
     network = {"dns_servers": []}
     for value in payload.get("system", {}).get("dns_servers", []):
         try:
@@ -99,18 +130,24 @@ def project_config(payload):
         records.append(record("ConfiguredDnsRecord", {"name": item.get("name", "").rstrip(".").lower(),
             "record_type": item.get("type"), "value": item.get("value"),
             "redirect_zone": item.get("wildcard"), "origin": "custom_options"}, "services"))
+    dns_devices, dns_addresses = bindings(dns.get("listen_interfaces", []))
     dns_config = record("DnsConfiguration", {"unbound_enabled": dns.get("unbound_enabled"),
         "dnsmasq_enabled": dns.get("dnsmasq_enabled"), "records": records,
-        "listen_interfaces": [interface(name) for name in dns.get("listen_interfaces", [])],
+        "listen_interfaces": dns_devices, "listen_addresses": dns_addresses,
+        "configured_listen_interfaces": dns.get("listen_interfaces", []),
         "forwarder_listen_interfaces": [interface(name) for name in dns.get("forwarder_listen_interfaces", [])],
         "domain_overrides": [record("DnsForwardZone", item, "services") for item in dns.get("domain_overrides", [])]}, "services")
+    ntp_devices, ntp_addresses = bindings(payload.get("ntp", {}).get("listen_interfaces", []))
     ntp_config = record("NtpConfiguration", {**payload.get("ntp", {}),
-        "listen_interfaces": [interface(name) for name in payload.get("ntp", {}).get("listen_interfaces", [])]}, "services")
+        "listen_interfaces": ntp_devices, "listen_addresses": ntp_addresses,
+        "configured_listen_interfaces": payload.get("ntp", {}).get("listen_interfaces", [])}, "services")
     proxy = payload.get("haproxy", {})
     proxy_config = record("ProxyConfiguration", {
         "enabled": proxy.get("enabled"), "carp_device": proxy.get("carp_device"),
         "frontends": [record("ProxyFrontend", {**item,
-            "listeners": [record("ProxyEndpoint", endpoint, "services") for endpoint in item.get("listeners", [])]}, "services") for item in proxy.get("frontends", [])],
+            "acls": [record("ProxyAcl", acl, "services") for acl in item.get("acls", [])],
+            "actions": [record("ProxyAction", action, "services") for action in item.get("actions", [])],
+            "listeners": [record("ProxyEndpoint", proxy_endpoint(endpoint), "services") for endpoint in item.get("listeners", [])]}, "services") for item in proxy.get("frontends", [])],
         "pools": [record("ProxyPool", {**item,
             "servers": [record("ProxyEndpoint", endpoint, "services") for endpoint in item.get("servers", [])]}, "services") for item in proxy.get("pools", [])],
         "resolvers": [record("ProxyResolver", item, "services") for item in proxy.get("resolvers", [])]}, "services")

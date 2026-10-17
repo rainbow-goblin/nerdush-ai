@@ -51,7 +51,7 @@ def observation_notes(result, formats, language):
                         "observations.failure",
                         source=str(target or result.get("source", "")),
                         label=formats.label("observations.source_failed", language),
-                        reason=cell.get("reason") or "",
+                        reason=(cell.get("reason") or "") if formats.observation_display.get("show_source_diagnostics", False) else "",
                     )
                 )
     for key in sorted(used):
@@ -65,7 +65,7 @@ def observation_notes(result, formats, language):
                     "observations.failure",
                     source=origin.source,
                     label=formats.label("observations.source_failed", language),
-                    reason=origin.reason or "",
+                    reason=(origin.reason or "") if formats.observation_display.get("show_source_diagnostics", False) else "",
                 )
             )
         elif status == "stale":

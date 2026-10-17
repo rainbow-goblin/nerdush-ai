@@ -831,6 +831,7 @@ table:
   cell_separator: ' | '
   separator_cell: '---'
 table_rendering:
+  diagnostic_columns: [observed_at, expires_at, attempted_at, collected_at, fetched_at, source_observed_at, complete, lookup_keys]
   coverage_detail: summary
   layout: auto
   deduplicate_columns: true
@@ -1011,5 +1012,6 @@ command_menu:
   description: Choose bot role and style, or return to auto
 
 observation_display:
-  show_unknown_age: true
+  show_unknown_age: false
+  show_source_diagnostics: false
 

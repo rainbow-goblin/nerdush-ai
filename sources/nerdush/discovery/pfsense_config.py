@@ -29,6 +29,14 @@ from .linux_openssh import (
 SCHEMA = "pfsense-config/v1"
 
 
+class PfSenseAcquisitionError(RuntimeError):
+    """Publish a transport diagnosis without storing stderr or credential paths."""
+
+    def __init__(self, reason: str):
+        self.safe_reason = reason
+        super().__init__(reason)
+
+
 def _read_config_via_scp(
     target: Any,
     *,
@@ -41,9 +49,7 @@ def _read_config_via_scp(
     _validate_target(target)
     known_hosts_path = Path(settings.pfsense_known_hosts_path)
     if not known_hosts_path.is_file():
-        raise RuntimeError(
-            f"pfSense known_hosts file not found: {known_hosts_path}"
-        )
+        raise PfSenseAcquisitionError("pfsense_known_hosts_missing")
     command = [
         "scp",
         "-q",
@@ -96,21 +102,20 @@ def _read_config_via_scp(
                 check=False,
             )
         except subprocess.TimeoutExpired as exc:
-            stderr = exc.stderr or b""
-            if isinstance(stderr, bytes):
-                detail = stderr.decode("utf-8", errors="replace")[-500:].strip()
-            else:
-                detail = str(stderr)[-500:].strip()
-            suffix = f": {detail}" if detail else ""
-            raise RuntimeError(
-                f"OpenSSH SCP timed out after {timeout_seconds:g}s{suffix}"
-            ) from exc
+            raise PfSenseAcquisitionError("pfsense_scp_timeout") from exc
         if completed.returncode != 0:
             detail = completed.stderr.decode("utf-8", errors="replace")[-500:]
-            raise RuntimeError(f"pfSense config SCP failed: {detail}")
+            failures = (("permission denied", "authentication_failed"),
+                ("host key verification failed", "host_key_verification_failed"),
+                ("remote host identification has changed", "host_key_changed"),
+                ("could not resolve hostname", "name_resolution_failed"),
+                ("connection refused", "connection_refused"), ("no route to host", "no_route_to_host"),
+                ("connection timed out", "timeout"), ("no such file", "configuration_file_missing"))
+            reason = next((code for text, code in failures if text in detail.casefold()), "transport_failed")
+            raise PfSenseAcquisitionError("pfsense_scp_" + reason)
         data = Path(destination).read_bytes()
         if len(data) > max_output_bytes:
-            raise RuntimeError("pfSense config exceeds configured size limit")
+            raise PfSenseAcquisitionError("pfsense_config_size_limit")
         return data
 
 
@@ -269,6 +274,7 @@ def parse_pfsense_config(
             "mode": _text(item, "mode"),
             "interface": _text(item, "interface"),
             "vhid": _text(item, "vhid") or None,
+            "id": _text(item, "uniqid") or None,
             "description": _text(item, "descr") or None,
             "advbase": _text(item, "advbase") or None,
             "advskew": _text(item, "advskew") or None,
@@ -371,6 +377,14 @@ def parse_pfsense_config(
                 "listeners": listeners,
                 "default_pool": _text(item, "backend_serverpool") or None,
                 "primary_frontend": _text(item, "primary_frontend") or None,
+                "secondary": _flag(item, "secondary"),
+                "acls": [{"name": _text(acl, "name"), "expression": _text(acl, "expression"),
+                          "value": _text(acl, "value"), "negated": _flag(acl, "not")}
+                         for acl in item.findall("ha_acls/item")],
+                "actions": [{"action": _text(action, "action"),
+                             "backend": _text(action, "use_backendbackend") or None,
+                             "condition": _text(action, "acl") or None}
+                            for action in item.findall("a_actionitems/item")],
             }
         )
     haproxy_pools = []

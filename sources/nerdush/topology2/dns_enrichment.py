@@ -61,6 +61,7 @@ def discover(snapshot, settings):
     references, issues = OrderedDict(), []
     for asset, host in snapshot.hosts.items():
         used, count = 0, 0
+        unique_targets, scanned_strings = set(), {}
         domains = list(dict.fromkeys([*settings.search_domains, *(host.network.dns_search or [])]))
         def add(value, path):
             nonlocal count
@@ -76,13 +77,15 @@ def discover(snapshot, settings):
                     except ValueError:
                         continue
             for target in targets:
-                if count >= settings.max_references_per_host:
+                if target not in unique_targets and count >= settings.max_references_per_host:
                     return
                 entry = {"host_asset": asset, "host_name": host.name, "path": path}
                 rows = references.setdefault(target, [])
                 if entry not in rows:
                     rows.append(entry)
-                    count += 1
+                    if target not in unique_targets:
+                        unique_targets.add(target)
+                        count += 1
         add(host.name, "name")
         for alias in host.aliases or ():
             add(alias, "aliases")
@@ -115,14 +118,23 @@ def discover(snapshot, settings):
             if depth > 32 or used >= settings.max_reference_chars_per_host or count >= settings.max_references_per_host:
                 return
             if isinstance(value, str):
+                if value in scanned_strings:
+                    for name in scanned_strings[value]:
+                        add(name, path)
+                    return
                 remaining = settings.max_reference_chars_per_host - used
                 used += len(value)
-                for name in candidates(value[:remaining]):
+                found = tuple(candidates(value[:remaining]))
+                scanned_strings[value] = found
+                for name in found:
                     add(name, path)
                 return
             if value is None or isinstance(value, (int, float, bool)) or id(value) in visited:
                 return
             visited.add(id(value))
+            # Passive rule operands cannot generate active DNS/host associations.
+            if type(value).__name__ == "Service" and getattr(value, "kind", None) == "firewall":
+                return
             if is_dataclass(value):
                 items = ((field.name, getattr(value, field.name)) for field in fields(value)
                          if not field.name.startswith("_") and field.name != "resolution"
@@ -134,6 +146,10 @@ def discover(snapshot, settings):
             else:
                 return
             for key, child in items:
+                if path.startswith("sources.pfsense_config.raw.objects") and str(key) in {"firewall", "nat", "aliases", "projected_services"}:
+                    continue
+                if path.startswith("sources.pfsense_config.patch.services") and str(key) == "pfsense_config:firewall":
+                    continue
                 if used >= settings.max_reference_chars_per_host or count >= settings.max_references_per_host:
                     break
                 for name in candidates(str(key)):
@@ -252,13 +268,21 @@ async def enrich(snapshot, resolver, declaration):
         addresses = item.get("addresses", [target] if is_address(target) else [])
         assets = set().union(*(address_owners.get(address, set()) for address in addresses)) if addresses else set()
         keys = item.get("lookup_keys", [key for key, value in answers["lookups"].items() if value["query_name"] == target])
-        complete = bool(keys) and all(answers["lookups"][key]["complete"] for key in keys) and not issues
+        expected_types = {"PTR"} if is_address(target) else {"A", "AAAA"}
+        scheduled = {(answers["lookups"][key]["resolver"], answers["lookups"][key]["record_type"]) for key in keys}
+        complete = bool(keys) and all(answers["lookups"][key]["complete"] for key in keys)
+        complete = complete and {(server, kind) for server in resolver.servers for kind in expected_types} <= scheduled
         uniquely_owned = bool(addresses) and len(assets) == 1 and all(len(address_owners.get(address, ())) == 1 for address in addresses)
         named_assets = set(snapshot.by_name.get(target, ())) if not is_address(target) else set()
         name_conflict = bool(named_assets and assets and named_assets != assets)
-        target_issues = [*issues, *( ["dns_name_asset_conflict"] if name_conflict else [])]
+        target_issues = list(dict.fromkeys(answers["lookups"][key].get("error") or answers["lookups"][key]["status"]
+                            for key in keys if not answers["lookups"][key]["complete"]))
+        if not complete and not target_issues:
+            target_issues.append("dns_questions_incomplete")
+        if name_conflict:
+            target_issues.append("dns_name_asset_conflict")
         status = ("conflict" if item.get("conflict") or name_conflict else "ambiguous" if len(assets) > 1
-                  else "resolved" if uniquely_owned else "unmatched" if addresses else "unavailable")
+                  else "resolved" if uniquely_owned else "unmatched" if addresses else "negative" if complete else "unavailable")
         snapshot.dns_resolutions[target] = from_mapping(DnsResolution, {
             "target": target, "addresses": addresses, "candidate_assets": sorted(assets),
             "status": status, "lookup_keys": keys, "references": references.get(target, []),

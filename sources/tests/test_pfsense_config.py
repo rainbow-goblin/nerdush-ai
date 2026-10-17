@@ -149,7 +149,7 @@ def test_scp_uses_dedicated_strict_known_hosts_file(tmp_path: Path):
 
 
 # Regression case: scp timeout preserves bounded stderr detail.
-def test_scp_timeout_preserves_bounded_stderr_detail(tmp_path: Path):
+def test_scp_timeout_preserves_safe_diagnosis(tmp_path: Path):
     known_hosts = tmp_path / "pfsense_known_hosts"
     known_hosts.write_text("trusted-host-key\n", encoding="utf-8")
     settings = TopologySettings(pfsense_known_hosts_path=str(known_hosts))
@@ -163,7 +163,7 @@ def test_scp_timeout_preserves_bounded_stderr_detail(tmp_path: Path):
             "nerdush.discovery.pfsense_config.subprocess.run",
             side_effect=failure,
         ),
-        pytest.raises(RuntimeError, match="host key verification prompt"),
+        pytest.raises(RuntimeError, match="pfsense_scp_timeout"),
     ):
         _read_config_via_scp(
             target,

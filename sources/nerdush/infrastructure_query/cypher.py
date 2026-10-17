@@ -460,15 +460,48 @@ class CypherRequest:
                           or selected.startswith(path + ".") for selected in paths)}
         if host_scope:
             queries.update(spec["query"] for spec in catalogue.collection.values() if spec["required"])
-        known = set(catalogue.queries) | {spec.get("source") for spec in self.schema.kinds.values()}
+        snapshot = self.resident.snapshot
+        populations = [*snapshot.hosts.values(), *snapshot.monitoring_targets.values()]
+        producers = {source for host in populations for source in host.sources}
+        producers.update(spec.get("source") for spec in self.schema.kinds.values())
+        known = set(catalogue.queries) | producers
+        operands = []
+        for node, field in executor.dependency_reads:
+            operands.extend(self.view.canonical_origins(node, field))
         result = []
         for source, failure in failures.items():
-            role = source.split(":", 1)[0]
+            role, _, owner = source.partition(":")
             query = catalogue.collection.get(role, {}).get("query", source)
-            # An unknown failure scope remains conservative until its producer
-            # declares it; do not silently certify incomplete source data.
-            if source in sources or query in queries or query not in known:
-                result.append({"source": source, "code": "retained_source_failure", "message": str(failure)})
+            if role == "dns":
+                # Individual answers carry their own failures. A discovery bound
+                # limits enumeration for that owner, not every returned binding.
+                dns_reads = [(host, path) for host, path in operands
+                             if path == "dns_names" or path.startswith("dns_names.")]
+                limited = {part.strip().split(":", 1)[1] for part in str(failure).split(";")
+                           if part.strip().startswith("dns_reference_limit:")}
+                relevant = any(host in limited for host, _ in dns_reads)
+                relevant |= "dns" in sources and not snapshot.dns_lookups
+                if not relevant:
+                    continue
+                failure = "DNS name enumeration is incomplete for the selected host" if dns_reads else str(failure)
+            elif role in producers and role not in catalogue.collection:
+                selected = [host for host in populations if not owner or host.name == owner]
+                relevant = False
+                for host in selected:
+                    evidence = host.sources.get(role)
+                    branches = set(evidence.coverage) if evidence else set()
+                    for name, path in operands:
+                        if name != host.name:
+                            continue
+                        if path == "sources" or path.startswith("sources." + role):
+                            relevant = True
+                        relevant |= any(path == branch or path.startswith(branch + ".") or branch.startswith(path + ".")
+                                        for branch in branches if branch != "$host")
+                if not relevant:
+                    continue
+            elif not (source in sources or query in queries or query not in known):
+                continue
+            result.append({"source": source, "code": "retained_source_failure", "message": str(failure)})
         return result
 
     def evidence(self, result, frames, dependency_reads=()):

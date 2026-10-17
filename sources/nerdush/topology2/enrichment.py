@@ -499,6 +499,7 @@ class EnrichmentPass:
         for name, target in self.selected.items():
             previous = self.previous.monitoring_targets.get(name) if self.previous else None
             if name in registered or not (any(key[0] == name for key in self.extension_captures)
+                    or any(owner == name for owner, _ in self.source_states)
                     or previous and any(source in previous.sources for source in self.policy.source_priority)):
                 continue
             pending = snapshot.monitoring_targets.get(name)
@@ -514,7 +515,7 @@ class EnrichmentPass:
                 paths = {path for owner, origin, path in [*self.observations, *self.previous_observations]
                          if owner == name and origin == source}
                 observations = [item for path in paths if (item := self._source(name, source, path)) is not None]
-                if not raw and not observations:
+                if not raw and not observations and (name, source) not in self.source_states:
                     continue
                 patch, coverage = {}, {}
                 from .enrichment_projection import put_path
@@ -659,9 +660,15 @@ class GraphEnricher:
                         result.failures[f"{source}:{target.name}"] = "; ".join(issues)
             except Exception as exc:
                 for target in selected:
-                    result.failures[f"{source}:{target.name}"] = type(exc).__name__
-                    result.source_states[(target.name, source)] = {"state": "failed", "attempted_at": now()}
-                logger.warning("TOPOLOGY2 enrichment failed source=%s error_type=%s", source, type(exc).__name__)
+                    reason = getattr(exc, "safe_reason", type(exc).__name__)
+                    result.failures[f"{source}:{target.name}"] = reason
+                    result.source_states[(target.name, source)] = {"state": "failed", "attempted_at": now(), "reason": reason,
+                        "adapter": spec["adapter"]}
+                    for branch in spec.get("projections", {}):
+                        result.observations[(target.name, source, branch)] = BranchObservation(
+                            source, branch, {}, None, now(), False, [reason], "failed", {}, True)
+                logger.warning("TOPOLOGY2 enrichment failed source=%s hosts=%s error_type=%s reason=%s", source,
+                               ",".join(t.name for t in selected), type(exc).__name__, getattr(exc, "safe_reason", type(exc).__name__))
 
         calls = []
         for source, spec, adapter in self.registry.phase("remote", settings):

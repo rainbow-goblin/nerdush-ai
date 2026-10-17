@@ -58,6 +58,7 @@ class TableRendering(BaseModel):
     preserve_columns_purposes: list[str] = Field(default_factory=list)
     preserved_columns_layout: Literal["auto", "blockquote", "grid"] = "grid"
     coverage_detail: Literal["summary", "full"] = "summary"
+    diagnostic_columns: list[str] = Field(default_factory=list)
     column_roles: dict[str, list[str]]
     states: dict[str, dict[str, Literal["ok", "warn", "crit", "unknown"]]]
 

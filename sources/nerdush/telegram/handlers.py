@@ -1741,6 +1741,8 @@ async def _send_pending_batch(update: Update, reply: PendingReply, count: int | 
     limit = reply.delivery_policy.max_messages_per_batch
     shown_before, sent_count = reply.shown, 0
     shown_start = reply.position
+    if count != 0 and not reply.fragments:
+        reply.view_message_ids = []
     if count != 0:
         reply.prepare_observation_updates()
     while count != 0 and reply.observation_fragments and sent_count < limit:
@@ -1763,6 +1765,7 @@ async def _send_pending_batch(update: Update, reply: PendingReply, count: int | 
         message_id = getattr(sent, "message_id", None)
         if isinstance(message_id, int):
             reply.message_ids.append(message_id)
+            reply.view_message_ids.append(message_id)
         sent_count += int(sent is not None)
     while reply.detail_fragments and sent_count < limit:
         sent = await _cancellable_delivery(reply, _send_reply_page(update, reply.detail_fragments[0], timeout, reply.formats))
@@ -1799,12 +1802,17 @@ async def _send_pending_batch(update: Update, reply: PendingReply, count: int | 
             message_id = getattr(sent, "message_id", None)
             if isinstance(message_id, int):
                 reply.message_ids.append(message_id)
+                reply.view_message_ids.append(message_id)
             sent_count += int(sent is not None)
 
 
 async def _send_pending(update: Update, reply: PendingReply, count: int | None,
                         timeout: float) -> None:
-    """Complete an all request in cancellable batches; retain explicit pages."""
+    """Complete an all request and replace the previous view after successful delivery."""
+    retired = []
+    if count == 0 and reply.view_fragments:
+        retired = [*reply.view_message_ids, *([reply.notice_message_id] if reply.notice_message_id else [])]
+        reply.view_message_ids = []
     while True:
         before = (reply.position, len(reply.fragments), len(reply.observation_fragments), len(reply.message_ids), len(reply.view_fragments))
         await _send_pending_batch(update, reply, count, timeout)
@@ -1844,6 +1852,19 @@ async def _send_pending(update: Update, reply: PendingReply, count: int | None,
         message_id = getattr(sent, "message_id", None)
         if isinstance(message_id, int):
             reply.message_ids.append(message_id)
+            reply.notice_message_id = message_id
+
+    if retired and not reply.view_fragments and not reply.cancel_event.is_set():
+        bot = update.effective_message.get_bot() if callable(getattr(update.effective_message, "get_bot", None)) else None
+        delete = getattr(bot, "delete_message", None)
+        if callable(delete):
+            for message_id in retired:
+                try:
+                    await delete(chat_id=update.effective_chat.id, message_id=message_id)
+                    if message_id in reply.message_ids:
+                        reply.message_ids.remove(message_id)
+                except TelegramError:
+                    logger.warning("TELEGRAM_VIEW_REPLACEMENT old message could not be removed")
 
 
 async def _cancellable_delivery(reply: PendingReply, operation):
@@ -1943,6 +1964,8 @@ async def _continue_reply(update: Update, context, text: str, *, token: str | No
     settings = _container(context).settings.telegram
     timeout = getattr(settings, "reply_timeout_seconds", TelegramSettings.model_fields["reply_timeout_seconds"].default)
     if mode:
+        if mode == reply.view_mode:
+            return True
         if not reply.switch_view(mode):
             return False
     elif extras:
@@ -2019,6 +2042,14 @@ async def reply_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             value = formats.label("paging.expired", reply.language if reply else "ru")
         await query.answer(_callback_hint(value), show_alert=False, cache_time=0)
         return
+    reply = _runtime(context).pending_reply(_conversation_id(update))
+    if reply is None or reply.token != token:
+        await query.answer(_callback_hint(formats.label("paging.expired", reply.language if reply else "ru")), show_alert=False)
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except TelegramError:
+            pass
+        return
     await query.answer()
     text = "all" if amount == "all" else amount
     async with _runtime(context).conversation_lock(_conversation_id(update)):
@@ -2027,7 +2058,7 @@ async def reply_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
         # keyboard after every partial delivery. Only then may the pressed
         # keyboard be retired. If delivery fails, it remains available to retry.
         handled = await _continue_reply(update, context, text, token=token)
-        if handled:
+        if handled and amount not in {"table", "blocks"}:
             try:
                 await query.edit_message_reply_markup(reply_markup=None)
             except TelegramError as exc:

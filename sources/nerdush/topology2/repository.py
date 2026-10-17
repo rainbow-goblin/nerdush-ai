@@ -337,6 +337,13 @@ class Topology2Repository:
                     raise Topology2Unavailable("connection inventory preparation failed: " + ", ".join(failed_inventory))
             snapshot = await asyncio.to_thread(build, raw, catalogue=self.reader.catalogue, enrichment=enrichment)
             if self.network_discovery is not None:
+                from .records import Subnet
+                for network in getattr(getattr(self.network_discovery, "settings", None), "networks", ()):
+                    snapshot.subnets[network.cidr] = Subnet(cidr=network.cidr, declaration="configured",
+                        network_id=network.id, name=network.name,
+                        dns_servers=network.dns_servers if network.dns_servers is not None else self.network_discovery.settings.nmap_dns_servers)
+                from .merge import reindex
+                await asyncio.to_thread(reindex, snapshot, self.reader.catalogue.declaration)
                 from .discovery_enrichment import enrich_cached
                 await enrich_cached(snapshot, self.network_discovery, self.reader.catalogue.declaration,
                                     monitored_names=set(raw.hosts), resolver=self.dns_resolver)

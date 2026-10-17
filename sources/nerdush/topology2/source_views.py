@@ -91,14 +91,14 @@ def lldp(snapshot):
 def report(snapshot):
     """Derive the old report without maintaining another conflict store."""
     conflicts, sources, classification = [], [], []
-    for host in snapshot.hosts.values():
-        for conflict in host.resolution.conflicts:
+    for host in [*snapshot.hosts.values(), *snapshot.monitoring_targets.values()]:
+        for conflict in getattr(getattr(host, "resolution", None), "conflicts", ()):
             value = to_mapping(conflict)
             value.update(host=host.name, preferred=restore(conflict.preferred), other=restore(conflict.other))
             conflicts.append(value)
         for source, evidence in host.sources.items():
             sources.append({"host": host.name, "source": source, **to_mapping(evidence.metadata)})
-        if host.resolution.classification:
+        if getattr(getattr(host, "resolution", None), "classification", None):
             classification.append(restore(host.resolution.classification))
     return {"conflicts": conflicts, "sources": sources, "host_classification": classification}
 

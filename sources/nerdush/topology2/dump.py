@@ -26,6 +26,7 @@ def as_tree(snapshot: Snapshot, declaration: Declaration | None = None) -> dict[
     """Serialize observed branches without omitting required empty collections."""
 
     return {
+        "derived": {"configured_relations": {key: asdict(value) for key, value in snapshot.semantic.configured_relations.items()}} if snapshot.semantic else {},
         "root": {
             "hosts": {asset: to_mapping(host, declaration) for asset, host in snapshot.hosts.items()},
             "monitoring_targets": {

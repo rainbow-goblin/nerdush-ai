@@ -1,4 +1,4 @@
-version: 19
+version: 20
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -1136,6 +1136,7 @@ kinds:
   SemanticView:
     description: "Read-only domain projections derived atomically with one graph generation."
     fields:
+      configured_relations: {type: 'map[str -> ConfiguredRelation]', description: 'Provider-owned configuration operands and all registered candidates; rebuilt with indexes.'}
       hosts: {type: 'map[str -> SemanticHost]', description: "Canonical host dimensions keyed by host name."}
       storage: {type: 'map[str -> SemanticStorageFact]', description: "ZFS and MD RAID facts from structured inventory and Checkmk services."}
       nfs_mounts: {type: 'map[str -> SemanticNfsMount]', description: "NFS client mounts with exact parsed authority and export path."}
@@ -1851,6 +1852,8 @@ kinds:
     description: "Configured or discovered IP network, keyed by network identifier."
     key: {form: network_id}
     fields:
+      network_id: {type: str, description: Network identifier from operator configuration.}
+      name: {type: str, description: Operator-configured network name.}
       cidr:         {type: ip_network, required: true, description: "Canonical IPv4/IPv6 subnet CIDR.", constructor_required: true}
       dns_servers:  {type: 'list[ip]', description: "Reported/configured DNS resolver addresses; not proof that DNS is reachable."}
       declaration:  {type: enum, values: [configured, discovered], required: true, description: "Whether the subnet was explicitly configured or discovered from observations.", constructor_required: true}
@@ -3549,6 +3552,7 @@ kinds:
     description: Configured virtual address. CARP configuration may be present on multiple
       hosts; it is not permanent asset identity or proof of MASTER state.
     fields:
+      id: {type: str, description: pfSense uniqid used by VIP selectors; not hardware identity.}
       address:
         type: ip
         description: Configured virtual address when valid.
@@ -3621,6 +3625,8 @@ kinds:
     description: DNS service configuration on the containing provider host. Records
       are configured intent, not DnsLookup observations or Host.dns_names bindings.
     fields:
+      configured_listen_interfaces: {type: 'list[str]', description: Exact original listener selectors.}
+      listen_addresses: {type: 'list[ip]', description: Exact addresses resolved from configured interface or VIP selectors.}
       forwarder_listen_interfaces: {type: 'list[str]', description: "Configured DNS forwarder interface devices, independently of Unbound bindings."}
       unbound_enabled:
         type: bool
@@ -3681,6 +3687,8 @@ kinds:
     description: NTP service configuration; enablement and listeners do not establish
       runtime health.
     fields:
+      configured_listen_interfaces: {type: 'list[str]', description: Exact original listener selectors.}
+      listen_addresses: {type: 'list[ip]', description: Exact addresses resolved from configured interface or VIP selectors.}
       enabled:
         type: bool
         description: Explicit enable flag when reported; absent remains unknown.
@@ -3720,6 +3728,9 @@ kinds:
   ProxyFrontend:
     description: Configured frontend and exact backend pool reference.
     fields:
+      secondary: {type: bool, description: Whether this frontend explicitly shares its primary frontend.}
+      acls: {type: 'list[ProxyAcl]', description: Configured proxy conditions; not evaluated permissions.}
+      actions: {type: 'list[ProxyAction]', description: Ordered configured actions and exact backend references.}
       name:
         type: str
         description: Configured frontend name.
@@ -3757,6 +3768,7 @@ kinds:
     description: Configured proxy endpoint, allowing explicit addresses, hostnames or
       source-specific bind tokens.
     fields:
+      reported_address: {type: str, description: Original interface-family bind token when the address was resolved.}
       name:
         type: str
         description: Configured endpoint name.
@@ -3884,3 +3896,37 @@ kinds:
       description:
         type: str
         description: Operator description.
+
+  ConfiguredRelation:
+    source: pfsense_config
+    description: Derived configuration reference. Configuration is intent, not observed health or hardware identity. Unknown and shared addresses retain all candidates. Firewall, NAT and aliases are passive and excluded.
+    fields:
+      provider: {type: str, description: Canonical provider host or unresolved inventory target name.}
+      relation: {type: str, description: Typed operand role such as dns_record or proxy_backend.}
+      source_path: {type: str, description: Exact path within the provider canonical configuration.}
+      address: {type: str, description: Reported address or hostname operand.}
+      target_assets: {type: 'list[str]', description: All registered candidate asset keys.}
+      target_hosts: {type: 'list[str]', description: All registered candidate host names.}
+      binding: {type: enum, values: [unique, ambiguous, unresolved], description: Address/name mapping status.}
+      name: {type: str, description: Configured record name or containing pool/frontend/zone.}
+      port: {type: int, description: Configured endpoint port.}
+      configuration_status: {type: str, description: Configured status; never a health observation.}
+      frontend: {type: str, description: Frontend containing the configured route.}
+      condition: {type: str, description: Configured routing condition; not evaluated.}
+      listener_address: {type: str, description: Configured entry address of the routing chain.}
+      listener_port: {type: int, description: Configured entry port of the routing chain.}
+      source: {type: str, description: Collector responsible for the configuration.}
+      observed_at: {type: iso8601, description: Original configuration capture time.}
+  ProxyAcl:
+    description: Configured proxy ACL condition; not an evaluated permission.
+    fields:
+      name: {type: str, description: ACL identifier within the frontend.}
+      expression: {type: str, description: Reported ACL expression type.}
+      value: {type: str, description: Reported ACL comparison value.}
+      negated: {type: bool, description: Configured negation flag.}
+  ProxyAction:
+    description: Ordered proxy action with an optional conditional backend reference.
+    fields:
+      action: {type: str, description: Configured action kind.}
+      backend: {type: str, description: Exact use_backend target pool name.}
+      condition: {type: str, description: Reported ACL condition; not evaluated.}

@@ -469,6 +469,8 @@ class PendingReply:
     view_mode: str | None = None
     view_fragments: list[Page] = field(default_factory=list)
     rich_available: bool = False
+    view_message_ids: list[int] = field(default_factory=list)
+    notice_message_id: int | None = None
 
     @classmethod
     def parse(cls, text: str, *, chunk_size: int, page_rows: int, width_chars: int,

@@ -791,6 +791,9 @@ def render_answer(
             if any(column.key not in keys for column in columns) and rows:
                 columns = [column for column in columns if column.key in keys] or _default_columns(selected_keys, values.settings, language, values.column_type)
                 blocks.append(values.formats.label("observations.missing_columns", language))
+            diagnostic_columns = set(values.formats.table_rendering.diagnostic_columns) if presentation.purpose != "details" and not presentation.preserve_columns else set()
+            meaningful = [column for column in columns if column.key not in diagnostic_columns]
+            columns = meaningful or columns
             rows, columns = _expand_record_collection(rows, columns, values)
             columns = _display_columns(
                 columns, rows, presentation.show_references
@@ -858,7 +861,10 @@ def render_answer(
                 full_view = record_view(result.get("rows", []), result.get("column_semantics", {}))[0]
                 full_keys = list(dict.fromkeys(key for row in full_view for key in row))
                 if len(full_view) == len(rows) and set(full_keys) - {column.key for column in columns}:
-                    supplementary_keys = [key for key in full_keys if key not in {column.key for column in columns}]
+                    supplementary_keys = [key for key in full_keys if key not in {column.key for column in columns}
+                                          and key not in diagnostic_columns
+                                          and not (values.formats.column_role(key) == "host"
+                                              and len({str(row.get(key)) for row in full_view}) == 1)]
                     full_columns = _display_columns(_default_columns(supplementary_keys,
                         values.settings, language, values.column_type), full_view, presentation.show_references)
                     values.detail_headers = tuple(column.label for column in full_columns)
@@ -915,39 +921,16 @@ def render_answer(
             if notes:
                 blocks.append(values.formats.separators["line"].join(notes))
         elif _result_has_gaps(result):
-            blocks.append(
-                values.formats.separators["line"].join(
-                    [
-                        values.text[1],
-                        values.formats.separators["line"].join(
-                            values.details(
-                                _visible(
-                                    result.get("coverage", {}),
-                                    presentation.show_references,
-                                    values.formats,
-                                ),
-                                "coverage",
-                            )
-                        ),
-                    ]
-                )
-            )
-            if result.get("issues"):
-                blocks.append(
-                    values.formats.render(
-                        "answers.issues",
-                        text=values.formats.separators["line"].join(
-                            values.details(
-                                _visible(
-                                    result["issues"],
-                                    presentation.show_references,
-                                    values.formats,
-                                ),
-                                "issues",
-                            )
-                        ),
-                    )
-                )
+            # Preserve technical diagnostics in the result; ordinary delivery
+            # needs one relevant limitation, not raw producer error strings.
+            blocks.append(values.text[1])
+            if presentation.purpose == "details" and values.formats.table_rendering.coverage_detail == "full":
+                blocks.append(values.formats.separators["line"].join(values.details(
+                    _visible(result.get("coverage", {}), presentation.show_references, values.formats), "coverage")))
+                if result.get("issues"):
+                    blocks.append(values.formats.render("answers.issues",
+                        text=values.formats.separators["line"].join(values.details(
+                            _visible(result["issues"], presentation.show_references, values.formats), "issues"))))
     blocks.extend(draft.content.caveats)
     blocks.extend(dict.fromkeys(values.diagnostics))
     if values.unknown:

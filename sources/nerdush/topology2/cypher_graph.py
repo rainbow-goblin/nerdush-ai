@@ -78,6 +78,7 @@ ALIASES = {
 }
 
 SEMANTIC_LABEL_FIELDS = {
+    "ConfiguredRelation": "configured_relations",
     "SemanticHost": "hosts",
     "SemanticStorageFact": "storage",
     "SemanticNfsMount": "nfs_mounts",
@@ -109,6 +110,9 @@ class GraphSchema:
                 self.relationships.setdefault(name, []).append((owner, path, child))
         self.relationships["LLDP"] = [("Port", (), "Port"), ("Interface", (), "Interface")]
         self.relationships["IN_SUBNET"] = [("Interface", (), "Subnet")]
+        if "ConfiguredRelation" in self.kinds:
+            self.relationships["CONFIGURED_FOR"] = [("ConfiguredRelation", (), "Host")]
+            self.relationships["PROVIDES_CONFIG"] = [("Host", (), "ConfiguredRelation")]
 
     def label(self, name):
         """Reject an unknown label before an empty graph could hide the error."""
@@ -393,6 +397,17 @@ class GraphView:
         if marker in self.outgoing:
             return
         self.outgoing[marker] = []
+        if kind in {"CONFIGURED_FOR", "PROVIDES_CONFIG"}:
+            hosts = {member(n.value, "asset"): n for n in self.scan("Host")}
+            providers = {member(n.value, "name"): n for n in hosts.values()}
+            for relation in self.scan("ConfiguredRelation"):
+                if kind == "CONFIGURED_FOR":
+                    for asset in member(relation.value, "target_assets") or ():
+                        if asset in hosts:
+                            self.edge(relation, hosts[asset], kind)
+                elif member(relation.value, "provider") in providers:
+                    self.edge(providers[member(relation.value, "provider")], relation, kind)
+            return
         if kind == "IN_SUBNET":
             subnets = {str(node.key): node for node in self.scan("Subnet")}
             by_cidr = {member(node.value, "cidr"): node for node in subnets.values()}
@@ -501,7 +516,7 @@ class GraphView:
         for kind in kinds:
             if kind not in self.schema.relationships:
                 raise QueryError(f"unknown_relationship_type: {kind}")
-            if kind in {"LLDP", "IN_SUBNET"}:
+            if kind in {"LLDP", "IN_SUBNET", "CONFIGURED_FOR", "PROVIDES_CONFIG"}:
                 self._references(kind, node.kind)
             if kind == "LLDP":
                 for side in ("out", "in"):

@@ -13,6 +13,8 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
+from .configuration_relations import ConfiguredRelation
+
 
 def _get(value: Any, name: str, default=None):
     """Read generated records and dump dictionaries through one safe boundary."""
@@ -237,6 +239,7 @@ class SemanticSubnetAttachment:
 
 @dataclass(frozen=True, slots=True)
 class SemanticView:
+    configured_relations: dict[str, ConfiguredRelation] = field(default_factory=dict, kw_only=True)
     hosts: dict[str, SemanticHost] = field(default_factory=dict)
     storage: dict[str, SemanticStorageFact] = field(default_factory=dict)
     nfs_mounts: dict[str, SemanticNfsMount] = field(default_factory=dict)
@@ -621,8 +624,11 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             links_by_host.setdefault(link.remote_host, set()).add(key)
     zfs_hosts = {fact.host for fact in storage_facts.values() if fact.kind == "zfs"}
     md_hosts = {fact.host for fact in storage_facts.values() if fact.kind == "mdraid"}
+    from .configuration_relations import build_relations
+    configured_relations, configured_origins = build_relations(snapshot)
+    origins.update(configured_origins)
     view = SemanticView(profiles, storage_facts, mounts, exports, gpus, placements, dependencies,
-                        links, subnet_attachments)
+                        links, subnet_attachments, configured_relations=configured_relations)
     return SemanticIndexes(
         view=view,
         origins=origins,
