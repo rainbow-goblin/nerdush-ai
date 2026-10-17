@@ -28,7 +28,7 @@ async def probe_live(snapshot: Snapshot, reader, host_name: str, service_name: s
     if len(hosts) != 1:
         raise ValueError("probe requires exactly one matching graph owner")
     host = hosts[0]
-    services = host.services if hasattr(host, "services") else host.checks
+    services = host.checks if hasattr(host, "checks") else host.services
     service = services[service_name]
     before = as_tree(snapshot, reader.catalogue.declaration)
 

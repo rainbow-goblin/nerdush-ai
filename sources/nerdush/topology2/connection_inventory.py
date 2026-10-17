@@ -115,7 +115,7 @@ def candidates(raw, resolved: dict, settings, standard: dict, generation: str) -
         memberships.setdefault(name, set()).update(groups)
     baseline = {name: {**effective.get(name, {}), **overrides.get(name, {})}
                 for name in set(effective) | set(memberships) | set(overrides)}
-    for locator, platform in settings.inventory_platforms.items():
+    for locator, platform in getattr(settings, "inventory_platforms", {}).items():
         # Exact names/addresses only: pf1, pf01 and any FQDN remain distinct.
         row_address = str(raw.hosts.get(locator, {}).get("address") or "").casefold()
         matches = [name for name, values in baseline.items()

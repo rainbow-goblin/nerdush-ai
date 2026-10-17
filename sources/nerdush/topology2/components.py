@@ -119,9 +119,9 @@ def validate_components(document: dict, declaration, scalar_types: dict) -> tupl
 def _selected(host, spec: dict, *, component: str = "", report: ComponentReport | None = None) -> list[tuple[str, Any]]:
     pattern = re.compile(spec.get("item", r"^(?P<item>.+)$"))
     result = []
-    services = getattr(host, "services", None)
-    if services is None:
-        services = host.checks
+    # Unresolved targets can retain configured services too; component Live
+    # bindings must continue to use their independent monitoring checks.
+    services = host.checks if hasattr(host, "checks") else host.services
     for service in services.values():
         command = (service.check_command or "").split("!", 1)[0]
         if command not in spec["commands"]:
