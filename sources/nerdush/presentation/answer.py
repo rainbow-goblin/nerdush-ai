@@ -199,6 +199,11 @@ class _Values:
                     quantity = Decimal(str(raw))
                     if not quantity.is_finite():
                         raise InvalidOperation
+                    field = self.column_semantics.get(column.key, {}).get("field", column.key.rsplit(".", 1)[-1])
+                    if field in self.formats.table_rendering.exact_byte_fields:
+                        if quantity != quantity.to_integral_value():
+                            raise InvalidOperation
+                        return format(quantity.to_integral_value(), "f")
                     unit = column.display_unit or self.settings.quantity_default_display_unit
                     if unit == "bytes":
                         return self.formats.render(
@@ -530,7 +535,12 @@ def _render_rows(
         values.table_policies.append(TablePolicy(tuple(c.label for c in columns), len(rows), constants,
                                                 True,
                                                 values.detail_headers, values.detail_rows,
-                                                tuple(i for i, c in enumerate(columns) if getattr(c, "compact", None) is not False),
+                                                tuple(i for i, c in enumerate(columns)
+                                                      if getattr(c, "compact", None) is not False
+                                                      or (presentation.purpose != "details" and
+                                                          values.column_semantics.get(c.key, {}).get(
+                                                              "field", c.key.rsplit(".", 1)[-1])
+                                                          in values.formats.table_rendering.primary_compact_fields)),
                                                 tuple(getattr(c, "tooltip", None) for c in columns),
                                                 values.table_title, presentation.preserve_columns or presentation.purpose in values.formats.table_rendering.preserve_columns_purposes,
                                                 next((i for i, c in enumerate(columns)

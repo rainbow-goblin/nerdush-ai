@@ -831,7 +831,9 @@ table:
   cell_separator: ' | '
   separator_cell: '---'
 table_rendering:
-  diagnostic_columns: [observed_at, expires_at, attempted_at, collected_at, fetched_at, source_observed_at, complete, lookup_keys]
+  diagnostic_columns: [observed_at, expires_at, attempted_at, collected_at, fetched_at, source_observed_at, complete, lookup_keys, interface_key]
+  exact_byte_fields: [mtu]
+  primary_compact_fields: [mtu]
   coverage_detail: summary
   layout: auto
   deduplicate_columns: true
