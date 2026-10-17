@@ -359,6 +359,15 @@ normalization:
         vendor: {from: [vendor], reject_placeholder: true}
         serial: {from: [serial], reject_placeholder: true}
         wwn: {from: [wwn], reject_placeholder: true}
+        # Ansible's controller description is stronger evidence of transport
+        # than a Linux sd* name or the generic "ATA" vendor field.
+        bus:
+          from: [host]
+          steps:
+          - {op: regex_group, pattern: '(?i)^.*(?P<bus>sata|sas|nvme).*$', group: bus}
+          - {op: lower}
+        storage_roles: {from: [storage_roles]}
+        mount_points: {from: [mount_points]}
         size_bytes: {from: [sectors], steps: [{op: parse_int}, {op: multiply_by, by: sectorsize}]}
       classification: {use: disk_device}
       key: {from: [name], steps: [{op: basename}]}
@@ -1523,6 +1532,8 @@ kinds:
       serial:       {type: str, description: "Source-reported serial identity; uniqueness must not be assumed without resolving all candidates."}
       wwn:          {type: str, description: "Reported disk World Wide Name identifier."}
       sas_address:  {type: str, description: "Reported SAS disk address."}
+      storage_roles: {type: 'list[str]', description: "Confirmed membership of this block device or its partitions in an mdraid array; absence does not establish that the disk is unused or outside ZFS.", default: []}
+      mount_points: {type: 'list[str]', description: "Mount points reported for this device or its own partitions, excluding mounts through another block layer.", default: []}
       partitions:   {type: 'map[str -> int]', unit: byte, key: {form: device_name}, description: "Partition device names mapped to static byte capacities. Unit: byte.", default: {}}
 
     construction:

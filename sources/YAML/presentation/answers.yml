@@ -1,4 +1,22 @@
 field_labels:
+  disk:
+    en: Disk
+    ru: Диск
+    he: דיסק
+    es: Disco
+    pt: Disco
+  storage_roles:
+    en: Storage use
+    ru: Использование
+    he: שימוש באחסון
+    es: Uso de almacenamiento
+    pt: Uso de armazenamento
+  mount_points:
+    en: Mount points
+    ru: Точки монтирования
+    he: נקודות עגינה
+    es: Puntos de montaje
+    pt: Pontos de montagem
   machine_type:
     en: Physical / virtual
     ru: Физический / виртуальный

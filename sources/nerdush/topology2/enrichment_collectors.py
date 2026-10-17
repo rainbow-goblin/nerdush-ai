@@ -52,7 +52,7 @@ def load_standard(path: str, declaration) -> dict:
             if not profile or projection["kind"] not in profile["kinds"]:
                 raise ValueError(f"{source}: projection needs a matching normalization profile")
             if projection.get("mode", "record") not in {
-                "record", "map", "interfaces", "rows", "modules", "chassis", "root_mount", "lldp",
+                "record", "map", "devices", "interfaces", "rows", "modules", "chassis", "root_mount", "lldp",
             }:
                 raise ValueError(f"{source}: unsupported projection mode")
             if "address_only_fields" in projection and (
