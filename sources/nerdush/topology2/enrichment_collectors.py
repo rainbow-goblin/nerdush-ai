@@ -103,12 +103,14 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
     answers = {}
     pci_answers = {}
     fstab_answers = {}
+    link_answers = {}
     by_locator = {target.inventory_name: target.name for target in selected}
     platform_by_name = {target.name: target.platform for target in selected}
     playbook = deepcopy(standard["sources"][source]["playbook"])
     pci_tasks = {task["name"] for task in playbook[0]["tasks"]
                  if task.get("register") == "lspci_gpu"}
     fstab_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "fstab_dns"}
+    link_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "linux_links"}
 
     def event_handler(event: dict) -> bool:
         """Keep useful partial facts while withholding arbitrary event output."""
@@ -117,6 +119,14 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
         if name:
             result = data.get("res", {})
             if not isinstance(result, dict):
+                return True
+            if data.get("task") in link_tasks:
+                if (event.get("event") == "runner_on_ok" and result.get("rc") == 0
+                        and isinstance(result.get("stdout"), str)):
+                    try:
+                        link_answers[name] = json.loads(result["stdout"])
+                    except (TypeError, ValueError):
+                        pass
                 return True
             if data.get("task") in fstab_tasks:
                 from .dns_enrichment import fstab_references
@@ -169,6 +179,9 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
                            quiet=True, json_mode=True, suppress_ansible_output=True,
                            timeout=settings.ansible_facts_timeout_seconds)
     for name, (facts, captured, complete) in list(answers.items()):
+        if name in link_answers:
+            from .interface_links import merge_link_inventory
+            merge_link_inventory(facts, link_answers[name])
         if fstab_tasks:
             references, issues = fstab_answers.get(name, ([], ["fstab DNS reference read did not return a result"]))
             facts["ansible_dns_references"] = references

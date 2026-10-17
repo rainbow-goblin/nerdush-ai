@@ -61,13 +61,20 @@ class SetupAdapter(Adapter):
             "register": "fstab_dns", "check_mode": False,
             "changed_when": False, "failed_when": False, "environment": {"LC_ALL": "C"},
         }
+        link_read = {
+            "ansible.builtin.command": {"argv": ["ip", "-j", "-d", "link", "show"]},
+            "register": "linux_links", "check_mode": False,
+            "changed_when": False, "failed_when": False,
+            "environment": {"LC_ALL": "C"},
+            "when": "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) == 'Linux'",
+        }
         if (set(tasks[0]) - {"name", "ansible.builtin.setup"}
                 or "ansible.builtin.setup" not in tasks[0]
-                or len(tasks) > 3
+                or len(tasks) > 4
                 or len({task.get("register") for task in tasks[1:]}) != len(tasks[1:])
-                or any({key: value for key, value in task.items() if key != "name"} not in (pci_read, fstab_read)
+                or any({key: value for key, value in task.items() if key != "name"} not in (pci_read, fstab_read, link_read)
                        for task in tasks[1:])):
-            raise ValueError("graph facts playbook only allows setup, the fixed PCI display read and fixed fstab read")
+            raise ValueError("graph facts playbook only allows setup, the fixed PCI display read, fixed fstab read and fixed link read")
 
     async def acquire(self, targets, settings, standard):
         """Return per-target capture times through the retained setup transport."""
@@ -213,6 +220,8 @@ class SshInventoryAdapter(Adapter):
                             "physical_evidence": name in payload.get("_physical_interfaces", []),
                             "addresses": [{"address": item["local"], "prefix": item["prefixlen"]}
                                           for item in row.get("addr_info", [])]}
+                    from .interface_links import merge_link_inventory
+                    merge_link_inventory(payload, rows)
                 elif text:
                     payload[operation["key"]] = (int(text) // 1024 if parser == "kib_to_mb"
                                                 else int(text) // 1048576 if parser == "bytes_to_mb"
