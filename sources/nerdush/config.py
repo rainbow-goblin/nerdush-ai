@@ -422,6 +422,7 @@ class TopologySettings(BaseModel):
     # Shared TTL retained for source collectors, including pfSense snapshots.
     generation_ttl_seconds: int = Field(default=1_209_600, ge=3600)
     ansible_inventory_baseline: str = "/opt/nerdush/playbooks/hosts"
+    inventory_platforms: dict[str, str] = Field(default_factory=dict)
     runtime_inventory_path: str = "/opt/nerdush/ansible-hosts"
     inventory_lock_path: str = "/opt/nerdush/.ansible-hosts.lock"
     ansible_inventory_binary: str = "ansible-inventory"

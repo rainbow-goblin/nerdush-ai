@@ -249,10 +249,12 @@ class PfSenseConfigAdapter(Adapter):
         interfaces = []
         for row in payload.get("interfaces", []):
             addresses = []
-            if row.get("address") and row.get("prefix") not in (None, ""):
+            for address_key, prefix_key in (("address", "prefix"), ("ipv6_address", "ipv6_prefix")):
+                if not row.get(address_key) or row.get(prefix_key) in (None, ""):
+                    continue
                 try:
                     import ipaddress
-                    address = ipaddress.ip_interface(f"{row['address']}/{row['prefix']}")
+                    address = ipaddress.ip_interface(f"{row[address_key]}/{row[prefix_key]}")
                     addresses.append({"address": str(address.ip), "prefix": address.network.prefixlen})
                 except ValueError:
                     pass
@@ -262,4 +264,6 @@ class PfSenseConfigAdapter(Adapter):
         system = payload.get("system", {})
         payload["ansible_hostname"] = system.get("hostname", "")
         payload["ansible_fqdn"] = ".".join(value for value in (system.get("hostname"), system.get("domain")) if value)
+        from .pfsense_projection import project_config
+        payload = project_config(payload)
         return payload, True, []

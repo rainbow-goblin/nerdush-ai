@@ -224,3 +224,5 @@ sources:
     raw_roots: [schema, source, summary, system, interfaces, gateways, static_routes, virtual_ips, high_availability, dns, ntp, haproxy, firewall, nat, aliases, packages]
     projections:
       network.interfaces: {kind: Interface, profile: pfsense.interface, mode: rows, from: projected_interfaces, key: name}
+      network: {kind: NetworkSection, profile: pfsense.network, from: projected_network}
+      services: {kind: Service, profile: pfsense.service, mode: map, from: projected_services}

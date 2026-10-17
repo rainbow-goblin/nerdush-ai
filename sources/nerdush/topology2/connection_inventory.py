@@ -115,6 +115,16 @@ def candidates(raw, resolved: dict, settings, standard: dict, generation: str) -
         memberships.setdefault(name, set()).update(groups)
     baseline = {name: {**effective.get(name, {}), **overrides.get(name, {})}
                 for name in set(effective) | set(memberships) | set(overrides)}
+    for locator, platform in settings.inventory_platforms.items():
+        # Exact names/addresses only: pf1, pf01 and any FQDN remain distinct.
+        row_address = str(raw.hosts.get(locator, {}).get("address") or "").casefold()
+        matches = [name for name, values in baseline.items()
+                   if name.casefold() == locator.casefold()
+                   or str(values.get("ansible_host") or "").casefold() == locator.casefold()
+                   or row_address and str(values.get("ansible_host") or "").casefold() == row_address]
+        for name in matches or [locator]:
+            baseline.setdefault(name, {})["nerdush_platform"] = platform
+            memberships.setdefault(name, set()).add(platform)
     plan = ConnectionInventory([], generation)
     used, blocked = set(), set()
     for locator, variables in sorted(baseline.items()):

@@ -175,13 +175,19 @@ topology:
   redis_prefix: nerdush:topology:v1
   generation_ttl_seconds: 1209600
   ansible_inventory_baseline: bot/recipes/hosts
+  # Apply the pfSense configuration collector to these exact inventory devices.
+  # Connection addresses/credentials remain in inventory; network DNS stays above.
+  inventory_platforms:
+    pf01: pfsense
+    pf02: pfsense
+    pf1.evogrid.internal: pfsense
   collectors:
     check_mk: true
     ansible_facts: true
     netconf: false
     snmp: false
     ssh: false
-    pfsense_config: false
+    pfsense_config: true
   enrichment:
     standard_file: YAML/enrichment.yml
     # Calendar dates in inventory timestamps use the Check_MK site timezone.

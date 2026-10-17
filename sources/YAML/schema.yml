@@ -1,4 +1,4 @@
-version: 18
+version: 19
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -143,6 +143,25 @@ normalization:
       resolution: 1048576
       coarser_source: ansible_facts
   profiles:
+    pfsense.network:
+      kinds: [NetworkSection]
+      fields:
+        dns_servers: {from: [dns_servers]}
+        gateways: {from: [gateways]}
+        configured_routes: {from: [configured_routes]}
+        virtual_ips: {from: [virtual_ips]}
+        high_availability: {from: [high_availability]}
+    pfsense.service:
+      kinds: [Service]
+      fields:
+        kind: {from: [kind]}
+        source: {from: [source]}
+        display_name: {from: [display_name]}
+        provides: {from: [provides]}
+        dns: {from: [dns]}
+        ntp: {from: [ntp]}
+        proxy: {from: [proxy]}
+        firewall: {from: [firewall]}
     pfsense.interface:
       kinds: [Port, Interface]
       key: {from: [name], steps: [{op: interface_name}]}
@@ -627,6 +646,14 @@ indexing:
   - hosts.network.interfaces.addresses
   - hosts.network.interfaces.lldp_neighbors
   - hosts.network.interfaces.lldp_neighbors.management_addresses
+  - hosts.network.virtual_ips
+  - hosts.network.configured_routes
+  - hosts.network.gateways
+  - hosts.services.dns.records
+  - hosts.services.dns.domain_overrides
+  - hosts.services.proxy.frontends
+  - hosts.services.proxy.pools
+  - hosts.services.proxy.pools.servers
   - hosts.network.routes
   - hosts.network.vlans
   - hosts.network.aggregates
@@ -710,6 +737,8 @@ indexing:
     - scope: hosts.network.interfaces.addresses
       fields:
       - key
+    - scope: hosts.network.virtual_ips
+      fields: [address]
     by_mac:
     - scope: hosts.hardware.ports
       fields:
@@ -1647,6 +1676,10 @@ kinds:
   NetworkSection:
     description: "Static network configuration, interfaces, routes and unresolved neighbor evidence."
     fields:
+      gateways: {type: 'list[NetworkGateway]', description: "Configured gateway definitions; not observed routing state."}
+      configured_routes: {type: 'list[ConfiguredRoute]', description: "Static routing intent from configuration, separate from observed routes."}
+      virtual_ips: {type: 'list[VirtualIp]', description: "Configured virtual/shared addresses, without inferred active ownership."}
+      high_availability: {type: HighAvailability, description: "Configured state/config synchronization peers; not runtime CARP status."}
       discovered_addresses: {type: 'map[str -> DiscoveredAddress]', key: {form: ip}, default: {}, description: "Addresses associated with this existing asset by network discovery or verified DNS. Interface and prefix remain unknown unless separately observed. Inspect resolution origins and expiry; these observations do not establish hardware identity."}
       monitored_interfaces:
         description: "Checkmk interface descriptors, including those without a static inventory match."
@@ -1655,7 +1688,7 @@ kinds:
       interfaces:   {type: 'map[str -> Interface]', key: {form: interface_name}, description: "L3 interfaces keyed by canonical interface name.", default: {}}
       routes:       {type: 'list[Route]', description: "All normalized routes, retaining rejected/ambiguous source details in each record."}
       lldp_unresolved: {type: 'list[LldpObservation]', description: "LLDP rows with zero or multiple local port matches."}
-      dns_servers:  {type: 'list[ipv4]', description: "Reported/configured IPv4 DNS resolver addresses; not proof that DNS is reachable."}
+      dns_servers:  {type: 'list[ip]', description: "Reported/configured DNS resolver addresses; not proof that DNS is reachable."}
       dns_search:   {type: 'list[str]', description: "Reported DNS search suffixes."}
       vlans:        {type: 'map[str -> Vlan]', key: {form: vlan_tag, pattern: '^\d{1,4}$'}, description: "VLAN inventory keyed by tag text.", default: {}}
       aggregates:   {type: 'map[str -> Aggregate]', key: {form: interface_name}, description: "Link aggregates keyed by interface name.", default: {}}
@@ -1745,6 +1778,10 @@ kinds:
   Service:
     description: "Service attached to an identified asset, with optional Checkmk identity and Live observation."
     fields:
+      dns: {type: DnsConfiguration, description: "Configured DNS service records and forwarding rules on this provider."}
+      ntp: {type: NtpConfiguration, description: "Configured NTP upstreams and interface bindings."}
+      proxy: {type: ProxyConfiguration, description: "Configured proxy frontend/backend relationships."}
+      firewall: {type: FirewallConfiguration, description: "Configured filtering, outbound NAT and aliases."}
       kind:      {type: str, required: true, description: "Normalized object/service role within this graph branch.", constructor_required: true}
       source:    {type: str, required: true, description: "Source adapter/system declaring this service.", constructor_required: true}
       checkmk_host_name:   {type: str, description: "Checkmk host name binding for this service/check Live query."}
@@ -1769,6 +1806,9 @@ kinds:
     description: "Checkmk object without a validated asset identity; keyed by monitoring name, never silently promoted to Host."
     key: {form: checkmk_name}
     fields:
+      platform: {type: str, description: "Reported/configured platform of this unresolved connection candidate."}
+      sources: {type: 'map[str -> SourceEvidence]', default: {}, description: "Retained source configuration for an unresolved asset; does not register hardware identity."}
+      services: {type: 'map[str -> Service]', default: {}, description: "Configured services acquired for this unresolved asset, separate from monitoring checks."}
       hardware: {type: Hardware, description: "Hardware inventory and monitored component identities.", construct: true}
       storage: {type: Storage, description: "Storage inventory and monitored component identities.", construct: true}
       network: {type: NetworkSection, description: "Network inventory and monitored interface identities.", construct: true}
@@ -1812,7 +1852,7 @@ kinds:
     key: {form: network_id}
     fields:
       cidr:         {type: ip_network, required: true, description: "Canonical IPv4/IPv6 subnet CIDR.", constructor_required: true}
-      dns_servers:  {type: 'list[ipv4]', description: "Reported/configured IPv4 DNS resolver addresses; not proof that DNS is reachable."}
+      dns_servers:  {type: 'list[ip]', description: "Reported/configured DNS resolver addresses; not proof that DNS is reachable."}
       declaration:  {type: enum, values: [configured, discovered], required: true, description: "Whether the subnet was explicitly configured or discovered from observations.", constructor_required: true}
 
   # Live response types and validity rules; query bindings belong in queries.yml.
@@ -3452,3 +3492,395 @@ kinds:
       classification: {type: ExtensionObject, description: Evidence supporting the canonical host classification.}
     construction: {mutable: true}
 
+
+  NetworkGateway:
+    description: Configured next-hop definition; named gateways may use dynamic addresses.
+    fields:
+      name:
+        type: str
+        description: Exact configured gateway name.
+      interface:
+        type: str
+        description: Resolved device name when reported.
+      configured_interface:
+        type: str
+        description: Original pfSense interface key.
+      address:
+        type: str
+        description: Configured next-hop IP or dynamic gateway token.
+      monitor:
+        type: str
+        description: Configured monitoring address.
+      description:
+        type: str
+        description: Operator description.
+      monitor_disabled:
+        type: bool
+        description: Configured monitor flag.
+      disabled:
+        type: bool
+        description: Configured disabled flag.
+  ConfiguredRoute:
+    description: Static routing intent from configuration, separate from observed OS
+      routes. Unresolved gateway names remain explicit.
+    fields:
+      destination:
+        type: ip_network
+        description: Canonical destination network when valid.
+      reported_target:
+        type: str
+        description: Original configured destination.
+      gateway_name:
+        type: str
+        description: Original exact gateway reference; not necessarily an IP.
+      gateway:
+        type: ip
+        description: Uniquely resolved static next-hop IP.
+      interface:
+        type: str
+        description: Device resolved from the unique configured gateway.
+      disabled:
+        type: bool
+        description: Configured disabled flag; not operational status.
+      description:
+        type: str
+        description: Operator description.
+  VirtualIp:
+    description: Configured virtual address. CARP configuration may be present on multiple
+      hosts; it is not permanent asset identity or proof of MASTER state.
+    fields:
+      address:
+        type: ip
+        description: Configured virtual address when valid.
+      prefix:
+        type: int
+        description: Configured address prefix.
+        range:
+        - 0
+        - 128
+      reported_address:
+        type: str
+        description: Original source address.
+      reported_prefix:
+        type: str
+        description: Original source prefix.
+      mode:
+        type: str
+        description: Configured mode, for example carp, ipalias or proxyarp.
+      interface:
+        type: str
+        description: Resolved interface device.
+      configured_interface:
+        type: str
+        description: Original interface key.
+      vhid:
+        type: int
+        description: Configured CARP virtual host ID.
+        range:
+        - 1
+        - 255
+      advbase:
+        type: int
+        description: Configured CARP advertisement base.
+        range:
+        - 1
+        - 255
+      advskew:
+        type: int
+        description: Configured CARP advertisement skew.
+        range:
+        - 0
+        - 254
+      shared:
+        type: bool
+        description: True for configured CARP shared addresses, not a statement about
+          current ownership.
+      description:
+        type: str
+        description: Operator description.
+  HighAvailability:
+    description: Configured HA peer and synchronization settings, without inferred MASTER/BACKUP
+      state.
+    fields:
+      pfsync_enabled:
+        type: bool
+        description: Configured state synchronization flag.
+      pfsync_interface:
+        type: str
+        description: Configured synchronization interface device.
+      pfsync_peer:
+        type: ip
+        description: Configured state synchronization peer address.
+      config_sync_peer:
+        type: ip
+        description: Configured configuration synchronization peer address.
+      synchronized_sections:
+        type: list[str]
+        description: Sections selected for configuration synchronization.
+  DnsConfiguration:
+    description: DNS service configuration on the containing provider host. Records
+      are configured intent, not DnsLookup observations or Host.dns_names bindings.
+    fields:
+      forwarder_listen_interfaces: {type: 'list[str]', description: "Configured DNS forwarder interface devices, independently of Unbound bindings."}
+      unbound_enabled:
+        type: bool
+        description: Explicit Unbound enable flag.
+      dnsmasq_enabled:
+        type: bool
+        description: Explicit DNS forwarder enable flag.
+      listen_interfaces:
+        type: list[str]
+        description: Configured resolver device names or explicit all token; empty means
+          no binding was reported.
+      records:
+        type: list[ConfiguredDnsRecord]
+        description: Configured host overrides, aliases and supported custom A/AAAA
+          local-data records.
+      domain_overrides:
+        type: list[DnsForwardZone]
+        description: Configured domain-specific forwarding targets.
+  ConfiguredDnsRecord:
+    description: A DNS record configured on the containing DNS provider; its address
+      may belong to a different host or shared VIP.
+    fields:
+      name:
+        type: str
+        description: Exact normalized configured DNS name.
+      record_type:
+        type: str
+        description: Configured DNS record type.
+      value:
+        type: str
+        description: Configured DNS record value.
+      origin:
+        type: str
+        description: Source section, host_override or custom_options.
+      description:
+        type: str
+        description: Operator description.
+      redirect_zone:
+        type: bool
+        description: True when the custom name is in a redirect local-zone; not an inferred
+          wildcard owner.
+  DnsForwardZone:
+    description: Configured DNS forwarding rule, independent of a successful lookup.
+    fields:
+      domain:
+        type: str
+        description: Configured domain suffix.
+      server:
+        type: str
+        description: Configured forwarding endpoint, retaining port/syntax when present.
+      tls_hostname:
+        type: str
+        description: Configured TLS verification name.
+      description:
+        type: str
+        description: Operator description.
+  NtpConfiguration:
+    description: NTP service configuration; enablement and listeners do not establish
+      runtime health.
+    fields:
+      enabled:
+        type: bool
+        description: Explicit enable flag when reported; absent remains unknown.
+      listen_interfaces:
+        type: list[str]
+        description: Configured interface devices or all token.
+      servers:
+        type: list[str]
+        description: Configured upstream time servers.
+      preferred_servers:
+        type: list[str]
+        description: Configured preference values.
+      pool_servers:
+        type: list[str]
+        description: Configured pool values.
+      orphan_mode:
+        type: str
+        description: Configured orphan mode.
+  ProxyConfiguration:
+    description: Configured HAProxy service frontends, pools and DNS resolver endpoints.
+    fields:
+      enabled:
+        type: bool
+        description: Configured enable flag.
+      carp_device:
+        type: str
+        description: Reported CARP binding.
+      frontends:
+        type: list[ProxyFrontend]
+        description: Configured frontends.
+      pools:
+        type: list[ProxyPool]
+        description: Configured backend pools.
+      resolvers:
+        type: list[ProxyResolver]
+        description: Configured DNS resolvers used by HAProxy.
+  ProxyFrontend:
+    description: Configured frontend and exact backend pool reference.
+    fields:
+      name:
+        type: str
+        description: Configured frontend name.
+      status:
+        type: str
+        description: Configured status, not a health observation.
+      mode:
+        type: str
+        description: Configured proxy mode.
+      listeners:
+        type: list[ProxyEndpoint]
+        description: Configured listener addresses and ports.
+      default_pool:
+        type: str
+        description: Exact configured default pool name.
+      primary_frontend:
+        type: str
+        description: Reported primary frontend reference.
+  ProxyPool:
+    description: Configured backend pool and endpoint members.
+    fields:
+      name:
+        type: str
+        description: Configured pool name.
+      balance:
+        type: str
+        description: Configured balancing algorithm.
+      health_check:
+        type: str
+        description: Configured check mode.
+      servers:
+        type: list[ProxyEndpoint]
+        description: Configured backend endpoints; names do not prove hardware identity.
+  ProxyEndpoint:
+    description: Configured proxy endpoint, allowing explicit addresses, hostnames or
+      source-specific bind tokens.
+    fields:
+      name:
+        type: str
+        description: Configured endpoint name.
+      address:
+        type: str
+        description: Reported endpoint address or host name.
+      port:
+        type: int
+        description: Reported endpoint port.
+        range:
+        - 1
+        - 65535
+      status:
+        type: str
+        description: Configured endpoint status.
+  ProxyResolver:
+    description: Configured HAProxy DNS resolver endpoint.
+    fields:
+      name:
+        type: str
+        description: Configured resolver name.
+      address:
+        type: str
+        description: Configured resolver endpoint.
+      port:
+        type: int
+        description: Configured resolver port.
+        range:
+        - 1
+        - 65535
+  FirewallConfiguration:
+    description: Firewall rules, outbound NAT and aliases from configuration; not a
+      complete live ruleset.
+    fields:
+      rules:
+        type: list[FirewallRule]
+        description: Configured filter rules in source order.
+      outbound_mode:
+        type: str
+        description: Configured outbound NAT mode.
+      outbound_nat:
+        type: list[OutboundNatRule]
+        description: Configured explicit outbound NAT rules in source order.
+      aliases:
+        type: list[NetworkAlias]
+        description: Configured firewall/network aliases.
+  FirewallRule:
+    description: Configured filter rule, preserving negation and symbolic network references.
+    fields:
+      id:
+        type: str
+        description: Configured rule identifier/tracker.
+      action:
+        type: str
+        description: Configured action.
+      interface:
+        type: str
+        description: Configured interface expression.
+      protocol:
+        type: str
+        description: Configured transport protocol.
+      ip_version:
+        type: str
+        description: Configured address family.
+      source:
+        type: str
+        description: Source address, alias, interface network or any token.
+      source_port:
+        type: str
+        description: Configured source port expression.
+      source_negated:
+        type: bool
+        description: Configured source negation flag.
+      destination:
+        type: str
+        description: Destination address, alias, interface network or any token.
+      destination_port:
+        type: str
+        description: Configured destination port expression.
+      destination_negated:
+        type: bool
+        description: Configured destination negation flag.
+      description:
+        type: str
+        description: Operator description.
+      disabled:
+        type: bool
+        description: Configured disabled flag.
+  OutboundNatRule:
+    description: Configured outbound NAT rule; generated and runtime rules are separate
+      evidence.
+    fields:
+      source_negated: {type: bool, description: "Configured source negation flag."}
+      destination_negated: {type: bool, description: "Configured destination negation flag."}
+      interface:
+        type: str
+        description: Configured interface.
+      source:
+        type: str
+        description: Configured source expression.
+      destination:
+        type: str
+        description: Configured destination expression.
+      target:
+        type: str
+        description: Configured translation target.
+      description:
+        type: str
+        description: Operator description.
+      disabled:
+        type: bool
+        description: Configured disabled flag.
+  NetworkAlias:
+    description: Configured firewall alias, not an alias of the provider Host identity.
+    fields:
+      name:
+        type: str
+        description: Configured alias name.
+      type:
+        type: str
+        description: Configured alias type.
+      values:
+        type: list[str]
+        description: Configured member expressions.
+      description:
+        type: str
+        description: Operator description.

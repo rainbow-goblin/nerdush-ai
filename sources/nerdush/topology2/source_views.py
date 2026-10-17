@@ -56,7 +56,7 @@ def origins_mapping(origins):
 def observations(snapshot):
     """Rebuild BranchObservation views from patches, without a retained second table."""
     result = {}
-    for host in snapshot.hosts.values():
+    for host in [*snapshot.hosts.values(), *snapshot.monitoring_targets.values()]:
         for source, evidence in host.sources.items():
             for branch, coverage in evidence.coverage.items():
                 value = evidence.patch

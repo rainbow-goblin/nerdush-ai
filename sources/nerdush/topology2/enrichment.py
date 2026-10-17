@@ -490,6 +490,53 @@ class EnrichmentPass:
         """Stage source observations for publication into source-owned records."""
         from .extensions import retain
         from .records import from_mapping
+        from .class_factory import factory_for
+        factory = factory_for(self.declaration)
+        registered = {host.name for host in snapshot.hosts.values()}
+        # Configuration remains useful before hardware identity is available.
+        # Reuse the unresolved-target population instead of fabricating a Host
+        # from a hostname, configured VIP or DNS answer.
+        for name, target in self.selected.items():
+            previous = self.previous.monitoring_targets.get(name) if self.previous else None
+            if name in registered or not (any(key[0] == name for key in self.extension_captures)
+                    or previous and any(source in previous.sources for source in self.policy.source_priority)):
+                continue
+            pending = snapshot.monitoring_targets.get(name)
+            if pending is None:
+                pending = from_mapping(factory.classes["MonitoringTarget"], {
+                    "name": name, "criticality": target.criticality, "platform": target.platform,
+                    "reported_checkmk_address": target.address, "object_role": "unresolved_asset"})
+                snapshot.monitoring_targets[name] = pending
+            for source in self.policy.source_priority:
+                current = self.extension_captures.get((name, source))
+                old = previous.sources.get(source) if previous else None
+                raw = retain(current, to_mapping(old.raw) if old and old.raw else None, self.declaration)
+                paths = {path for owner, origin, path in [*self.observations, *self.previous_observations]
+                         if owner == name and origin == source}
+                observations = [item for path in paths if (item := self._source(name, source, path)) is not None]
+                if not raw and not observations:
+                    continue
+                patch, coverage = {}, {}
+                from .enrichment_projection import put_path
+                for item in observations:
+                    if item.state in {"ok", "partial"} and item.value and not item.coverage_only:
+                        if item.path:
+                            put_path(patch, item.path, item.value)
+                        else:
+                            patch.update(item.value)
+                    coverage[item.path or "$host"] = {"observed_at": item.observed_at,
+                        "attempted_at": item.attempted_at, "complete": item.complete,
+                        "state": item.state, "issues": item.issues, "origins": item.origins}
+                evidence = {"patch": patch, "coverage": coverage,
+                    "metadata": self.source_states.get((name, source), to_mapping(old.metadata) if old else {})}
+                if raw:
+                    evidence["raw"] = raw
+                pending.sources[source] = from_mapping(factory.classes["SourceEvidence"], evidence)
+            for branch in ("network", "services"):
+                selected = self.compose(name, Fragment(asset="", path=branch, state="absent",
+                    function="unresolved_configuration", observed_at=now()))
+                if selected.value is not None:
+                    setattr(pending, branch, factory.branch(branch, selected.value))
         for asset, host in snapshot.hosts.items():
             previous = self.previous.hosts.get(asset) if self.previous and host.name not in self.replaced_hosts else None
             for source in self.policy.source_priority:
@@ -536,6 +583,9 @@ class GraphEnricher:
         """Read source standard once; do no network work in container construction."""
         self.settings, self.declaration = settings, declaration
         self.standard = load_standard(settings.enrichment.standard_file, declaration)
+        platforms = declaration.kinds["Host"]["fields"]["platform"]["values"]
+        if any(platform not in platforms for platform in settings.inventory_platforms.values()):
+            raise ValueError("inventory_platforms contains an undeclared platform")
         from .collector_registry import CollectorRegistry
         self.registry = CollectorRegistry(self.standard)
         self.policy = self.registry.configure(settings)

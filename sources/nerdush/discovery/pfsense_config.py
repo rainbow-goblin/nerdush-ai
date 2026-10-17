@@ -157,6 +157,17 @@ def _enabled(value: str) -> bool:
     return str(value).strip().lower() not in {"", "0", "false", "off", "disabled"}
 
 
+def _flag(element: ET.Element | None, path: str) -> bool:
+    """Read pfSense presence flags without treating explicit false text as true."""
+    node = element.find(path) if element is not None else None
+    return node is not None and (not (node.text or "").strip() or _enabled(node.text))
+
+
+def _names(value: str) -> list[str]:
+    """Split configured interface/server lists while preserving their source order."""
+    return list(dict.fromkeys(part for part in re.split(r"[\s,;]+", value) if part))
+
+
 # Produce safe ip for discovery observations.
 def _safe_ip(value: str) -> str | None:
     try:
@@ -223,9 +234,10 @@ def parse_pfsense_config(
                 "device": _text(item, "if"),
                 "address": _text(item, "ipaddr") or None,
                 "prefix": _text(item, "subnet") or None,
+                "ipv6_address": _text(item, "ipaddrv6") or None,
+                "ipv6_prefix": _text(item, "subnetv6") or None,
                 "gateway": _text(item, "gateway") or None,
-                "enabled": item.find("enable") is not None
-                or item.tag in {"wan", "lan"},
+                "enabled": _flag(item, "enable") or item.tag in {"wan", "lan"},
             }
         )
 
@@ -236,7 +248,8 @@ def parse_pfsense_config(
             "address": _text(item, "gateway") or None,
             "monitor": _text(item, "monitor") or None,
             "description": _text(item, "descr") or None,
-            "monitor_disabled": item.find("monitor_disable") is not None,
+            "monitor_disabled": _flag(item, "monitor_disable"),
+            "disabled": _flag(item, "disabled"),
         }
         for item in root.findall("gateways/gateway_item")
     ]
@@ -245,6 +258,7 @@ def parse_pfsense_config(
             "network": _text(item, "network"),
             "gateway": _text(item, "gateway"),
             "description": _text(item, "descr") or None,
+            "disabled": _flag(item, "disabled"),
         }
         for item in root.findall("staticroutes/route")
     ]
@@ -256,6 +270,8 @@ def parse_pfsense_config(
             "interface": _text(item, "interface"),
             "vhid": _text(item, "vhid") or None,
             "description": _text(item, "descr") or None,
+            "advbase": _text(item, "advbase") or None,
+            "advskew": _text(item, "advskew") or None,
         }
         for item in root.findall("virtualip/vip")
     ]
@@ -265,9 +281,10 @@ def parse_pfsense_config(
         child.tag.removeprefix("synchronize")
         for child in (list(ha) if ha is not None else [])
         if child.tag.startswith("synchronize") and child.tag not in {"synchronizetoip"}
+        and _flag(ha, child.tag)
     ]
     high_availability = {
-        "pfsync_enabled": (ha is not None and ha.find("pfsyncenabled") is not None),
+        "pfsync_enabled": _flag(ha, "pfsyncenabled"),
         "pfsync_interface": _text(ha, "pfsyncinterface") or None,
         "pfsync_peer": _text(ha, "pfsyncpeerip") or None,
         "config_sync_peer": _text(ha, "synchronizetoip") or None,
@@ -275,16 +292,17 @@ def parse_pfsense_config(
     }
 
     host_records = []
-    for item in root.findall("unbound/hosts"):
+    for item in [*root.findall("unbound/hosts"), *root.findall("dnsmasq/hosts")]:
         host, domain = _text(item, "host"), _text(item, "domain")
         fqdn = ".".join(part for part in (host, domain) if part).rstrip(".")
         host_records.append(
             {
                 "name": fqdn,
                 "address": _text(item, "ip"),
+                "addresses": _names(_text(item, "ip")),
                 "description": _text(item, "descr") or None,
                 "aliases": [
-                    _text(alias, "host")
+                    ".".join(part for part in (_text(alias, "host"), _text(alias, "domain") or domain) if part).rstrip(".")
                     for alias in item.findall("aliases/item")
                     if _text(alias, "host")
                 ],
@@ -297,7 +315,7 @@ def parse_pfsense_config(
             "tls_hostname": _text(item, "tls_hostname") or None,
             "description": _text(item, "descr") or None,
         }
-        for item in root.findall("unbound/domainoverrides")
+        for item in [*root.findall("unbound/domainoverrides"), *root.findall("dnsmasq/domainoverrides")]
     ]
     custom_options = _decode_custom_options(
         _text(root.find("unbound"), "custom_options")
@@ -317,7 +335,10 @@ def parse_pfsense_config(
     ]
     dns = {
         "system_servers": system["dns_servers"],
-        "unbound_enabled": root.find("unbound") is not None,
+        "unbound_enabled": _flag(root, "unbound/enable"),
+        "dnsmasq_enabled": _flag(root, "dnsmasq/enable"),
+        "listen_interfaces": _names(_text(root, "unbound/active_interface")),
+        "forwarder_listen_interfaces": _names(_text(root, "dnsmasq/interface")),
         "host_records": host_records,
         "domain_overrides": domain_overrides,
         "custom_records": custom_records,
@@ -326,8 +347,11 @@ def parse_pfsense_config(
     ntpd = root.find("ntpd")
     preferred = [part for part in re.split(r"[\s,]+", _text(ntpd, "prefer")) if part]
     pools = [part for part in re.split(r"[\s,]+", _text(ntpd, "ispool")) if part]
+    time_servers = _names(_text(root, "system/timeservers"))
     ntp = {
-        "enabled": ntpd is not None and ntpd.find("enable") is not None,
+        "enabled": _flag(ntpd, "enable") if ntpd is not None and ntpd.find("enable") is not None else None,
+        "listen_interfaces": _names(_text(ntpd, "interface")),
+        "servers": time_servers,
         "preferred_servers": preferred,
         "pool_servers": pools,
         "orphan_mode": _text(ntpd, "orphan") or None,
@@ -373,13 +397,13 @@ def parse_pfsense_config(
         {
             "name": _text(item, "name"),
             "address": _text(item, "server"),
-            "port": int(_text(item, "port") or 53),
+            "port": _endpoint("", _text(item, "port") or "53")["port"],
         }
         for item in root.findall("installedpackages/haproxy/dns_resolvers/item")
     ]
     haproxy_root = root.find("installedpackages/haproxy")
     haproxy = {
-        "enabled": haproxy_root is not None and haproxy_root.find("enable") is not None,
+        "enabled": _flag(haproxy_root, "enable"),
         "carp_device": _text(haproxy_root, "carpdev") or None,
         "frontends": frontends,
         "pools": haproxy_pools,
@@ -391,11 +415,9 @@ def parse_pfsense_config(
         rules.append(
             {
                 "id": _text(item, "id") or _text(item, "tracker") or None,
-                "action": _text(item, "type") or "pass",
+                "action": _text(item, "type") or None,
                 "interface": _text(item, "interface") or None,
-                "protocol": _text(item, "protocol")
-                or _text(item, "ipprotocol")
-                or None,
+                "protocol": _text(item, "protocol") or None,
                 "source": _text(item, "source/address")
                 or _text(item, "source/network")
                 or "any",
@@ -403,14 +425,18 @@ def parse_pfsense_config(
                 or _text(item, "destination/network")
                 or "any",
                 "destination_port": _text(item, "destination/port") or None,
+                "source_port": _text(item, "source/port") or None,
+                "source_negated": _flag(item, "source/not"),
+                "destination_negated": _flag(item, "destination/not"),
+                "ip_version": _text(item, "ipprotocol") or None,
                 "description": _text(item, "descr") or None,
-                "disabled": item.find("disabled") is not None,
+                "disabled": _flag(item, "disabled"),
             }
         )
     firewall = {
         "summary": {
             "total": len(rules),
-            "by_action": dict(Counter(rule["action"] for rule in rules)),
+            "by_action": dict(Counter(rule["action"] or "unknown" for rule in rules)),
             "by_interface": dict(
                 Counter(rule["interface"] or "unknown" for rule in rules)
             ),
@@ -423,11 +449,13 @@ def parse_pfsense_config(
         outbound_rules.append(
             {
                 "interface": _text(item, "interface") or None,
-                "source": _text(item, "source/network") or "any",
-                "destination": _text(item, "destination/network") or "any",
+                "source": _text(item, "source/address") or _text(item, "source/network") or "any",
+                "destination": _text(item, "destination/address") or _text(item, "destination/network") or "any",
                 "target": _text(item, "target") or None,
+                "source_negated": _flag(item, "source/not"),
+                "destination_negated": _flag(item, "destination/not"),
                 "description": _text(item, "descr") or None,
-                "disabled": item.find("disabled") is not None,
+                "disabled": _flag(item, "disabled"),
             }
         )
     nat = {
@@ -494,6 +522,12 @@ def parse_pfsense_config(
             "config_sha256": digest,
             "observed_at": observed,
             "raw_config_stored": False,
+            "configured_services": [name for name, present in (
+                ("dns", root.find("unbound") is not None or root.find("dnsmasq") is not None),
+                ("ntp", ntpd is not None or bool(time_servers)),
+                ("haproxy", haproxy_root is not None),
+                ("firewall", root.find("filter") is not None or root.find("nat") is not None),
+            ) if present],
         },
         "summary": summary,
         "system": system,
