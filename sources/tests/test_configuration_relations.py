@@ -134,3 +134,25 @@ def test_transport_failure_uses_safe_specific_diagnosis(settings, monkeypatch, t
             settings=settings.topology, timeout_seconds=5, max_output_bytes=4096)
     assert error.value.safe_reason == 'pfsense_scp_authentication_failed'
     assert 'secret-private-material' not in str(error.value)
+
+
+def test_ordinary_dns_table_keeps_metadata_retained_without_empty_disclosures(settings):
+    """A useful compact view does not expose timestamp/expiry/owner-only details."""
+    from nerdush.presentation.answer import render_answer
+    from test_presentation import Results
+    rows = [{'host': 'node1', 'name': f'node1-{i}.example', 'addresses': ['192.0.2.1'],
+             'observed_at': '2026-10-17T02:52:54+00:00', 'expires_at': '2026-10-17T03:52:54+00:00',
+             'complete': True} for i in range(2)]
+    service = Results(rows)
+    draft = settings.agent.interface_standard.normalize_answer({
+        'content': {}, 'presentation': {'kind': 'table', 'purpose': 'list', 'include_rows': True,
+        'result_refs': ['result'], 'show_references': True, 'columns': [
+            {'key': 'name', 'label': 'DNS name'}, {'key': 'addresses', 'label': 'Address'},
+            {'key': 'observed_at', 'label': 'Observed (UTC)'},
+            {'key': 'expires_at', 'label': 'Expires (UTC)'}, {'key': 'complete', 'label': 'Lookup complete'}]}})
+    answer = render_answer(draft, service, scope='turn', settings=settings.agent.presentation,
+        declaration=settings.agent.e0_declaration, language='en')
+    assert 'Observed (UTC)' not in answer and 'Expires (UTC)' not in answer
+    assert 'Lookup complete' not in answer
+    assert all(not table.detail_headers for table in answer.tables)
+    assert service.payload['rows'][0]['observed_at'] == rows[0]['observed_at']

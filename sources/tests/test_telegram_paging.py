@@ -224,7 +224,7 @@ def test_stale_and_cross_user_buttons_do_not_read_new_result():
         )
         message.reply_text.reset_mock()
         await reply_page_callback(update, context)
-        assert message.reply_text.await_count == 1
+        assert message.reply_text.await_count == 0
         update.callback_query.edit_message_reply_markup.assert_awaited_once_with(
             reply_markup=None
         )
@@ -681,3 +681,25 @@ def test_narrow_table_keeps_all_meaningful_columns_despite_the_wide_table_limit(
     output = "\n".join(page.text for page in reply.pages(None))
     assert "A" in output and "B" in output and "C" in output
 
+
+
+async def test_switch_view_removes_previous_delivered_view_only_after_replacement():
+    """Successful view replacement keeps the row cursor and retires old messages."""
+    message, update, context, container, runtime = environment()
+    counter = iter(range(100, 200))
+    async def send(*args, **kwargs):
+        return SimpleNamespace(message_id=next(counter))
+    message.reply_text = AsyncMock(side_effect=send)
+    bot = SimpleNamespace(delete_message=AsyncMock())
+    message.get_bot = lambda: bot
+    await _deliver_reply(update, context=context, container=container, text=table(4))
+    pending = runtime.pending_reply("telegram:123:0:456")
+    old_ids = list(pending.view_message_ids)
+    old_notice = pending.notice_message_id
+    assert old_ids and old_notice
+    await _continue_reply(update, context, "blocks", token=pending.token)
+    assert pending.shown == 4 and pending.remaining == 0
+    assert {call.kwargs["message_id"] for call in bot.delete_message.await_args_list} == {*old_ids, old_notice}
+    count = message.reply_text.await_count
+    await _continue_reply(update, context, "blocks", token=pending.token)
+    assert message.reply_text.await_count == count
