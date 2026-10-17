@@ -198,6 +198,7 @@ def reference_is_current(host, value, connection_address=None):
     if value not in dns_names or value in fresh_names(host):
         return True
     base = [host.asset, host.name, *(host.aliases or ()), connection_address or "", host.reported_checkmk_address or ""]
+    base.extend(name for names in reported_address_names(host).values() for name in names)
     return value in {name.strip().casefold().rstrip(".") for name in base}
 
 
@@ -232,14 +233,30 @@ def project_address_names(host, previous=()):
                         if address in binding.addresses and epoch_time(binding.expires_at) > time.time()}
             names = (set(record.dns_names or []) - set(previous) - set(host.dns_names)) | reported.get(address, set()) | set(bindings)
             addresses[address] = replace(record, dns_names=sorted(names))
+            branch = host.resolution.branches.setdefault("network.interfaces", ResolutionBranch(origins={}))
+            path = f"{key}.addresses.{address}.dns_names"
+            original = branch.origins.get(path)
+            inherited = []
+            if reported.get(address):
+                ancestor = path
+                while original is None and ancestor:
+                    ancestor = ancestor.rpartition('.')[0]
+                    original = branch.origins.get(ancestor)
+                if original:
+                    inherited = [origin for origin in original.contributors or [original] if origin.source != "dns"]
             if bindings:
-                branch = host.resolution.branches.setdefault("network.interfaces", ResolutionBranch(origins={}))
-                branch.origins[f"{key}.addresses.{address}.dns_names"] = from_mapping(SourceOrigin, {
+                origin = from_mapping(SourceOrigin, {
                     "source": "dns", "observed_at": min(binding.observed_at for binding in bindings.values()),
                     "attempted_at": min(binding.observed_at for binding in bindings.values()),
                     "state": "ok" if all(binding.complete for binding in bindings.values()) else "partial",
                     "freshness_max_age_seconds": max(0, min(epoch_time(binding.expires_at) for binding in bindings.values())
                                                        - min(epoch_time(binding.observed_at) for binding in bindings.values()))})
+                branch.origins[path] = replace(origin, contributors=[*inherited, origin]) if inherited else origin
+            elif original and original.source == "dns":
+                if inherited:
+                    branch.origins[path] = replace(inherited[0], contributors=inherited)
+                else:
+                    branch.origins.pop(path, None)
         interfaces[key] = replace(interface, addresses=addresses)
     host.network = replace(host.network, interfaces=interfaces)
 

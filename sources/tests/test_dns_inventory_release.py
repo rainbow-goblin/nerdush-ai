@@ -18,9 +18,9 @@ from nerdush.dns_resolution import iso_time
 from nerdush.presentation.answer import render_answer
 from nerdush.telegram.paging import PendingReply
 from nerdush.topology2.catalogue import default_catalogue
-from nerdush.topology2.dns_enrichment import enrich, project_address_names
+from nerdush.topology2.dns_enrichment import enrich, project_address_names, reference_is_current
 from nerdush.topology2.merge import reindex
-from nerdush.topology2.records import DnsNameBinding, Host, Interface, from_mapping
+from nerdush.topology2.records import DnsNameBinding, Host, Interface, ResolutionBranch, SourceEvidence, SourceOrigin, from_mapping
 from test_dns_resolution import graph, service
 from test_graph_enrichment_provenance import engine, settings as settings
 from test_topology2_semantic import asset, host as host_record
@@ -127,6 +127,33 @@ async def test_interface_names_match_host_bindings_with_sources_and_ttl_preserve
     assert 'cpb-stor' not in snapshot.by_name
     project_address_names(host)
     assert host.network.interfaces['eno1'].addresses['192.168.55.167'].dns_names == []
+
+
+def test_reported_address_names_keep_their_origin_and_identity_after_dns_expires(monkeypatch):
+    snapshot = graph()
+    host = snapshot.hosts[asset(4)]
+    host.network = replace(host.network, interfaces={'eno1': from_mapping(Interface, {
+        'name': 'eno1', 'addresses': {'192.168.55.167': {'prefix': 22, 'dns_names': ['reported.example']}}})})
+    host.sources['check_mk'] = from_mapping(SourceEvidence, {'patch': {'network': {'interfaces': {
+        'eno1': {'name': 'eno1', 'addresses': {'192.168.55.167': {'prefix': 22, 'dns_names': ['reported.example']}}}}}}})
+    original = from_mapping(SourceOrigin, {'source': 'check_mk', 'observed_at': '2000-01-01T00:00:00+00:00'})
+    path = 'eno1.addresses.192.168.55.167.dns_names'
+    host.resolution.branches['network.interfaces'] = ResolutionBranch(origins={path: original})
+    expires = time.time() + 120
+    host.dns_names = {name: from_mapping(DnsNameBinding, {
+        'addresses': ['192.168.55.167'], 'lookup_keys': [], 'observed_at': iso_time(),
+        'expires_at': iso_time(expires), 'complete': True}) for name in ('reported.example', 'dns-only.example')}
+    before = deepcopy(host.sources)
+    project_address_names(host)
+    assert {origin.source for origin in host.resolution.branches['network.interfaces'].origins[path].contributors} == {'check_mk', 'dns'}
+    monkeypatch.setattr('nerdush.topology2.dns_enrichment.time.time', lambda: expires + 1)
+    reindex(snapshot)
+    assert reference_is_current(host, 'reported.example')
+    assert not reference_is_current(host, 'dns-only.example')
+    project_address_names(host)
+    assert host.network.interfaces['eno1'].addresses['192.168.55.167'].dns_names == ['reported.example']
+    assert host.resolution.branches['network.interfaces'].origins[path].observed_at == original.observed_at
+    assert host.sources == before
 
 
 async def test_prompt_dns_examples_execute_and_collection_metadata_survives_reuse(settings):
