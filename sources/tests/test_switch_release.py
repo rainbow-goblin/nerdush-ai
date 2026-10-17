@@ -107,6 +107,23 @@ def test_repeated_observations_preserve_paired_endpoints_once_per_port(environme
     assert result["rows"] == [{"key": "a", "port": "a", "neighbors": [{"host": "beta", "port": "b"}]}]
 
 
+def test_documented_switch_projection_preserves_same_name_remote_port_identities(environment):
+    from pathlib import Path
+    import yaml
+    first, second, _ = environment[2].hosts.values()
+    first.hardware.ports = {"a": Port(name="a", kind="physical", oper_status="up", lldp_neighbors=[
+        LldpNeighbor(system="beta", port="b1"), LldpNeighbor(system="beta", port="b2")])}
+    second.hardware.ports = {"b1": Port(name="same"), "b2": Port(name="same")}
+    guide = yaml.safe_load((Path(__file__).parents[1] / 'YAML/prompts/e0_contract.yml').read_text())
+    query = next(line.split(': ', 1)[1] for line in guide['tools']['query_infrastructure']['description'].splitlines()
+                 if line.startswith('Example active switch ports:'))
+    result = evaluate(environment, query, {'host': 'alpha'})
+    assert len(result['rows']) == 1
+    peers = result['rows'][0]['neighbors']
+    assert len(peers) == 2 and {peer['port_key'] for peer in peers} == {'b1', 'b2'}
+    assert {peer['port'] for peer in peers} == {'same'}
+
+
 def test_aggregated_peer_pairs_do_not_multiply_the_selected_port(settings):
     payload = {"rows": [{"port": "a", "neighbors": [{"host": "beta", "port": "b"},
                                                        {"host": "gamma", "port": "c"}]}],
