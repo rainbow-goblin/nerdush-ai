@@ -67,7 +67,10 @@ def _visible(
         if (not show_references and isinstance(value.get("label"), str)
                 and isinstance(value.get("properties"), dict)
                 and set(value) <= {"label", "key", "properties"}):
-            return _visible(value["properties"], show_references, formats)
+            properties = dict(value["properties"])
+            if value.get("key") is not None and not _reference(value["key"]):
+                properties.setdefault("key", value["key"])
+            return _visible(properties, show_references, formats)
         return {
             (
                 formats.render("answers.reference_item", number=index)
@@ -326,7 +329,7 @@ def _monitoring_rows(rows: list[dict], columns: list[object]) -> list[dict] | No
     return records
 
 
-def _expand_record_collection(rows, columns, values):
+def _expand_record_collection(rows, columns, values, presentation):
     """Display one selected collection as object rows, never as a clipped cell.
 
     Multiple independent collections are deliberately not multiplied: that
@@ -340,18 +343,42 @@ def _expand_record_collection(rows, columns, values):
         return rows,columns
     column=candidates[0]
     expanded=[]
+    kinds = {item.get("label") for row in rows for item in row.get(column.key) or []}
+    kind = next(iter(kinds)) if len(kinds) == 1 else None
+    fields = values.settings.record_overviews.get(kind, []) if presentation.purpose != "details" and not presentation.preserve_columns else []
+    overview_keys = {field.path: ("$overview." if field.operation == "count" else "") + field.path for field in fields}
+    from nerdush.presentation.overview import _read
     for row in rows:
         items=row.get(column.key)
         if not items:
             expanded.append({key:value for key,value in row.items() if key!=column.key})
         for item in items or []:
-            item=_visible(item,False,values.formats)
+            original = item
+            # Envelope keys are collection identities, not optional references.
+            # Keep them even when the caller opts into technical references.
+            if isinstance(item.get("label"), str) and isinstance(item.get("properties"), dict):
+                item = {"key": item.get("key"), **item["properties"]}
+            else:
+                item = dict(item)
+            item = _visible(item, presentation.show_references, values.formats)
+            if fields:
+                item.update({overview_keys[field.path]: (len(value) if isinstance(value, (dict, list, tuple)) else None)
+                             if field.operation == "count" else value
+                             for field in fields for value in [_read(original, field.path)]})
             expanded.append({**{key:value for key,value in row.items() if key!=column.key},
                              **{column.key+'.'+key:value for key,value in item.items()}})
     keys=list(dict.fromkeys(key for row in expanded for key in row if key.startswith(column.key+'.')))
     children=_default_columns(keys,values.settings,values.language,values.column_type)
     for child in children:
         child.label=child.key.removeprefix(column.key+'.').replace('_',' ')
+        field = child.key.removeprefix(column.key + '.')
+        metadata = values.column_semantics.get(column.key, {})
+        values.column_semantics[child.key] = {**{key: metadata[key] for key in ('source_scope', 'owner_kinds') if key in metadata},
+                                            **metadata.get('record_fields', {}).get(field, {})}
+    if fields:
+        children = [values.column_type(key=column.key + '.' + overview_keys[field.path],
+                    label=field.labels.get(values.language, field.labels['en']),
+                    unit=field.unit, display_unit=field.display_unit) for field in fields]
     return expanded,[*columns[:columns.index(column)],*children,*columns[columns.index(column)+1:]]
 
 
@@ -590,7 +617,7 @@ def _result_has_gaps(result: dict) -> bool:
     return not result.get("query_complete", False)
 
 
-def _coverage_summary(result: dict, values: _Values, columns: list) -> list[str]:
+def _coverage_summary(result: dict, values: _Values, columns: list, *, details=False) -> list[str]:
     """Render assessed gaps once; previews and internal metadata are not user gaps."""
     coverage = result.get("coverage", {})
     lines = []
@@ -628,7 +655,7 @@ def _coverage_summary(result: dict, values: _Values, columns: list) -> list[str]
         notice("coverage_predicates", count=coverage.get("unknown_filters", 0))
     elif coverage.get("predicates") in {"partial", "unknown"}:
         notice("coverage_predicates_unknown")
-    for problem in result.get("issues", []):
+    for problem in result.get("issues", []) if details or values.formats.observation_display.get("show_source_diagnostics", False) else []:
         message = problem.get("message") or problem.get("reason") or problem.get("error") or problem.get("code")
         if message:
             notice("source_issue", source=problem.get("source", result.get("source", "query")), message=message)
@@ -735,7 +762,7 @@ def render_answer(
             )
             continue
         selected_refs.append(result.get("result_ref", reference))
-        values.column_semantics = result.get("column_semantics", {})
+        values.column_semantics = dict(result.get("column_semantics", {}))
         if (
             result.get("source") == "livestatus"
             and result.get("query_language") != "lql"
@@ -794,7 +821,14 @@ def render_answer(
             diagnostic_columns = set(values.formats.table_rendering.diagnostic_columns) if presentation.purpose != "details" and not presentation.preserve_columns else set()
             meaningful = [column for column in columns if column.key not in diagnostic_columns]
             columns = meaningful or columns
-            rows, columns = _expand_record_collection(rows, columns, values)
+            rows, columns = _expand_record_collection(rows, columns, values, presentation)
+            # Expanding a record introduces child fields after the top-level
+            # selection. Apply the same policy to their declared field names.
+            def is_diagnostic(key):
+                return values.column_semantics.get(key, {}).get('field', key.rsplit('.', 1)[-1]) in diagnostic_columns
+            meaningful = [column for column in columns if not is_diagnostic(column.key)]
+            columns = meaningful or columns
+            full_view = rows
             columns = _display_columns(
                 columns, rows, presentation.show_references
             )
@@ -858,11 +892,10 @@ def render_answer(
             elif rows:
                 # Primary columns do not restrict the retained Details view.
                 # No additional model request or acquisition is needed.
-                full_view = record_view(result.get("rows", []), result.get("column_semantics", {}))[0]
                 full_keys = list(dict.fromkeys(key for row in full_view for key in row))
                 if len(full_view) == len(rows) and set(full_keys) - {column.key for column in columns}:
                     supplementary_keys = [key for key in full_keys if key not in {column.key for column in columns}
-                                          and key not in diagnostic_columns
+                                          and not is_diagnostic(key)
                                           and not (values.formats.column_role(key) == "host"
                                               and len({str(row.get(key)) for row in full_view}) == 1)]
                     full_columns = _display_columns(_default_columns(supplementary_keys,
@@ -917,7 +950,9 @@ def render_answer(
             )
         # The source's coverage is always emitted, even if the model omits caveats.
         if _result_has_gaps(result) and values.formats.table_rendering.coverage_detail == "summary":
-            notes = _coverage_summary(result, values, presentation.result_columns.get(reference, presentation.columns))
+            notes = _coverage_summary(result, values, presentation.result_columns.get(reference, presentation.columns), details=presentation.purpose in {"details", "diagnosis"})
+            if not notes and result.get("issues"):
+                notes = [values.text[1]]
             if notes:
                 blocks.append(values.formats.separators["line"].join(notes))
         elif _result_has_gaps(result):

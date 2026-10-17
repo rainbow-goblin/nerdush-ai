@@ -19,6 +19,7 @@ def record_pages(records, *, chunk_size, formats):
     def fragments():
         """Bound both text length and native block count, repeating only the record title."""
         for headers, row in records:
+            row = [value.replace("<br>", "\n") for value in row]
             for text in render_mobile_table(headers, [row], formats=formats, chunk_size=chunk_size, preserve_columns=True):
                 lines = [line for line in text.splitlines() if line.strip()]
                 for start in range(1, max(2, len(lines)), 350):

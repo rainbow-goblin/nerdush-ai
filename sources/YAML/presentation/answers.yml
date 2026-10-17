@@ -298,6 +298,11 @@ value_labels:
 
 # Display-only overview projections. Explicit details keep the complete selected records.
 record_overviews:
+  DnsNameBinding:
+  - path: key
+    labels: {en: DNS name, ru: DNS-имя, he: שם DNS, es: Nombre DNS, pt: Nome DNS}
+  - path: addresses
+    labels: {en: IP addresses, ru: IP-адреса, he: כתובות IP, es: Direcciones IP, pt: Endereços IP}
   Hardware:
   - path: server.vendor
     labels:

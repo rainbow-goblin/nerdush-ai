@@ -1,0 +1,11 @@
+# Structured endpoints to scan in canonical inventory and normalized source
+# patches. Name/alias/IP seeds and captured fstab authorities are always kept.
+# Wildcards traverse map/list entries; leaf values retain their exact path.
+paths:
+  - network
+  - storage.mounts.*.source
+  - services.*.listen
+  - services.*.dns
+  - services.*.ntp
+  - services.*.proxy
+  - hardware.ports.*.lldp_neighbors

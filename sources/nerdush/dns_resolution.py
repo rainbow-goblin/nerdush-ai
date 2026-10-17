@@ -93,6 +93,20 @@ def cname_names(lookup):
     return names
 
 
+def negative_expiry(responses):
+    """RFC 2308 lifetime: min(SOA TTL, SOA minimum), bounded by any CNAME."""
+    lifetimes = []
+    for response in responses:
+        soa = [min(rrset.ttl, *(item.minimum for item in rrset))
+               for rrset in response.authority if rrset.rdtype == dns.rdatatype.SOA]
+        if not soa:
+            return None
+        lifetimes.extend(soa)
+        lifetimes.extend(rrset.ttl for rrset in response.answer
+                         if rrset.rdtype in {dns.rdatatype.CNAME, dns.rdatatype.DNAME})
+    return iso_time(time.time() + min(lifetimes)) if lifetimes else None
+
+
 class DnsResolutionService:
     def __init__(self, settings, network_settings, *, transport=None):
         self.settings = settings
@@ -120,10 +134,13 @@ class DnsResolutionService:
                          if kind in {"CNAME", "DNAME", "PTR", "NS"} else item.to_text())
                 rows.append({"owner": owner, "record_type": kind, "value": value,
                              "ttl_seconds": rrset.ttl, "expires_at": iso_time(time.time() + rrset.ttl)})
+        # dnspython uses MAX_TTL when a negative answer has no SOA. That is
+        # an unknown negative lifetime, not a cacheable answer until 2162.
+        expires_at = iso_time(answer.expiration) if answer.rrset is not None else negative_expiry([answer.response])
         return {"status": "ok" if answer.rrset is not None else "no_answer",
                 "canonical_name": answer.canonical_name.canonicalize().to_text(omit_final_dot=True),
                 "addresses": [str(item.address) for item in answer] if record_type in {"A", "AAAA"} else [],
-                "records": rows, "expires_at": iso_time(answer.expiration)}
+                "records": rows, "expires_at": expires_at}
 
     async def _lookup(self, server, name, kind, force):
         key = lookup_key(server, name, kind)
@@ -147,13 +164,8 @@ class DnsResolutionService:
                     result["records"] = result["records"][:self.settings.max_records_per_query]
                     result.update(complete=False, error="dns_record_limit")
             except dns.resolver.NXDOMAIN as exc:
-                ttl = 0
-                for response in exc.responses().values():
-                    for rrset in response.authority:
-                        if rrset.rdtype == dns.rdatatype.SOA:
-                            ttl = min(rrset.ttl, *(item.minimum for item in rrset))
                 result.update(status="nxdomain", observed_at=iso_time(), complete=True,
-                              expires_at=iso_time(time.time() + ttl))
+                              expires_at=negative_expiry(exc.responses().values()))
             except (dns.exception.Timeout, TimeoutError):
                 result.update(status="timeout", error="dns_query_timeout")
             except dns.resolver.NoNameservers as exc:
@@ -306,7 +318,7 @@ def retained_report(resolved):
         observed = lookup["observed_at"]
         contract["groups"][key] = Origin(evidence_id=key, source="dns", attempted_at=lookup["attempted_at"],
             collected_at=observed, source_observed_at=observed, acquisition="cache" if lookup["cached"] else "direct",
-            freshness_max_age_seconds=max(0, epoch_time(lookup["expires_at"]) - epoch_time(observed)) if observed else None,
+            freshness_max_age_seconds=max(0, epoch_time(lookup["expires_at"]) - epoch_time(observed)) if observed and lookup["expires_at"] else None,
             availability="present" if lookup["complete"] else "source_failed", reason=lookup["error"] or None).as_dict()
     contract["row_overrides"] = {str(index): {"evidence_ids": [key]} for index, key in enumerate(origins)}
     contract["assessments"] = assess_groups(contract["groups"])

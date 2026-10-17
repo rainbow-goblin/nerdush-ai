@@ -497,6 +497,16 @@ def build_indexes(snapshot, declaration, *, cancel=None):
                         if unspecified_address(value):
                             continue
                     assets = {scope.rows[row][1].host.asset for row in rows}
+                    if namespace == "by_name" and scope.kind == "Address" and path == "dns_names":
+                        # DNS-only aliases are indexed from Host.dns_names with
+                        # their TTL. Address display projections must not grant
+                        # permanent (or automatically shortened) aliases.
+                        from .dns_enrichment import reported_address_names
+                        assets = {scope.rows[row][1].host.asset for row in rows
+                                  if value not in scope.rows[row][1].host.dns_names
+                                  or value in reported_address_names(scope.rows[row][1].host).get(scope.rows[row][1].key, set())}
+                    if not assets:
+                        continue
                     references[namespace].setdefault(value, set()).update(assets)
                     if rule.get("short_names"):
                         references[namespace].setdefault(value.split(".")[0], set()).update(assets)

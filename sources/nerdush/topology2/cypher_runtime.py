@@ -1158,6 +1158,14 @@ class Executor:
                             if (metadata := self.graph.schema.kinds.get(node.kind, {}).get("fields", {}).get(key, {}).get("column_semantics", {})).get("record_kind"))
             if len(record_kinds) == 1:
                 semantics[label] = {"record_kind": next(iter(record_kinds))}
+            members = [item for frame in frames for item in (frame.values.get(label) or [])
+                       if isinstance(item, Node)] if all(frame.values.get(label) is None or isinstance(frame.values[label], list) for frame in frames) else []
+            if members and len({item.kind for item in members}) == 1 and all(
+                    isinstance(item, Node) for frame in frames for item in frame.values.get(label) or []):
+                kind = members[0].kind
+                semantics.setdefault(label, {}).update(collection_kind=kind,
+                    record_fields={key: {"kind": kind, "field": key, **spec.get("column_semantics", {})}
+                                   for key, spec in self.graph.schema.kinds[kind]["fields"].items()})
             declared = [frame.semantics.get(label, {}) for frame in frames]
             if declared and all(value == declared[0] for value in declared) and declared[0]:
                 semantics.setdefault(label, {}).update(declared[0])

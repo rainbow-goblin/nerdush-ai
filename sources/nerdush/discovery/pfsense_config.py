@@ -100,6 +100,7 @@ def _read_config_via_scp(
         command.extend([f"{target.user}@{target.host}:{source_path}", destination])
         environment = os.environ.copy()
         environment["LC_ALL"] = "C"
+        started = time.monotonic()
         try:
             if target.password:
                 _configure_askpass(Path(directory), target.password, environment)
@@ -111,17 +112,42 @@ def _read_config_via_scp(
                 env=environment,
                 check=False,
             )
+            detail = completed.stderr.decode("utf-8", errors="replace").casefold()
+            unsupported_sftp = any(text in detail for text in (
+                "subsystem request failed", "sftp-server: not found", "sftp-server: no such file"))
+            unsupported_sftp = unsupported_sftp and not any(text in detail for text in (
+                "permission denied", "host key verification failed", "remote host identification has changed"))
+            remaining = float(timeout_seconds) - (time.monotonic() - started)
+            if completed.returncode and unsupported_sftp and settings.pfsense_scp_legacy_fallback and remaining > 0:
+                completed = subprocess.run([command[0], "-O", *command[1:]],
+                    stdin=subprocess.DEVNULL, capture_output=True, timeout=remaining,
+                    env=environment, check=False)
         except subprocess.TimeoutExpired as exc:
             raise PfSenseAcquisitionError("pfsense_scp_timeout") from exc
         if completed.returncode != 0:
             detail = completed.stderr.decode("utf-8", errors="replace")[-500:]
-            failures = (("permission denied", "authentication_failed"),
+            failures = (
+                ("load key", "private_key_unusable"),
+                ("identity file", "private_key_unavailable"),
+                ("bad permissions", "private_key_permissions"),
+                ("no mutual signature algorithm", "signature_algorithm_mismatch"),
+                ("no matching host key type", "host_key_algorithm_mismatch"),
+                ("no matching key exchange method", "key_exchange_mismatch"),
+                ("subsystem request failed", "sftp_subsystem_unavailable"),
+                ("sftp-server: not found", "sftp_subsystem_unavailable"),
+                ("permission denied", "authentication_failed"),
                 ("host key verification failed", "host_key_verification_failed"),
                 ("remote host identification has changed", "host_key_changed"),
                 ("could not resolve hostname", "name_resolution_failed"),
                 ("connection refused", "connection_refused"), ("no route to host", "no_route_to_host"),
-                ("connection timed out", "timeout"), ("no such file", "configuration_file_missing"))
+                ("connection timed out", "timeout"), ("no such file", "configuration_file_missing"),
+                ("connection reset", "connection_reset"), ("connection closed", "connection_closed"))
             reason = next((code for text, code in failures if text in detail.casefold()), "transport_failed")
+            if reason == "authentication_failed":
+                if "remote open" in detail.casefold():
+                    reason = "configuration_permission_denied"
+                elif "dest open" in detail.casefold():
+                    reason = "destination_permission_denied"
             raise PfSenseAcquisitionError("pfsense_scp_" + reason)
         data = Path(destination).read_bytes()
         if len(data) > max_output_bytes:

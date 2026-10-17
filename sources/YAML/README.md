@@ -61,7 +61,7 @@ Release [1.0.93](../docs/releases/1.0.93.md) supports heterogeneous projections 
 shared preferred columns and exact `Presentation.result_columns`/`result_titles`
 keyed by selected references (key/value entries in the model transport). Scalar
 facts accept a projected alias only for singleton results. `presentation/answers.yml`
-configures `record_overviews` for any declared type: field paths, translated labels,
+configures `record_overviews` for any declared type: field paths (including a collection entry's virtual `key`), translated labels,
 optional byte units and retained collection counts. These projections are checked
 against the canonical schema at startup; source rows and metadata are unchanged.
 Since 1.1.05, the model interprets presentation instructions in context; request

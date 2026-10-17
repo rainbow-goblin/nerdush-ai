@@ -299,15 +299,16 @@ store.example:/export /mount nfs defaults 0 0
     assert "secret" not in json.dumps(rows) and "password" not in json.dumps(rows)
 
 
-def test_generic_reference_scan_includes_service_text_and_marks_discovery_bounds():
+def test_reference_policy_keeps_endpoints_and_excludes_unrelated_descriptions():
     snapshot = graph()
     from nerdush.topology2.records import Os, from_mapping
     snapshot.hosts[asset(2)].os = from_mapping(Os, {"description": "probe.example " + "x" * 2000})
     refs, issues = discover(snapshot, policy(max_reference_chars_per_host=1024))
-    assert "probe.example" in refs
+    assert "probe.example" not in refs
     assert "cpb-stor.evogrid.internal" in refs
     assert any(row["path"].startswith("storage.mounts.") for row in refs["cpb-stor.evogrid.internal"])
-    assert issues  # The bound is explicit rather than a fleet-completeness claim.
+    refs, issues = discover(snapshot, policy(max_reference_chars_per_host=1024, reference_paths=["os"]))
+    assert "probe.example" in refs and issues  # Explicit operator overrides retain bounds.
 
 
 async def test_model_dns_tool_retains_full_results_and_uses_declared_schema(settings):

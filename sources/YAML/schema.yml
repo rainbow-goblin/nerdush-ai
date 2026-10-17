@@ -1730,7 +1730,7 @@ kinds:
     description: "Properties of the IP address used as this map entry key."
     fields:
       prefix:     {type: int, required: true, range: [0, 128], description: "IP prefix length; valid bounds depend on the address family in the containing map key.", constructor_required: true}
-      dns_names:  {type: 'list[str]', required: true, description: "Reported DNS names associated with the containing address key."}
+      dns_names:  {type: 'list[str]', required: true, description: "Reported names plus current confirmed Host.dns_names bindings for this exact IP. Canonical DNS additions retain observation origins; source patches remain unchanged."}
 
   Route:
     description: "Normalized route with raw source values and validation issues."

@@ -149,6 +149,55 @@ def test_scp_uses_dedicated_strict_known_hosts_file(tmp_path: Path):
 
 
 # Regression case: scp timeout preserves bounded stderr detail.
+@pytest.mark.parametrize('message,reason', [
+    ('Load key /private/location: invalid format', 'private_key_unusable'),
+    ('No matching host key type found', 'host_key_algorithm_mismatch'),
+    ('subsystem request failed on channel 0', 'sftp_subsystem_unavailable'),
+    ('Connection closed by remote host', 'connection_closed'),
+    ('remote open /cf/conf/config.xml: Permission denied', 'configuration_permission_denied'),
+    ('Host key verification failed.', 'host_key_verification_failed'),
+])
+def test_scp_reports_specific_safe_failures_without_exposing_stderr(tmp_path, message, reason):
+    known = tmp_path / 'known_hosts'
+    known.write_text('trusted-key\n')
+    settings = TopologySettings(pfsense_known_hosts_path=str(known), pfsense_scp_legacy_fallback=False)
+    with patch('nerdush.discovery.pfsense_config.subprocess.run',
+               return_value=SimpleNamespace(returncode=1, stderr=message.encode())) as run:
+        with pytest.raises(RuntimeError) as error:
+            _read_config_via_scp(LinuxTarget('device', '192.0.2.10', user='root'), settings=settings,
+                                 timeout_seconds=10, max_output_bytes=4096)
+    assert str(error.value) == 'pfsense_scp_' + reason and run.call_count == 1
+
+
+@pytest.mark.parametrize('message,retries', [
+    ('subsystem request failed on channel 0\nConnection closed', True),
+    ('Connection closed by remote host', False),
+    ('Permission denied (publickey,password).', False),
+    ('Host key verification failed.', False),
+])
+def test_legacy_scp_retry_requires_explicit_unsupported_sftp_and_keeps_verification(tmp_path, message, retries):
+    known = tmp_path / 'known_hosts'
+    known.write_text('trusted-key\n')
+    settings = TopologySettings(pfsense_known_hosts_path=str(known))
+    def execute(command, **kwargs):
+        if '-O' in command:
+            assert kwargs['timeout'] <= 10
+            assert 'StrictHostKeyChecking=yes' in command
+            assert f'UserKnownHostsFile={known}' in command and 'BatchMode=yes' in command
+            Path(command[-1]).write_bytes(CONFIG)
+            return SimpleNamespace(returncode=0, stderr=b'')
+        return SimpleNamespace(returncode=1, stderr=message.encode())
+    with patch('nerdush.discovery.pfsense_config.subprocess.run', side_effect=execute) as run:
+        if retries:
+            assert _read_config_via_scp(LinuxTarget('device', '192.0.2.10', user='root'), settings=settings,
+                timeout_seconds=10, max_output_bytes=4_194_304) == CONFIG
+        else:
+            with pytest.raises(RuntimeError):
+                _read_config_via_scp(LinuxTarget('device', '192.0.2.10', user='root'), settings=settings,
+                    timeout_seconds=10, max_output_bytes=4_194_304)
+    assert run.call_count == (2 if retries else 1)
+
+
 def test_scp_timeout_preserves_safe_diagnosis(tmp_path: Path):
     known_hosts = tmp_path / "pfsense_known_hosts"
     known_hosts.write_text("trusted-host-key\n", encoding="utf-8")

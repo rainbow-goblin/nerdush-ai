@@ -39,6 +39,9 @@ def _properties(value):
 
 def _read(value, path):
     for part in path.split("."):
+        if part == "key" and isinstance(value, dict) and isinstance(value.get("label"), str) and isinstance(value.get("properties"), dict):
+            value = value["properties"].get("key", value.get("key"))
+            continue
         value = _properties(value)
         value = value.get(part) if isinstance(value, dict) else None
     return value
@@ -48,7 +51,7 @@ def _record(value, kind):
     """Resolve canonical and saved-result wrappers backed by typed query metadata."""
     while isinstance(value, dict) and isinstance(value.get("label"), str) and isinstance(value.get("properties"), dict):
         if value["label"] == kind:
-            return value["properties"]
+            return value
         value = value["properties"]
     return None
 
