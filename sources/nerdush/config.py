@@ -312,6 +312,11 @@ class NetworkDiscoverySettings(BaseModel):
         return self
 
 
+def _dns_reference_paths():
+    with (Path(__file__).resolve().parent.parent / "YAML/dns_references.yml").open(encoding="utf-8") as stream:
+        return yaml.safe_load(stream)["paths"]
+
+
 class DnsResolutionSettings(BaseModel):
     """Shared graph/tool DNS policy; inherited servers are explicit config entries."""
 
@@ -333,10 +338,13 @@ class DnsResolutionSettings(BaseModel):
     max_cache_ttl_seconds: int = Field(default=3600, ge=0, le=86400)
     max_reference_chars_per_host: int = Field(default=131072, ge=1024, le=1048576)
     max_references_per_host: int = Field(default=512, ge=1, le=8192)
+    reference_paths: list[str] = Field(default_factory=_dns_reference_paths)
 
     @model_validator(mode="after")
     def valid_resolvers(self):
         import ipaddress
+        if not self.reference_paths or any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.(?:[A-Za-z][A-Za-z0-9_]*|\*))*", path) for path in self.reference_paths):
+            raise ValueError("DNS reference paths must be dotted fields with optional wildcards")
         self.servers = list(dict.fromkeys(str(ipaddress.ip_address(value.strip())) for value in self.servers))
         if any(ipaddress.ip_address(value).is_unspecified or ipaddress.ip_address(value).is_multicast for value in self.servers):
             raise ValueError("DNS servers must be unicast IP addresses")
@@ -496,6 +504,7 @@ class TopologySettings(BaseModel):
         default=15.0, ge=1.0, le=120.0
     )
     pfsense_config_enabled: bool = True
+    pfsense_scp_legacy_fallback: bool = True
     pfsense_known_hosts_path: str = (
         "/opt/nerdush/bot/recipes/ssh_keys/pfsense_known_hosts"
     )

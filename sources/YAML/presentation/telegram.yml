@@ -872,6 +872,11 @@ table_rendering:
     - שרת
     - servidor
     identity:
+    - dns name
+    - dns-имя
+    - שם dns
+    - nombre dns
+    - nome dns
     - interface
     - port
     - card / interface

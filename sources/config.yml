@@ -170,6 +170,8 @@ dns_resolution:
   max_cache_ttl_seconds: 3600
   max_reference_chars_per_host: 1048576
   max_references_per_host: 8192
+  # Endpoint scanning defaults to YAML/dns_references.yml. Optional
+  # reference_paths overrides those paths; OS/hardware descriptions stay out.
 topology:
   bulk_inspection_concurrency: 4
   redis_prefix: nerdush:topology:v1
@@ -255,6 +257,8 @@ topology:
   # Hosts placed in the Git inventory [pfsense] group are collected over
   # direct read-only OpenSSH from /cf/conf/config.xml. Raw XML is never stored.
   pfsense_config_enabled: true
+  # Retry SCP protocol only if the server explicitly lacks an SFTP subsystem.
+  pfsense_scp_legacy_fallback: true
   pfsense_known_hosts_path: bot/recipes/ssh_keys/pfsense_known_hosts
   pfsense_config_timeout_seconds: 30
   pfsense_config_max_bytes: 4194304

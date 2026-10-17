@@ -53,6 +53,7 @@ def settings(monkeypatch, tmp_path):
     monkeypatch.setenv('NERDUSH_TELEGRAM_BOT_TOKEN', 'offline-pfsense-test')
     result = load_settings(Path(__file__).parents[1] / 'config.yml')
     result.topology.collectors = TopologyCollectorSettings(check_mk=True, pfsense_config=True)
+    result.topology.inventory_platforms = {'pf01': 'pfsense', 'pf02': 'pfsense', 'pf1.evogrid.internal': 'pfsense'}
     baseline = tmp_path / 'hosts'
     baseline.write_text('[managed]\n')
     result.topology.ansible_inventory_baseline = str(baseline)

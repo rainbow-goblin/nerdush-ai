@@ -276,7 +276,7 @@ def render_table(headers: list[str], rows: list[list[str]], *, start: int, total
         constants = dict(shared_fields)
         # These constants were established over the entire retained selection,
         # not over this page. Factoring them is lossless and avoids repetition.
-        context = [formats.render("answers.field", label=headers[i], value=value)
+        context = [formats.render("answers.field", label=headers[i], value=value.replace("<br>", "\n"))
                    for i,value in shared_fields]
         kept = [i for i in range(len(headers)) if i not in constants]
         if kept:
@@ -810,7 +810,7 @@ class PendingReply:
             if unit.table_title and (last_table != unit.table_id or last_owner != unit.shared_host):
                 context.append(("heading", unit.table_title))
             if last_table != unit.table_id or last_owner != unit.shared_host:
-                context.extend(("paragraph", self.formats.render("answers.inline_field", label=unit.headers[i], value=value))
+                context.extend(("paragraph", self.formats.render("answers.inline_field", label=unit.headers[i], value=value.replace("<br>", "\n")))
                                for i, value in unit.shared_fields if i in unit.context_columns)
             last_owner, last_table = unit.shared_host, unit.table_id
             if context:

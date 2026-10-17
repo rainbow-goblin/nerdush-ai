@@ -155,13 +155,27 @@ def discover(snapshot, settings):
                 for name in candidates(str(key)):
                     add(name, f"{path}.{key}")
                 walk(child, f"{path}.{key}", depth + 1)
-        # Canonical data first; source-owned typed raw data follows, without
-        # executing properties or exposing excluded source secrets.
-        for branch in ("storage", "network", "hardware", "services", "os"):
-            walk(getattr(host, branch, None), branch)
+        def selected(value, parts, path):
+            if not parts:
+                walk(value, path)
+                return
+            if value is None:
+                return
+            part, *rest = parts
+            if part == "*":
+                entries = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, (list, tuple)) else ()
+                for key, child in entries:
+                    selected(child, rest, f"{path}.{key}".strip("."))
+            else:
+                child = value.get(part) if isinstance(value, dict) else getattr(value, part, None) if is_dataclass(value) and part in {field.name for field in fields(value)} else None
+                selected(child, rest, f"{path}.{part}".strip("."))
+        # Scan structured endpoint paths, once per selected object. Arbitrary
+        # source strings (versions, DIMMs, logs) are not DNS discovery inputs.
+        for path in settings.reference_paths:
+            selected(host, path.split("."), "")
         for source, evidence in host.sources.items():
-            walk(evidence.raw, f"sources.{source}.raw")
-            walk(evidence.patch, f"sources.{source}.patch")
+            for path in settings.reference_paths:
+                selected(evidence.patch, path.split("."), f"sources.{source}.patch")
         if used >= settings.max_reference_chars_per_host or count >= settings.max_references_per_host:
             issues.append(f"dns_reference_limit:{host.name}")
     return references, issues
@@ -184,6 +198,7 @@ def reference_is_current(host, value, connection_address=None):
     if value not in dns_names or value in fresh_names(host):
         return True
     base = [host.asset, host.name, *(host.aliases or ()), connection_address or "", host.reported_checkmk_address or ""]
+    base.extend(name for names in reported_address_names(host).values() for name in names)
     return value in {name.strip().casefold().rstrip(".") for name in base}
 
 
@@ -191,7 +206,59 @@ def lookup_origin(lookup):
     return {"source": "dns", "observed_at": lookup.observed_at,
             "attempted_at": lookup.attempted_at, "state": "ok" if lookup.complete else "partial",
             "freshness_max_age_seconds": max(0, epoch_time(lookup.expires_at) - epoch_time(lookup.observed_at))
-            if lookup.observed_at else None}
+            if lookup.observed_at and lookup.expires_at else None}
+
+
+def reported_address_names(host):
+    """Source patches retain reported names before DNS decorates canonical IPs."""
+    reported = {}
+    for evidence in host.sources.values():
+        if not evidence.patch or not evidence.patch.network:
+            continue
+        for interface in evidence.patch.network.interfaces.values():
+            for address, record in interface.addresses.items():
+                reported.setdefault(address, set()).update(record.dns_names or [])
+    return reported
+
+
+def project_address_names(host, previous=()):
+    """Expose the same confirmed bindings on each owned canonical address."""
+    from .records import from_mapping, ResolutionBranch, SourceOrigin
+    reported = reported_address_names(host)
+    interfaces = {}
+    for key, interface in host.network.interfaces.items():
+        addresses = {}
+        for address, record in interface.addresses.items():
+            bindings = {name: binding for name, binding in host.dns_names.items()
+                        if address in binding.addresses and epoch_time(binding.expires_at) > time.time()}
+            names = (set(record.dns_names or []) - set(previous) - set(host.dns_names)) | reported.get(address, set()) | set(bindings)
+            addresses[address] = replace(record, dns_names=sorted(names))
+            branch = host.resolution.branches.setdefault("network.interfaces", ResolutionBranch(origins={}))
+            path = f"{key}.addresses.{address}.dns_names"
+            original = branch.origins.get(path)
+            inherited = []
+            if reported.get(address):
+                ancestor = path
+                while original is None and ancestor:
+                    ancestor = ancestor.rpartition('.')[0]
+                    original = branch.origins.get(ancestor)
+                if original:
+                    inherited = [origin for origin in original.contributors or [original] if origin.source != "dns"]
+            if bindings:
+                origin = from_mapping(SourceOrigin, {
+                    "source": "dns", "observed_at": min(binding.observed_at for binding in bindings.values()),
+                    "attempted_at": min(binding.observed_at for binding in bindings.values()),
+                    "state": "ok" if all(binding.complete for binding in bindings.values()) else "partial",
+                    "freshness_max_age_seconds": max(0, min(epoch_time(binding.expires_at) for binding in bindings.values())
+                                                       - min(epoch_time(binding.observed_at) for binding in bindings.values()))})
+                branch.origins[path] = replace(origin, contributors=[*inherited, origin]) if inherited else origin
+            elif original and original.source == "dns":
+                if inherited:
+                    branch.origins[path] = replace(inherited[0], contributors=inherited)
+                else:
+                    branch.origins.pop(path, None)
+        interfaces[key] = replace(interface, addresses=addresses)
+    host.network = replace(host.network, interfaces=interfaces)
 
 
 def node_origins(snapshot, path):
@@ -260,6 +327,7 @@ async def enrich(snapshot, resolver, declaration):
             "source": "dns", "observed_at": observed, "attempted_at": min(value.attempted_at for value in positives),
             "state": "ok", "freshness_max_age_seconds": max(0, epoch_time(expires) - epoch_time(observed)),
             "contributors": [lookup_origin(value) for value in positives]})
+    previous_names = {asset: set(host.dns_names) for asset, host in snapshot.hosts.items()}
     for host in snapshot.hosts.values():
         host.dns_names = {}
     for target in dict.fromkeys([*references, *answers["names"],
@@ -315,6 +383,8 @@ async def enrich(snapshot, resolver, declaration):
         branch.origins[target] = from_mapping(SourceOrigin, {"source": "dns", "observed_at": observed_at,
             "attempted_at": min(value.attempted_at for value in positive), "state": "ok" if complete else "partial",
             "freshness_max_age_seconds": max(0, epoch_time(expires_at) - epoch_time(observed_at))})
+    for asset, host in snapshot.hosts.items():
+        project_address_names(host, previous_names[asset])
     failures = sum(not value.complete for value in snapshot.dns_lookups.values())
     if issues or failures:
         snapshot.source_failures["dns"] = f"failed_questions={failures}; " + "; ".join(issues)

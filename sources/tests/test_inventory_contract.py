@@ -163,7 +163,7 @@ async def test_inherited_unknown_predicate_coverage_does_not_claim_zero_unknown_
     assert "Неопределённые проверки условий: 0" not in answer
 
 
-async def test_completed_query_still_displays_retained_source_issues(runtime):
+async def test_completed_query_preserves_issues_and_only_displays_diagnostics_in_details(runtime):
     agent, _, _, graph = runtime
     graph.begin_scope("source-issue")
     result = await agent.infrastructure_service.query("RETURN 1 AS value", scope="source-issue")
@@ -173,5 +173,10 @@ async def test_completed_query_still_displays_retained_source_issues(runtime):
     answer = render_answer(draft, SimpleNamespace(result=lambda *args, **kwargs: retained),
                           scope="source-issue", language="en", settings=agent.settings.e0.presentation,
                           declaration=agent.settings.e0_declaration)
-    assert "ansible_facts: Source timeout" in answer
+    assert "ansible_facts: Source timeout" not in answer
     assert "Complete query execution could not be confirmed" not in answer
+    draft.presentation.purpose = "details"
+    answer = render_answer(draft, SimpleNamespace(result=lambda *args, **kwargs: retained),
+                          scope="source-issue", language="en", settings=agent.settings.e0.presentation,
+                          declaration=agent.settings.e0_declaration)
+    assert "ansible_facts: Source timeout" in answer
