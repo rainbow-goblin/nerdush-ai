@@ -3401,10 +3401,10 @@ kinds:
       target: {type: str, description: "Normalized candidate name or IP discovered from inventory or DNS."}
       addresses: {type: 'list[ip]', default: [], description: "Union of forward answers across configured resolver views, or the original IP for an IP candidate."}
       candidate_assets: {type: 'list[str]', default: [], description: "All existing assets owning an observed answer address; ambiguity is retained."}
-      status: {type: str, description: "Association outcome: resolved, ambiguous, conflict, unmatched or unavailable."}
+      status: {type: str, description: "Association outcome: resolved, ambiguous, conflict, unmatched, negative or unavailable."}
       lookup_keys: {type: 'list[str]', default: [], description: "Keys of supporting questions in Snapshot.dns_lookups."}
       references: {type: 'list[DnsReference]', default: [], description: "Every retained source location for the candidate, subject to explicit discovery bounds."}
-      complete: {type: bool, default: false, description: "Whether all scheduled supporting questions and discovery completed."}
+      complete: {type: bool, default: false, description: "Whether the supporting questions completed in every configured resolver view; discovery enumeration limits are separate."}
       issues: {type: 'list[str]', default: [], description: "Acquisition, ambiguity, discovery or cross-check limits; no silent completeness claim."}
 
   DnsNameBinding:
@@ -3911,6 +3911,8 @@ kinds:
       name: {type: str, description: Configured record name or containing pool/frontend/zone.}
       port: {type: int, description: Configured endpoint port.}
       configuration_status: {type: str, description: Configured status; never a health observation.}
+      backend_status: {type: str, description: Configured backend endpoint status; not a health check.}
+      listener_status: {type: str, description: Configured listener frontend status; not a health check.}
       frontend: {type: str, description: Frontend containing the configured route.}
       condition: {type: str, description: Configured routing condition; not evaluated.}
       listener_address: {type: str, description: Configured entry address of the routing chain.}
@@ -3920,6 +3922,7 @@ kinds:
   ProxyAcl:
     description: Configured proxy ACL condition; not an evaluated permission.
     fields:
+      redacted: {type: bool, description: Credential-oriented match value intentionally omitted.}
       name: {type: str, description: ACL identifier within the frontend.}
       expression: {type: str, description: Reported ACL expression type.}
       value: {type: str, description: Reported ACL comparison value.}

@@ -156,3 +156,13 @@ def test_ordinary_dns_table_keeps_metadata_retained_without_empty_disclosures(se
     assert 'Lookup complete' not in answer
     assert all(not table.detail_headers for table in answer.tables)
     assert service.payload['rows'][0]['observed_at'] == rows[0]['observed_at']
+
+
+def test_proxy_acl_credentials_are_not_retained():
+    """Adding ACL routing support must not expose authentication comparison values."""
+    payload = transport.parse_pfsense_config(extended_xml().replace(
+        '<expression>host_starts_with</expression><value>api.</value>',
+        '<expression>http_auth</expression><value>never-retain-credential</value>'))
+    acl = payload['haproxy']['frontends'][0]['acls'][0]
+    assert acl['redacted'] and acl['value'] is None
+    assert 'never-retain-credential' not in str(payload)

@@ -24,6 +24,8 @@ class ConfiguredRelation:
     condition: str = ""
     listener_address: str = ""
     listener_port: int | None = None
+    backend_status: str = ""
+    listener_status: str = ""
     source: str = "pfsense_config"
     observed_at: str | None = None
 
@@ -34,17 +36,30 @@ def build_relations(snapshot):
     from .discovery_enrichment import fresh_addresses
     from .records import to_mapping
     ips, names = defaultdict(set), defaultdict(set)
+    ip_proofs, name_proofs = defaultdict(set), defaultdict(set)
     for asset, host in snapshot.hosts.items():
         for name in [host.name, *host.aliases, *fresh_names(host)]:
-            names[name.casefold().rstrip('.')].add(asset)
-        addresses = {host.checkmk_address, host.reported_checkmk_address,
-            *fresh_addresses(host), *(a for i in host.network.interfaces.values() for a in i.addresses),
-            *(v.address for v in host.network.virtual_ips if v.address)}
-        for address in addresses:
+            key = name.casefold().rstrip('.')
+            names[key].add(asset)
+            branch = 'name' if name == host.name else 'dns_names.' + name if name in host.dns_names else 'aliases'
+            name_proofs[key].add((host.name, branch))
+        addresses = [(host.checkmk_address, 'checkmk_address'),
+                     (host.reported_checkmk_address, 'reported_checkmk_address')]
+        addresses.extend((address, 'network.discovered_addresses.' + address) for address in fresh_addresses(host))
+        addresses.extend((address, f'network.interfaces.{key}.addresses.{address}')
+                         for key, interface in host.network.interfaces.items() for address in interface.addresses)
+        addresses.extend((vip.address, f'network.virtual_ips.{i}.address')
+                         for i, vip in enumerate(host.network.virtual_ips) if vip.address)
+        for address, path in addresses:
             try:
-                ips[str(ipaddress.ip_address(address))].add(asset)
+                parsed = ipaddress.ip_address(address)
             except (ValueError, TypeError):
                 continue
+            if parsed.is_unspecified or parsed.is_loopback or parsed.is_multicast:
+                continue
+            address = str(parsed)
+            ips[address].add(asset)
+            ip_proofs[address].add((host.name, path))
     result, origins = {}, {}
     for host in [*snapshot.hosts.values(), *snapshot.monitoring_targets.values()]:
         evidence = host.sources.get('pfsense_config')
@@ -52,7 +67,7 @@ def build_relations(snapshot):
             continue
 
         def add(relation, path, address, *, name='', port=None, status='',
-                frontend='', condition='', listener_address='', listener_port=None, proofs=()):
+                frontend='', condition='', listener_address='', listener_port=None, proofs=(), backend_status='', listener_status=''):
             """Keep source paths, original capture time and ambiguous candidates."""
             if not address:
                 return
@@ -63,17 +78,21 @@ def build_relations(snapshot):
                 if reported_port.isdecimal():
                     port = int(reported_port)
             try:
-                owners = ips.get(str(ipaddress.ip_address(endpoint)), set())
+                normalized = str(ipaddress.ip_address(endpoint))
+                owners = ips.get(normalized, set())
+                target_proofs = ip_proofs.get(normalized, ())
             except ValueError:
-                owners = names.get(endpoint.casefold().rstrip('.'), set())
+                normalized = endpoint.casefold().rstrip('.')
+                owners = names.get(normalized, set())
+                target_proofs = name_proofs.get(normalized, ())
             key = hashlib.sha256(f'{host.name}|{relation}|{path}|{address}|{port}|{frontend}|{condition}|{listener_address}|{listener_port}'.encode()).hexdigest()
             result[key] = ConfiguredRelation(host.name, relation, path, address,
                 tuple(sorted(owners)), tuple(sorted(snapshot.hosts[a].name for a in owners)),
                 'unique' if len(owners) == 1 else 'ambiguous' if owners else 'unresolved',
                 name, port, status, frontend, condition, listener_address, listener_port,
-                observed_at=evidence.metadata.observed_at)
+                backend_status, listener_status, observed_at=evidence.metadata.observed_at)
             origins[f'semantic.configured_relations.{key}'] = tuple(dict.fromkeys(
-                ((host.name, path), *((host.name, p) for p in proofs))))
+                ((host.name, path), *((host.name, p) for p in proofs), *sorted(target_proofs))))
 
         for key, service in host.services.items():
             if service.source != 'pfsense_config':
@@ -126,7 +145,8 @@ def build_relations(snapshot):
                                 add('proxy_route', f'{base}.proxy.frontends.{i}', endpoint.address,
                                     name=pool_name, port=endpoint.port, frontend=frontend.name,
                                     condition=condition, listener_address=listener.address or '', listener_port=listener.port,
-                                    status=frontend.status or '', proofs=(f'{base}.proxy.pools.{pool_index}.servers.{j}',))
+                                    status=frontend.status or '', backend_status=endpoint.status or '', listener_status=parent.status or '',
+                                    proofs=(f'{base}.proxy.pools.{pool_index}.servers.{j}',))
                 for i, resolver in enumerate(proxy.resolvers):
                     add('proxy_resolver', f'{base}.proxy.resolvers.{i}', resolver.address,
                         name=resolver.name, port=resolver.port)
@@ -134,5 +154,6 @@ def build_relations(snapshot):
             add('dns_upstream', f'network.dns_servers.{i}', server)
         ha = to_mapping(host.network.high_availability) or {}
         for field in ('pfsync_peer', 'config_sync_peer'):
-            add('ha_peer', f'network.high_availability.{field}', ha.get(field), name=field)
+            add('ha_peer', f'network.high_availability.{field}', ha.get(field), name=field,
+                status='disabled' if field == 'pfsync_peer' and ha.get('pfsync_enabled') is False else '')
     return result, origins

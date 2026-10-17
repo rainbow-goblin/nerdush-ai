@@ -1802,7 +1802,8 @@ async def _send_pending_batch(update: Update, reply: PendingReply, count: int | 
             message_id = getattr(sent, "message_id", None)
             if isinstance(message_id, int):
                 reply.message_ids.append(message_id)
-                reply.view_message_ids.append(message_id)
+                if previous_position < len(reply.units) and reply.units[previous_position].row is not None:
+                    reply.view_message_ids.append(message_id)
             sent_count += int(sent is not None)
 
 

@@ -104,7 +104,7 @@ def _observation_issues(snapshot: Snapshot, declaration: Declaration) -> list[di
 def _source_issues(snapshot: Snapshot) -> list[dict[str, Any]]:
     """Report source coverage/preservation gaps without recounting patch mirrors."""
     result = []
-    for host in snapshot.hosts.values():
+    for host in (*snapshot.hosts.values(), *snapshot.monitoring_targets.values()):
         for source, evidence in host.sources.items():
             for path, coverage in evidence.coverage.items():
                 if coverage.state != "not_applicable" and coverage.issues:

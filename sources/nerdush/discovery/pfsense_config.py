@@ -37,6 +37,16 @@ class PfSenseAcquisitionError(RuntimeError):
         super().__init__(reason)
 
 
+def _proxy_acl(item):
+    """Retain proxy match conditions without credential-oriented values."""
+    expression = _text(item, "expression")
+    value = _text(item, "value")
+    redacted = bool(re.search(r"(?:auth|cookie|token|passwd|password|secret|credential)", expression, re.I)
+                    or re.search(r"\b(?:authorization|cookie|password|token)\s*[:=]", value, re.I))
+    return {"name": _text(item, "name"), "expression": expression,
+            "value": None if redacted else value, "redacted": redacted, "negated": _flag(item, "not")}
+
+
 def _read_config_via_scp(
     target: Any,
     *,
@@ -378,9 +388,7 @@ def parse_pfsense_config(
                 "default_pool": _text(item, "backend_serverpool") or None,
                 "primary_frontend": _text(item, "primary_frontend") or None,
                 "secondary": _flag(item, "secondary"),
-                "acls": [{"name": _text(acl, "name"), "expression": _text(acl, "expression"),
-                          "value": _text(acl, "value"), "negated": _flag(acl, "not")}
-                         for acl in item.findall("ha_acls/item")],
+                "acls": [_proxy_acl(acl) for acl in item.findall("ha_acls/item")],
                 "actions": [{"action": _text(action, "action"),
                              "backend": _text(action, "use_backendbackend") or None,
                              "condition": _text(action, "acl") or None}
