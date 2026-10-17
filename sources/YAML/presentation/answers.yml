@@ -316,6 +316,13 @@ value_labels:
 
 # Display-only overview projections. Explicit details keep the complete selected records.
 record_overviews:
+  LldpNeighbor:
+  - path: reported_system
+    labels: {en: Reported neighbor, ru: Сообщённый сосед, he: שכן מדווח, es: Vecino informado, pt: Vizinho informado}
+  - path: port
+    labels: {en: Reported port, ru: Сообщённый порт, he: יציאה מדווחת, es: Puerto informado, pt: Porta informada}
+  - path: management_address
+    labels: {en: Management IP, ru: IP управления, he: כתובת ניהול, es: IP de gestión, pt: IP de gestão}
   DnsNameBinding:
   - path: key
     labels: {en: DNS name, ru: DNS-имя, he: שם DNS, es: Nombre DNS, pt: Nome DNS}
@@ -439,11 +446,11 @@ record_overviews:
   NetworkSection:
   - path: interfaces
     labels:
-      en: Inventoried L3 interfaces
-      ru: L3-интерфейсы в инвентаризации
-      he: ממשקי L3 במלאי
-      es: Interfaces L3 inventariadas
-      pt: Interfaces L3 inventariadas
+      en: Inventoried network interfaces
+      ru: Сетевые интерфейсы в инвентаризации
+      he: ממשקי רשת במלאי
+      es: Interfaces de red inventariadas
+      pt: Interfaces de rede inventariadas
     operation: count
   - path: routes
     labels:

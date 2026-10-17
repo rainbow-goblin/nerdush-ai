@@ -645,6 +645,12 @@ labels:
     he: לא ניתן לאשר את שלמות קבוצת האובייקטים.
     es: No se pudo confirmar que la selección de objetos esté completa.
     pt: Não foi possível confirmar a completude da seleção de objetos.
+  answers.coverage_links:
+    en: Some LLDP observations could not be mapped to a unique host and port.
+    ru: Часть наблюдений LLDP не удалось однозначно сопоставить с хостом и портом.
+    he: חלק מתצפיות LLDP לא מופו באופן חד משמעי למארח וליציאה.
+    es: Algunas observaciones LLDP no pudieron asociarse con un host y puerto únicos.
+    pt: Algumas observações LLDP não puderam ser associadas a um host e porta únicos.
   answers.coverage_fields:
     en: Some source fields are incomplete or uncertain.
     ru: Часть исходных полей неполна или неопределённа.
@@ -658,11 +664,11 @@ labels:
     es: 'Evaluaciones de condiciones indeterminadas: {count}.'
     pt: 'Avaliações de condições indeterminadas: {count}.'
   answers.coverage_aggregate:
-    en: '{label}: {count} undetermined source operands.'
-    ru: '{label}: неопределённые исходные значения — {count}.'
-    he: '{label}: {count} ערכי מקור לא מוגדרים.'
-    es: '{label}: {count} valores de origen indeterminados.'
-    pt: '{label}: {count} valores de origem indeterminados.'
+    en: '{label}: values are unknown for {count} items.'
+    ru: '{label}: нет данных для {count} элементов.'
+    he: '{label}: אין נתונים עבור {count} פריטים.'
+    es: '{label}: faltan datos para {count} elementos.'
+    pt: '{label}: faltam dados para {count} itens.'
   answers.coverage_predicates_unknown:
     en: Completeness of predicate evaluation could not be confirmed.
     ru: Полноту проверки условий подтвердить не удалось.
@@ -833,6 +839,7 @@ table:
 table_rendering:
   diagnostic_columns: [observed_at, expires_at, attempted_at, collected_at, fetched_at, source_observed_at, complete, lookup_keys, interface_key]
   exact_byte_fields: [mtu]
+  default_display_units: {mbit_per_second: compact_rate}
   primary_compact_fields: [mtu]
   coverage_detail: summary
   layout: auto

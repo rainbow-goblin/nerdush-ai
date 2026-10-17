@@ -39,6 +39,7 @@ class TablePolicy:
     title: str = ""
     preserve_columns: bool = False
     owner_column: int | None = None
+    # None delegates legacy caption lookup; -1 explicitly disables it.
     detail_members: bool = False
 
 

@@ -60,6 +60,7 @@ class TableRendering(BaseModel):
     coverage_detail: Literal["summary", "full"] = "summary"
     diagnostic_columns: list[str] = Field(default_factory=list)
     exact_byte_fields: list[str] = Field(default_factory=list)
+    default_display_units: dict[str, str] = Field(default_factory=dict)
     primary_compact_fields: list[str] = Field(default_factory=list)
     column_roles: dict[str, list[str]]
     states: dict[str, dict[str, Literal["ok", "warn", "crit", "unknown"]]]

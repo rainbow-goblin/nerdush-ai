@@ -185,6 +185,11 @@ class _Values:
         return separator.join(self.compact(item, summarize=summarize) for item in value)
 
     def cell(self, value: object, column: object, *, summarize: bool = False) -> str:
+        semantic = self.column_semantics.get(column.key, {})
+        source_unit = semantic.get("unit")
+        display_unit = self.formats.table_rendering.default_display_units.get(source_unit)
+        if column.unit is None and display_unit:
+            column = column.model_copy(update={"unit": source_unit, "display_unit": display_unit})
         if column.unit in RATE_FACTORS and column.display_unit == "compact_rate" and value is not None:
             try:
                 return compact_rate(value, column.unit)
@@ -341,7 +346,10 @@ def _expand_record_collection(rows, columns, values, presentation):
     would fabricate correlations. Scalar owner/group columns remain repeated
     alongside the objects; original retained evidence is untouched.
     """
-    candidates = [column for column in columns if any(isinstance(row.get(column.key), list) and row[column.key] for row in rows)
+    candidates = [column for column in columns if not (
+                      values.column_semantics.get(column.key, {}).get("derived")
+                      and presentation.purpose != "details")
+                  and any(isinstance(row.get(column.key), list) and row[column.key] for row in rows)
                   and all(row.get(column.key) is None or isinstance(row.get(column.key),list)
                           and all(isinstance(item,dict) for item in row[column.key]) for row in rows)]
     if len(candidates)!=1:
@@ -544,8 +552,10 @@ def _render_rows(
                                                 tuple(getattr(c, "tooltip", None) for c in columns),
                                                 values.table_title, presentation.preserve_columns or presentation.purpose in values.formats.table_rendering.preserve_columns_purposes,
                                                 next((i for i, c in enumerate(columns)
-                                                      if values.column_semantics.get(c.key, {}).get("kind") == "Host"
-                                                      and values.column_semantics.get(c.key, {}).get("field") == "name"), None),
+                                                      if values.column_semantics.get(c.key, {}).get("kind") in {None, "Host", "SemanticHost"}
+                                                      and values.column_semantics.get(c.key, {}).get("field") in {None, "name", "host"}
+                                                      and not values.column_semantics.get(c.key, {}).get("derived")
+                                                      and values.formats.column_role(c.key) == "host"), -1),
                                                 values.detail_members))
         lines = [
             values.formats.render(
@@ -641,7 +651,9 @@ def _coverage_summary(result: dict, values: _Values, columns: list, *, details=F
     if result.get("execution_status") in {"partial", "failed"}:
         notice("execution_incomplete")
     if coverage.get("objects") in {"partial", "unknown"}:
-        notice("coverage_objects")
+        lldp_only = bool(result.get("issues")) and all(issue.get("code") == "unresolved_lldp_peer"
+                                                       for issue in result["issues"])
+        notice("coverage_links" if lldp_only else "coverage_objects")
     counts = coverage.get("field_counts") or coverage.get("matched_field_counts") or {}
     explicit_field_assessment = bool(columns and counts)
     if columns:
@@ -656,7 +668,7 @@ def _coverage_summary(result: dict, values: _Values, columns: list, *, details=F
         if uncertain:
             notice("coverage_uncertain", label=caption(key), count=uncertain, total=total)
     for key, count in coverage.get("aggregate_operands", {}).items():
-        if count.get("unknown"):
+        if count.get("unknown") and (not columns or key in {column.key for column in columns}):
             notice("coverage_aggregate", label=caption(key), count=count["unknown"])
     if coverage.get("fields") in {"partial", "unknown"} and not any(
             count.get("unknown") for count in counts.values()) and not coverage.get("aggregate_operands") and not explicit_field_assessment:
@@ -689,6 +701,7 @@ def render_answer(
     })
     blocks = list(draft.content.paragraphs)
     emitted_observation_notes = set()
+    emitted_coverage_notes = set()
     overview_notice_emitted = False
     observation_contexts = []
     selected_refs = []
@@ -747,18 +760,21 @@ def render_answer(
         else:
             blocks.append(block.text)
             blocks.extend(block.items)
+    fact_lines = []
     for fact in draft.content.facts:
         try:
             result = service.result(fact.result_ref, scope=scope)
             value = fact_value(result, fact.key)
-            blocks.append(values.formats.render("answers.fact", label=fact.label,
-                                               value=values.cell(value, fact)))
+            fact_lines.append(values.formats.render("answers.fact", label=fact.label,
+                                                   value=values.cell(value, fact)))
         except (QueryError, KeyError, IndexError, TypeError, ValueError):
             blocks.append(
                 values.formats.label("observations.fact_unavailable", language).format(
                     label=fact.label, reference=fact.result_ref, key=fact.key
                 )
             )
+    if fact_lines:
+        blocks.append(values.formats.join("line", fact_lines))
     references = dict.fromkeys([*presentation.result_refs,
                                 *(fact.result_ref for fact in draft.content.facts)])
     for reference in references:
@@ -835,7 +851,8 @@ def render_answer(
             # Expanding a record introduces child fields after the top-level
             # selection. Apply the same policy to their declared field names.
             def is_diagnostic(key):
-                return values.column_semantics.get(key, {}).get('field', key.rsplit('.', 1)[-1]) in diagnostic_columns
+                return (key in diagnostic_columns or
+                        values.column_semantics.get(key, {}).get('field', key.rsplit('.', 1)[-1]) in diagnostic_columns)
             meaningful = [column for column in columns if not is_diagnostic(column.key)]
             columns = meaningful or columns
             full_view = rows
@@ -875,12 +892,17 @@ def render_answer(
                 if overview_gaps:
                     # One coverage block leaves the first-page message budget for rows.
                     blocks.append(values.formats.separators["line"].join(overview_gaps))
+            # Saved map aggregates may acquire typed transport envelopes. Their
+            # list index is not an endpoint identity or a requested map field.
+            rows = [{key: [item["properties"] if isinstance(item, dict)
+                           and isinstance(item.get("label"), str) and isinstance(item.get("properties"), dict)
+                           and set(item) <= {"label", "key", "properties"} else item for item in value]
+                     if values.column_semantics.get(key, {}).get("map_values") and isinstance(value, list) else value
+                     for key, value in row.items()} for row in rows]
             rows = [
                 _visible(row, presentation.show_references, values.formats)
                 for row in rows
             ]
-            if presentation.result_titles.get(reference):
-                blocks.append(presentation.result_titles[reference])
             values.table_title = presentation.result_titles.get(reference, "")
             values.detail_members = False
             details = result.get("group_details", {})
@@ -910,6 +932,15 @@ def render_answer(
                                               and len({str(row.get(key)) for row in full_view}) == 1)]
                     full_columns = _display_columns(_default_columns(supplementary_keys,
                         values.settings, language, values.column_type), full_view, presentation.show_references)
+                    common = [column for column in full_columns if len(full_view) > 1
+                              and full_view[0].get(column.key) not in (None, "", [], {})
+                              and not _complex(full_view[0].get(column.key))
+                              and full_view[0].get(column.key) not in values.column_semantics.get(column.key, {}).get("unknown_values", [])
+                              and all(row.get(column.key) == full_view[0].get(column.key) for row in full_view)]
+                    if common:
+                        blocks.append(values.formats.join("line", [values.formats.render("answers.inline_field",
+                            label=column.label, value=values.cell(full_view[0][column.key], column)) for column in common]))
+                        full_columns = [column for column in full_columns if column not in common]
                     values.detail_headers = tuple(column.label for column in full_columns)
                     values.detail_rows = tuple((tuple(values.cell(_visible(row.get(column.key),
                         presentation.show_references, values.formats), column) for column in full_columns),)
@@ -917,6 +948,8 @@ def render_answer(
             # Preparing retained Details must not emit a missing-value legend
             # for cells which are absent from the primary presentation.
             values.unknown = visible_unknown
+            if values.table_title:
+                blocks.append(values.table_title)
             blocks.append(_render_rows(rows, columns, presentation, values))
             values.detail_headers, values.detail_rows = (), ()
             values.table_title = ""
@@ -960,11 +993,16 @@ def render_answer(
             )
         # The source's coverage is always emitted, even if the model omits caveats.
         if _result_has_gaps(result) and values.formats.table_rendering.coverage_detail == "summary":
-            notes = _coverage_summary(result, values, presentation.result_columns.get(reference, presentation.columns), details=presentation.purpose in {"details", "diagnosis"})
+            notice_columns = presentation.result_columns.get(reference, presentation.columns)
+            if reference not in presentation.result_refs:
+                notice_columns = [fact.model_copy(update={"key": fact.key.removeprefix("rows.0.")})
+                                  for fact in draft.content.facts if fact.result_ref == reference]
+            notes = _coverage_summary(result, values, notice_columns, details=presentation.purpose in {"details", "diagnosis"})
             if not notes and result.get("issues"):
                 notes = [values.text[1]]
             if notes:
-                blocks.append(values.formats.separators["line"].join(notes))
+                blocks.append(values.formats.separators["line"].join(note for note in notes if note not in emitted_coverage_notes))
+                emitted_coverage_notes.update(notes)
         elif _result_has_gaps(result):
             # Preserve technical diagnostics in the result; ordinary delivery
             # needs one relevant limitation, not raw producer error strings.

@@ -1,10 +1,14 @@
-version: 20
+version: 21
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
 # Source projection and canonical scalar rules, executed by topology2.normalization.
 # No Python expressions or references to the old topology are allowed.
 normalization:
+  interface_units:
+    platforms: [junos]
+    name_pattern: '^(?P<parent>.+)\.[0-9]+$'
+    snmp_types: [53]
   interface_name_pattern: '^[A-Za-z][\w./+-]*$'
   placeholders: ['1234567890', '01234567890123456789ab', '0123456789', 'to be filled by o.e.m.', 'default string', none, na, '', unknown, 'system serial number', 'not specified']
   scalars:
@@ -34,6 +38,11 @@ normalization:
       - source_field: interface_type
         values: [209]
         value: bridge
+      - platforms: [junos]
+        source_field: interface_type
+        values: [53]
+        key_pattern: '\.[0-9]+$'
+        value: subinterface
       - platforms: [junos]
         key_pattern: '^(esi$|gr-\d+/\d+/\d+(?:\.\d+)?$|pf[eh]-\d+/\d+/\d+$|lo\d+(?:\.\d+)?$)'
         value: virtual
@@ -1560,7 +1569,7 @@ kinds:
       issues:            {type: 'list[str]', description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."}
       lldp_neighbors:    {type: 'list[LldpNeighbor]', description: "Every attached LLDP neighbor observation; multiple entries and source ambiguity are preserved."}
       mac:               {type: mac, repair: none, description: "Canonical observed MAC address; can be shared and is not globally unique by assumption."}
-      kind:              {type: enum, values: [physical, bridge, vlan, aggregate, virtual, unknown], description: "Normalized object/service role within this graph branch."}
+      kind:              {type: enum, values: [physical, bridge, vlan, aggregate, virtual, subinterface, unknown], description: "Normalized object/service role within this graph branch."}
       parent:            {type: str, description: "Reported parent interface name."}
       members:           {type: 'list[str]', description: "Reported member interface/device names; resolve explicitly against the appropriate branch."}
       snmp_index:        {type: int, description: "Reported SNMP ifIndex retained as evidence; not a graph-wide identifier."}
@@ -1730,7 +1739,7 @@ kinds:
       issues:            {type: 'list[str]', description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."}
       lldp_neighbors:    {type: 'list[LldpNeighbor]', description: "Every attached LLDP neighbor observation; multiple entries and source ambiguity are preserved."}
       mac:               {type: mac, description: "Canonical observed MAC address; can be shared and is not globally unique by assumption."}
-      kind:              {type: enum, values: [physical, bridge, vlan, aggregate, virtual, unknown], description: "Normalized object/service role within this graph branch."}
+      kind:              {type: enum, values: [physical, bridge, vlan, aggregate, virtual, subinterface, unknown], description: "Normalized object/service role within this graph branch."}
       parent:            {type: str, description: "Explicitly reported lower interface, such as the parent of a Linux VLAN; not inferred from its display name or MAC."}
       master:            {type: str, description: "Explicitly reported bridge or aggregate master interface."}
       members:           {type: 'list[str]', description: "Reported member interface names, including dynamic guest taps. Filter presentation only, keeping full source evidence."}

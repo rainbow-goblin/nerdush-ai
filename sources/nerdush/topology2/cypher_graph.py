@@ -172,6 +172,7 @@ class GraphView:
         self.nodes, self.labels, self.outgoing, self.incoming = {}, {}, {}, {}
         self.issues, self.metrics, self._lldp_ready = [], {"indexed_fields": [], "label_access": {}}, False
         self._reference_issues = {}
+        self._reference_peers = {}
         self.root = self.node("Snapshot", snapshot, (), None, "", None)
 
     def node(self, kind, value, uid, key=None, path="", host=None, origin=None):
@@ -463,6 +464,16 @@ class GraphView:
                 mac = member(port.value, "mac")
                 if mac:
                     macs.setdefault(str(mac).casefold(), set()).add(host)
+        numeric_ids = {}
+        for host, local_ports in ports.items():
+            interfaces = list(self.descendants(host, ("network", "interfaces")))
+            for port in local_ports:
+                indices = {str(member(port.value, "snmp_index"))} if member(port.value, "snmp_index") is not None else set()
+                if label == "Port":
+                    indices.update(str(member(item.value, "snmp_index")) for item in interfaces
+                                   if member(item.value, "parent") == member(port.value, "name")
+                                   and member(item.value, "snmp_index") is not None)
+                numeric_ids[port] = indices
         for host, local_ports in ports.items():
             for port in local_ports:
                 observations = member(port.value, "lldp_neighbors") or ()
@@ -486,6 +497,19 @@ class GraphView:
                     if not peers_ports and remote_label:
                         peers_ports = [candidate for peer in peers for candidate in ports.get(peer, ())
                                        if member(candidate.value, "name") == remote_label]
+                    if not peers_ports and str(remote_name or "").isdecimal():
+                        # A bare LLDP number is not automatically an ifIndex.
+                        # Require one exact index/declared-parent candidate AND
+                        # reciprocal endpoint evidence before resolving it.
+                        local_ids = {str(value).casefold() for value in (port.key, member(port.value, "name"),
+                            member(port.value, "mac"), *numeric_ids.get(port, ())) if value is not None}
+                        local_names = {str(value).casefold() for value in (member(host.value, "name"),
+                            *(member(host.value, "aliases") or ())) if value}
+                        peers_ports = [candidate for peer in peers for candidate in ports.get(peer, ())
+                            if str(remote_name) in numeric_ids.get(candidate, ()) and any(
+                                str(member(reverse, "system") or "").casefold() in local_names
+                                and str(member(reverse, "port") or "").casefold() in local_ids
+                                for reverse in member(candidate.value, "lldp_neighbors") or ())]
                     if not peers_ports and len(peers) == 1:
                         local_ids = {str(value).casefold() for value in (port.key, member(port.value, "name"), member(port.value, "mac")) if value}
                         local_host_names = {str(value).casefold() for value in (member(host.value, "name"), *(member(host.value, "aliases") or ())) if value}
@@ -502,6 +526,7 @@ class GraphView:
                                             "host": member(host.value, "name"), "port": member(port.value, "name"), "label": label,
                                              "observation": plain(observed)}
                         self._reference_issues.setdefault((port.uid, "out"), []).append(issue)
+                        self._reference_peers[id(issue)] = (host, peers)
                         # An unresolved incoming observation can affect a query
                         # starting at its possible destination as well.
                         possible = peers_ports or [candidate for peer in peers for candidate in ports.get(peer, ())]
@@ -509,7 +534,7 @@ class GraphView:
                             self.budget.check()
                             self._reference_issues.setdefault((candidate.uid, "in"), []).append(issue)
 
-    def neighbors(self, node, kinds, direction):
+    def neighbors(self, node, kinds, direction, *, peer_hosts=None):
         """Return directed adjacency; reverse containment is built once per type."""
         kinds = kinds or tuple(self.schema.relationships)
         result = []
@@ -522,6 +547,10 @@ class GraphView:
                 for side in ("out", "in"):
                     if direction != ("in" if side == "out" else "out"):
                         for issue in self._reference_issues.get((node.uid, side), ()):
+                            local, possible = self._reference_peers[id(issue)]
+                            candidates = possible if side == "out" else {local}
+                            if peer_hosts is not None and candidates and not candidates.intersection(peer_hosts):
+                                continue
                             if issue not in self.issues:
                                 self.issues.append(issue)
             if direction != "in":
