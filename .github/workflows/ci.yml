@@ -54,7 +54,7 @@ jobs:
         env:
           OMP_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
-        run: python -m pytest -q tests/test_configuration_relations.py tests/test_pfsense_topology.py tests/test_pfsense_config.py tests/test_dns_resolution.py tests/test_topology2_semantic.py tests/test_telegram_paging.py tests/test_telegram_disclosures.py tests/test_telegram_views.py tests/test_telegram_runtime.py tests/test_presentation.py tests/test_presentation_observations.py tests/test_infrastructure_engine.py tests/test_graph_enrichment.py tests/test_graph_enrichment_provenance.py tests/test_inventory_extensions.py tests/test_topology2_repository.py tests/test_cypher.py tests/test_message_formats.py tests/test_grouped_overviews.py tests/test_final_selections.py tests/test_inventory_contract.py tests/test_topology2_sources.py
+        run: python -m pytest -q
 
   release:
     if: >-
