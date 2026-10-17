@@ -609,12 +609,17 @@ class Executor:
                 for row in group:
                     self.budget.check()
                     self.current_reads.extend(row.selection)
-                    values.append(1 if expr.args[0].op == "star" else self.evaluate(expr.args[0], row))
-                if any(node.op == "property" for node in walk(expr.args[0])):
-                    # COUNT is defined over non-null inputs. Conditional NULLs
-                    # are exclusions, not uncertain cardinality (unlike SUM).
-                    if name != "count":
-                        self.unknown_operands += sum(value is None for value in values)
+                    value, operand_reads = (1, []) if expr.args[0].op == "star" else self.measured(expr.args[0], row)
+                    self.current_reads.extend(operand_reads)
+                    values.append(value)
+                    # OPTIONAL MATCH contributes a null binding when no edge
+                    # matched. Collecting that empty set is known; a missing
+                    # property on an existing record remains unknown evidence.
+                    path = property_path(expr.args[0])
+                    empty_binding = path is not None and row.values.get(path[0]) is None
+                    if (name != "count" and value is None and not empty_binding
+                            and any(key and self.graph.property(node, key) is None for node, key in operand_reads)):
+                        self.unknown_operands += 1
                 values = [value for value in values if value is not None]
                 if op == "aggregate":
                     unique = {}
@@ -766,16 +771,22 @@ class Executor:
                 value = self.evaluate(argument, frame)
                 metadata = self.column_metadata(argument, frame)
                 kind = value.kind if isinstance(value, Node) else metadata.get("kind")
-                return {"source_backed": bool(kind), "unit": "count", "aggregation": {
+                return {"derived": True, "source_backed": bool(kind), "unit": "count", "aggregation": {
                     "function": "count", "kind": kind, "distinct": expression.op == "aggregate"}}
-            return {"source_backed": False, "unit": "count", "aggregation": {"function": "count", "kind": "row"}}
+            return {"derived": True, "source_backed": False, "unit": "count", "aggregation": {"function": "count", "kind": "row"}}
+        if expression.op in {"call", "aggregate"} and str(expression.value).lower() == "collect":
+            return {**self.column_metadata(expression.args[0], frame), "derived": True,
+                    "map_values": any(node.op == "map" for node in walk(expression.args[0]))}
         if expression.op == "variable":
             return frame.semantics.get(expression.value, {})
         if expression.op == "property":
             owner = self.evaluate(expression.args[0], frame)
             if isinstance(owner, Node):
-                metadata = dict(self.graph.schema.kinds.get(owner.kind, {}).get("fields", {}).get(
-                    expression.value, {}).get("column_semantics", {}))
+                spec = self.graph.schema.kinds.get(owner.kind, {}).get("fields", {}).get(expression.value, {})
+                metadata = dict(spec.get("column_semantics", {"kind": owner.kind, "field": expression.value,
+                                                              "unknown_values": spec.get("unknown_values", [])}))
+                if spec.get("unit"):
+                    metadata.setdefault("unit", spec["unit"])
                 if owner.origin is None and owner.host is not None:
                     metadata.setdefault("source_backed", True)
                 return metadata
@@ -792,7 +803,7 @@ class Executor:
                 unit = observation.get("unit") if isinstance(observation, dict) else getattr(observation, "unit", None)
                 return {"measurement": {"metric": metric, "source_unit": unit,
                                         "source_backed": bool(source.get("source_backed")) and source.get("field") == "perf_data"}}
-        return {"source_backed": False}
+        return {"source_backed": False, "derived": True}
 
     def filter(self, frames, predicate):
         """Treat null as unselected and report predicate uncertainty separately."""
@@ -916,6 +927,16 @@ class Executor:
             relation = pattern.relationships[position]
             target = pattern.nodes[position+1]
             maximum = relation.maximum
+            peer_hosts = None
+            if ("LLDP" in relation.types and not relation.variable
+                    and position + 1 < len(pattern.relationships)):
+                containment = pattern.relationships[position + 1]
+                owner = pattern.nodes[position + 2]
+                if (containment.direction == "in" and set(containment.types) <= {"HAS_PORT", "HAS_INTERFACE"}
+                        and "Host" in owner.labels):
+                    peer_hosts = {candidate for candidate in self.seeds(owner, row, predicate)
+                                  if self.matches_node(candidate, owner, row)
+                                  and not rejected(row.bind(owner.name, candidate), predicate)}
             def paths(node, traversed, visited, reached):
                 """Enumerate bounded or finite relationship-unique variable paths."""
                 self.budget.check()
@@ -936,7 +957,7 @@ class Executor:
                     advance(position+1, node, child, nodes + reached, rels + traversed, used | visited)
                 if maximum is not None and depth >= maximum:
                     return
-                for edge, peer in self.graph.neighbors(node, relation.types, relation.direction):
+                for edge, peer in self.graph.neighbors(node, relation.types, relation.direction, peer_hosts=peer_hosts):
                     self.budget.check()
                     if edge.uid in used or edge.uid in visited:
                         continue
@@ -1144,7 +1165,11 @@ class Executor:
                     uncertain += 1
             field_counts[label] = {"known": len(rows) - missing - uncertain, "unknown": missing + uncertain,
                                    "present": len(rows) - missing, "missing": missing, "uncertain": uncertain}
-            if len(origins) == 1:
+            declared = [frame.semantics.get(label, {}) for frame in frames]
+            # Operand lineage is not the type/identity of a computed result.
+            # In particular count(p) may depend on a Host.name predicate, but
+            # its output must never become a host grouping column.
+            if len(origins) == 1 and not any(item.get("derived") for item in declared):
                 semantics[label] = next(iter(origins.values()))
             record_kinds = set()
             if all(frame.values.get(label) is None or isinstance(frame.values[label], Node) for frame in frames):
@@ -1166,7 +1191,6 @@ class Executor:
                 semantics.setdefault(label, {}).update(collection_kind=kind,
                     record_fields={key: {"kind": kind, "field": key, **spec.get("column_semantics", {})}
                                    for key, spec in self.graph.schema.kinds[kind]["fields"].items()})
-            declared = [frame.semantics.get(label, {}) for frame in frames]
             if declared and all(value == declared[0] for value in declared) and declared[0]:
                 semantics.setdefault(label, {}).update(declared[0])
             scopes = {"source_patch" if "sources" in node.path.split(".") else "canonical"

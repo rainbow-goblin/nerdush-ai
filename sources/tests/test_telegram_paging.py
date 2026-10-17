@@ -115,12 +115,12 @@ def test_large_result_threshold_is_configurable_and_can_be_disabled():
 def test_auxiliary_text_blocks_cannot_bypass_the_message_cap():
     async def exercise():
         message, update, context, container, runtime = environment()
-        text = "\n\n".join(f"Auxiliary block {i}." for i in range(40)) + "\n\n" + table(227)
+        text = "\n\n".join(f"Auxiliary block {i}. " + "x" * 1000 for i in range(40)) + "\n\n" + table(227)
         assert not await _deliver_reply(update, context=context, container=container, text=text)
         reply = runtime.pending_reply("telegram:123:0:456")
         assert message.reply_text.await_count == 9
         assert reply.position == 8 and reply.shown == 0
-        assert "Auxiliary block 8." not in "\n".join(call.args[0] for call in message.reply_text.await_args_list)
+        assert "Auxiliary block 24." not in "\n".join(call.args[0] for call in message.reply_text.await_args_list)
     asyncio.run(exercise())
 
 

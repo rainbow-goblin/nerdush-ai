@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import re
 
 from .normalization import classify_record
 from .class_factory import factory_for
@@ -75,6 +76,20 @@ def reconcile_host(snapshot, asset, declaration, previous=None, origins=None):
             source = origins.get((host.name, "network"), {}).get(f"interfaces.{key}.kind")
             if source and key in ports:
                 origins.setdefault((host.name, "hardware.ports"), {})[f"{key}.kind"] = source.copy()
+    units = declaration.normalization.get("interface_units", {})
+    if host.platform in units.get("platforms", []):
+        for key, interface in list(interfaces.items()):
+            if interface.kind != "subinterface" or interface.snmp_type not in units["snmp_types"]:
+                continue
+            matched = re.fullmatch(units["name_pattern"], interface.name or "")
+            parents = [item for item in interfaces.values() if matched and item.name == matched["parent"]]
+            if len(parents) == 1 and not interface.parent:
+                interfaces[key] = replace(interface, parent=parents[0].name)
+                if origins is not None:
+                    base = origins.get((host.name, "network"), {})
+                    evidence = base.get(f"interfaces.{key}.snmp_type", {})
+                    base[f"interfaces.{key}.parent"] = {**evidence, "source": "classification", "state": "ok"}
+                    origins[(host.name, "network")] = base
     host.network.interfaces = interfaces
     host.hardware.ports = ports
     # Classify after reconciliation too: model/vendor/bus may come from a
