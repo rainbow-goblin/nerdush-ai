@@ -145,7 +145,7 @@ network_discovery:
       cidr: 192.168.72.0/22
       role_hint: null
       dns_servers:
-        - 192.168.75.230
+        - 192.168.75.254
 
 # Fixed Linux and SNMP/NETCONF collectors are connected to the common query
 # service. Other discovery and pfSense settings retain their legacy consumers.
