@@ -529,8 +529,12 @@ class PendingReply:
             if policy and policy.title and units and units[-1].row is None and units[-1].text == policy.title:
                 # The title travels with its table, including view replays and later pages.
                 units.pop()
-            host_index = policy.owner_column if policy else next(
+            host_index = policy.owner_column if policy and policy.owner_column is not None else next(
                 (i for i, header in enumerate(headers) if formats.column_role(header) == "host"), None)
+            # None keeps compatibility for tables without semantic metadata;
+            # -1 explicitly says the renderer found no owning-host column.
+            if host_index == -1:
+                host_index = None
             hosts = {row[host_index] for row in rows} if host_index is not None else set()
             shared_host = next(iter(hosts)) if len(hosts) == 1 and next(iter(hosts)) not in {"", formats.unknown_value} else None
             shared_fields = []

@@ -555,7 +555,7 @@ def _render_rows(
                                                       if values.column_semantics.get(c.key, {}).get("kind") in {None, "Host", "SemanticHost"}
                                                       and values.column_semantics.get(c.key, {}).get("field") in {None, "name", "host"}
                                                       and not values.column_semantics.get(c.key, {}).get("derived")
-                                                      and values.formats.column_role(c.key) == "host"), None),
+                                                      and values.formats.column_role(c.key) == "host"), -1),
                                                 values.detail_members))
         lines = [
             values.formats.render(
@@ -934,6 +934,7 @@ def render_answer(
                         values.settings, language, values.column_type), full_view, presentation.show_references)
                     common = [column for column in full_columns if len(full_view) > 1
                               and full_view[0].get(column.key) not in (None, "", [], {})
+                              and not _complex(full_view[0].get(column.key))
                               and full_view[0].get(column.key) not in values.column_semantics.get(column.key, {}).get("unknown_values", [])
                               and all(row.get(column.key) == full_view[0].get(column.key) for row in full_view)]
                     if common:

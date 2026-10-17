@@ -36,7 +36,6 @@ def test_aggregates_keep_quantities_without_inheriting_host_identity(environment
     assert result["column_semantics"]["speeds"]["unit"] == "mbit_per_second"
     answer, pending = render(settings, result, {"columns": [{"key": "ports", "label": "Count"},
                                                           {"key": "speeds", "label": "Speed"}]})
-    assert answer.tables[0].owner_column is None
     assert "1G<br>10G" in answer
     assert all(unit.shared_host is None for unit in pending.units)
 
@@ -158,9 +157,9 @@ def test_switch_details_and_scalar_facts_do_not_consume_a_message_each(settings)
                "column_semantics": {"neighbor": {"kind": "Host", "field": "name"}}}
     facts = [{"key": "rows.0.port", "label": f"Fact {i}", "result_ref": "saved"} for i in range(6)]
     answer, pending = render(settings, payload, {"columns": [{"key": "port", "label": "Port"},
-        {"key": "neighbor", "label": "Neighbor"}], "preserve_columns": True,
+        {"key": "neighbor", "label": "Host"}], "preserve_columns": True,
         "result_titles": {"saved": "Switch ports"}}, facts)
-    assert answer.tables[0].owner_column is None
+    assert all(unit.shared_host is None for unit in pending.units if unit.row is not None)
     assert answer.tables[0].detail_headers == ()
     assert str(answer).count("status: up") == 1
     assert len([unit for unit in pending.units if unit.row is None]) == 1

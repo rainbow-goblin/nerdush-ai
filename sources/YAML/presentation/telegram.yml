@@ -664,11 +664,11 @@ labels:
     es: 'Evaluaciones de condiciones indeterminadas: {count}.'
     pt: 'Avaliações de condições indeterminadas: {count}.'
   answers.coverage_aggregate:
-    en: '{label}: {count} undetermined source operands.'
-    ru: '{label}: неопределённые исходные значения — {count}.'
-    he: '{label}: {count} ערכי מקור לא מוגדרים.'
-    es: '{label}: {count} valores de origen indeterminados.'
-    pt: '{label}: {count} valores de origem indeterminados.'
+    en: '{label}: values are unknown for {count} items.'
+    ru: '{label}: нет данных для {count} элементов.'
+    he: '{label}: אין נתונים עבור {count} פריטים.'
+    es: '{label}: faltan datos para {count} elementos.'
+    pt: '{label}: faltam dados para {count} itens.'
   answers.coverage_predicates_unknown:
     en: Completeness of predicate evaluation could not be confirmed.
     ru: Полноту проверки условий подтвердить не удалось.
