@@ -42,6 +42,21 @@ def test_schema_catalogue_and_executable_typed_entry_collections_agree(environme
     assert evaluate(environment, "MATCH (i:Interface) UNWIND i.addresses AS a RETURN a.key AS ip")["rows"] == [{"ip": "192.0.2.1"}]
 
 
+def test_bridge_uplinks_keep_guest_taps_in_evidence_without_displaying_them(environment):
+    from dataclasses import replace
+
+    host = next(iter(environment[2].hosts.values()))
+    host.network.interfaces["eth0"] = replace(host.network.interfaces["eth0"], kind="physical")
+    host.network.interfaces["eth1"] = replace(host.network.interfaces["eth1"], kind="bridge",
+                                                 members=("eth0", "vnet2"))
+    query = ("MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface) WHERE h.name=$host AND i.kind='bridge' "
+             "RETURN i.name AS interface,[m IN coalesce(i.members,[]) WHERE any(link IN h.network.interfaces "
+             "WHERE link.name=m AND link.kind IN ['physical','vlan','aggregate']) | m] AS uplinks,"
+             "i.members AS members")
+    assert evaluate(environment, query, {"host": "alpha"})["rows"] == [
+        {"interface": "eth1", "uplinks": ["eth0"], "members": ["eth0", "vnet2"]}]
+
+
 @pytest.mark.parametrize("query,count", [
     ("RETURN 1 AS n UNION ALL RETURN 2 AS n UNION ALL RETURN 3 AS n", 3),
     ("RETURN 1 AS n UNION RETURN 1 AS n UNION RETURN 2 AS n", 2),

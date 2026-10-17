@@ -58,6 +58,7 @@ def test_interface_names_use_evidence_before_safe_index_fallback(row, expected):
     ("nic0", "linux", "physical"), ("bond0", "linux", "aggregate"),
     ("bond0.70", "linux", "vlan"), ("vbr72", "linux", "bridge"),
     ("tap101i0", "linux", "virtual"), ("lo", "linux", "virtual"),
+    ("virbr0-nic", "linux", "virtual"),
     ("em0", "freebsd", "physical"), ("em0", "junos", "physical"),
 ])
 def test_classification_is_platform_aware(name, platform, kind):
@@ -77,6 +78,50 @@ def test_physical_ports_and_all_interfaces_use_the_same_names_and_types():
     assert ports.value["nic2"]["mac"] == "d8:5e:d3:41:87:e0"
     assert ports.value["nic2"]["speed_mbps"] == 10000
     assert interfaces["nic2"]["snmp_index"] == ports.value["nic2"]["snmp_index"]
+
+
+def test_ansible_bridge_members_vlan_relationships_and_unavailable_capacity():
+    from nerdush.topology2.interface_links import merge_link_inventory
+
+    payload = {"ansible_interfaces": ["p5p1", "p5p1.70", "vbr72", "vnet2", "virbr0-nic"],
+               "ansible_p5p1": {"pciid": "0000:41:00.0", "speed": 10000, "mtu": 1500},
+               "ansible_p5p1.70": {"speed": 10000, "mtu": 1500},
+               "ansible_vbr72": {"type": "bridge", "interfaces": ["vnet2", "p5p1.70"],
+                                   "ipv4": {"address": "192.168.75.213", "prefix": "22"}, "mtu": 1500},
+               "ansible_vnet2": {}, "ansible_virbr0_nic": {"type": "ether", "speed": 0}}
+    merge_link_inventory(payload, [
+        {"ifname": "p5p1", "ifindex": 7},
+        {"ifname": "p5p1.70", "ifindex": 9, "link_index": 7, "master": "vbr72",
+         "linkinfo": {"info_kind": "vlan", "info_data": {"id": 70}}},
+        {"ifname": "vbr72", "ifindex": 12, "linkinfo": {"info_kind": "bridge"}},
+        {"ifname": "vnet2", "ifindex": 57, "master": "vbr72"},
+    ])
+    vlan = normalize({"name": "p5p1.70", **payload["ansible_p5p1.70"]}, "Interface",
+                     source="ansible.interface", platform="linux").value
+    bridge = normalize({"name": "vbr72", **payload["ansible_vbr72"]}, "Interface",
+                       source="ansible.interface", platform="linux").value
+    assert (vlan["kind"], vlan["parent"], vlan["master"], vlan["vlan_id"]) == (
+        "vlan", "p5p1", "vbr72", 70)
+    assert bridge["members"] == ["vnet2", "p5p1.70"]
+    assert bridge["mtu"] == 1500 and vlan["mtu"] == 1500
+    assert "speed_mbps" not in normalize({"name": "virbr0-nic", "speed": 0}, "Interface",
+                                         source="ansible.interface", platform="linux").value
+    assert normalize({"name": "custom0", "type": "bridge"}, "Interface",
+                     source="ansible.interface", platform="linux").value["kind"] == "bridge"
+
+
+def test_vlan_parent_requires_unique_reported_link_identity():
+    from nerdush.topology2.interface_links import merge_link_inventory
+
+    facts = {"ansible_interfaces": ["p5p1", "p5p2", "blue"],
+             "ansible_p5p1": {}, "ansible_p5p2": {}, "ansible_blue": {}}
+    merge_link_inventory(facts, [
+        {"ifname": "p5p1", "ifindex": 7}, {"ifname": "p5p2", "ifindex": 7},
+        {"ifname": "blue", "ifindex": 9, "link_index": 7,
+         "linkinfo": {"info_kind": "vlan", "info_data": {"id": 55}}},
+    ])
+    assert "parent" not in facts["ansible_blue"]
+    assert facts["ansible_blue"]["vlan_id"] == 55
 
 
 def test_numeric_conversion_rejects_loss_and_boolean_status():

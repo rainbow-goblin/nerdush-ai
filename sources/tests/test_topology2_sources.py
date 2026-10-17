@@ -206,7 +206,9 @@ def test_ssh_inventory_batches_declared_reads_and_marks_physical_interfaces(stan
         {"key": "interfaces", "command": "read interfaces", "parser": "json_interfaces"}]
     output = ("\n__NERDUSH_BEGIN_0__\n" + UUID + "\n__NERDUSH_END_0__:0\n"
               "__NERDUSH_BEGIN_1__\neno1\n__NERDUSH_END_1__:0\n"
-              '__NERDUSH_BEGIN_2__\n[{"ifname":"eno1","address":"aa:bb:cc:dd:ee:ff","mtu":1500,"addr_info":[]}]\n__NERDUSH_END_2__:0\n')
+              '__NERDUSH_BEGIN_2__\n[{"ifname":"eno1","ifindex":2,"address":"aa:bb:cc:dd:ee:ff","mtu":1500,"addr_info":[]},'
+              '{"ifname":"eno1.70","ifindex":3,"link_index":2,"master":"vbr72","mtu":1500,"addr_info":[],"linkinfo":{"info_kind":"vlan","info_data":{"id":70}}},'
+              '{"ifname":"vbr72","ifindex":4,"mtu":1500,"addr_info":[{"local":"192.0.2.1","prefixlen":24}],"linkinfo":{"info_kind":"bridge"}}]\n__NERDUSH_END_2__:0\n')
     monkeypatch.setattr(adapters, "ssh_target", lambda *_: object())
     calls = []
     def execute(target, command, **kwargs):
@@ -220,6 +222,10 @@ def test_ssh_inventory_batches_declared_reads_and_marks_physical_interfaces(stan
     payload, complete, issues = adapters.SshInventoryAdapter("ssh", spec)._collect(SimpleNamespace(platform="linux"), settings)
     assert len(calls) == 1 and complete and not issues
     assert payload["ansible_eno1"]["physical_evidence"]
+    assert payload["ansible_eno1.70"]["parent"] == "eno1"
+    assert payload["ansible_eno1.70"]["master"] == "vbr72"
+    assert payload["ansible_eno1.70"]["vlan_id"] == 70
+    assert payload["ansible_vbr72"]["interfaces"] == ["eno1.70"]
     assert payload["ansible_product_uuid"] == UUID
 
 

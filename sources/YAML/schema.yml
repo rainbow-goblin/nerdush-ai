@@ -47,6 +47,14 @@ normalization:
       - platforms: [linux, freebsd, pfsense]
         key_pattern: '^(?!lo\d*(?:\.|$))[A-Za-z][\w/+-]*\.\d+$'
         value: vlan
+      - source_field: type
+        values: [vlan]
+        value: vlan
+      - source_field: type
+        values: [bridge]
+        value: bridge
+      - key_pattern: '^virbr\d+-nic$'
+        value: virtual
       - key_pattern: '^(vbr|vmbr|br|virbr|fwbr)|^sbr\d+$'
         value: bridge
       - platforms: [junos]
@@ -378,9 +386,13 @@ normalization:
         mac: {from: [macaddress], reject_placeholder: true, steps: [{op: mac}]}
         reported_mac: {from: [macaddress], reject_placeholder: true}
         mtu: {from: [mtu], steps: [{op: positive_int}]}
-        speed_mbps: {from: [speed], steps: [{op: unavailable, values: [-1]}, {op: nonnegative_int}]}
+        speed_mbps: {from: [speed], steps: [{op: unavailable, values: [-1, 0]}, {op: positive_int}]}
         driver: {from: [module], reject_placeholder: true}
         pci_address: {from: [pciid], reject_placeholder: true}
+        parent: {from: [parent], steps: [{op: interface_name}]}
+        master: {from: [master], steps: [{op: interface_name}]}
+        members: {from: [interfaces]}
+        vlan_id: {from: [vlan_id], steps: [{op: positive_int}]}
         addresses: {default: {}}
       classification: {use: network_interface, default: unknown}
     netconf.chassis:
@@ -1719,10 +1731,15 @@ kinds:
       lldp_neighbors:    {type: 'list[LldpNeighbor]', description: "Every attached LLDP neighbor observation; multiple entries and source ambiguity are preserved."}
       mac:               {type: mac, description: "Canonical observed MAC address; can be shared and is not globally unique by assumption."}
       kind:              {type: enum, values: [physical, bridge, vlan, aggregate, virtual, unknown], description: "Normalized object/service role within this graph branch."}
+      parent:            {type: str, description: "Explicitly reported lower interface, such as the parent of a Linux VLAN; not inferred from its display name or MAC."}
+      master:            {type: str, description: "Explicitly reported bridge or aggregate master interface."}
+      members:           {type: 'list[str]', description: "Reported member interface names, including dynamic guest taps. Filter presentation only, keeping full source evidence."}
+      vlan_id:           {type: int, range: [1, 4094], description: "Reported 802.1Q VLAN ID, not inferred from a bridge name."}
       snmp_index:        {type: int, description: "Reported SNMP ifIndex retained as evidence; not a graph-wide identifier."}
       snmp_description:  {type: str, description: "Reported SNMP interface description (ifDescr)."}
       description:       {type: str, description: "Source-provided descriptive text for this inventory object."}
       speed_mbps:        {type: int, unit: mbit_per_second, description: "Reported interface capacity in megabits per second; not measured current throughput. Unit: mbit_per_second."}
+      mtu:               {type: int, unit: byte, description: "Reported MTU on this interface; for logical interfaces it need not match the underlying physical port."}
       admin_status:      {type: enum, values: [up, down, testing, unknown], description: "Configured administrative interface status from static inventory, not fresh monitoring."}
       oper_status:       {type: enum, values: [up, down, testing, unknown, dormant, not_present, lower_layer_down], description: "Reported operational interface status at static collection time."}
       addresses:   {type: 'map[str -> Address]', key: {form: ip}, required: true, description: "IP address keys mapped to prefix length and DNS names; the IP is the MAP KEY, not an Address field.", default: {}}

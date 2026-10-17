@@ -49,12 +49,18 @@ async def test_documented_network_query_from_raw_facts_to_retained_table(runtime
     graph.begin_scope('network-source')
     result = await agent.infrastructure_service.query(query, parameters={'host': 'guest'}, scope='network-source')
     saved = graph.result(result['result_ref'], scope='network-source')
-    assert saved['query_complete'] is True, saved['issues']
+    # The one unreported speed makes field coverage partial, while the unrelated
+    # DNS failure does not affect the selected network objects or predicates.
+    assert saved['query_complete'] is False
+    assert saved['coverage']['objects'] == 'complete'
+    assert saved['coverage']['predicates'] == 'complete'
+    assert saved['coverage']['missing_fields'] == ['speed_mbps']
+    assert saved['issues'] == []
     assert saved['rows'] == [
         {'host': 'guest', 'interface_key': 'eth0', 'interface': 'eth0', 'ip_cidr': ['192.0.2.1/24', '192.0.2.2/24'],
          'speed_mbps': 10000, 'mac': '02:00:00:00:00:01', 'mtu': 9000, 'driver': 'virtio_net'},
         {'host': 'guest', 'interface_key': 'eth1', 'interface': 'eth1', 'ip_cidr': [],
-         'speed_mbps': 0, 'mac': '02:00:00:00:00:02', 'mtu': 1500, 'driver': 'virtio_net'}]
+         'speed_mbps': None, 'mac': '02:00:00:00:00:02', 'mtu': 1500, 'driver': 'virtio_net'}]
     columns = [{'key': key, 'label': key} for key in ('interface', 'ip_cidr', 'speed_mbps', 'mac', 'mtu', 'driver')]
     draft = agent.standard.answer_model.model_validate({'presentation': {
         'kind': 'table', 'result_refs': [result['result_ref']], 'columns': columns}})
@@ -62,6 +68,7 @@ async def test_documented_network_query_from_raw_facts_to_retained_table(runtime
                            declaration=agent.settings.e0_declaration, language='en')
     assert answer.tables[0].rows == 2
     assert '192.0.2.2/24' in answer and '9000' in answer and 'virtio_net' in answer
+    assert '0b/s' not in answer and 'interface key' not in answer.lower()
     followup = await agent.infrastructure_service.query(
         'CALL topology.result($ref) YIELD row RETURN row.interface AS interface,row.ip_cidr AS addresses,row.mtu AS mtu,row.driver AS driver ORDER BY interface',
         parameters={'ref': result['result_ref']}, scope='network-source')
@@ -128,16 +135,49 @@ async def test_declared_network_compact_columns_apply_only_when_full_table_is_to
     draft = agent.standard.decode_answer_transport(agent.standard.encode_answer_transport(draft.model_dump()))
     answer = render_answer(draft, graph, scope="network-display", settings=agent.settings.e0.presentation,
                            declaration=agent.settings.e0_declaration, language="en")
-    assert answer.tables[0].compact_columns == (0, 1, 2)
-    for width, expected in ((64, (0, 1, 2)), (160, tuple(range(6)))):
+    assert answer.tables[0].compact_columns == (0, 1, 2, 4)
+    for width, expected in ((64, (0, 1, 2, 4)), (160, tuple(range(6)))):
         pending = PendingReply.parse(answer, chunk_size=3900, page_rows=10, width_chars=width,
                                      formats=agent.settings.e0.presentation.message_formats)
         unit = next(unit for unit in pending.units if unit.row is not None)
         assert unit.compact_columns == expected
         rendered = "\n".join(page.text for page in pending.pages(10))
         assert "192.168.55.250/22" in rendered
+        assert "9000" in rendered
         if width == 64:
             assert "d8:5e:d3:44:ae:8c" not in rendered and "ixgbe" not in rendered
         else:
             assert "d8:5e:d3:44:ae:8c" in rendered and "ixgbe" in rendered
     assert graph.result(result["result_ref"], scope="network-display") == original
+
+
+@pytest.mark.asyncio
+async def test_mtu_stays_in_primary_table_as_integer_when_model_marks_it_supplementary(runtime):
+    """The reported 1500-byte MTU cannot become a tiny GiB capacity in Details."""
+    agent, _, _, graph = runtime
+    graph.begin_scope('mtu-display')
+    rows = [dict(interface='em1', ip_cidr=[], speed_mbps=1000, mac='80:18:44:e3:9e:54', mtu=1500,
+                 driver='igb', memory_bytes=1024**3)]
+    result = graph.retain_report({'rows': rows, 'columns': list(rows[0]), 'query_complete': True},
+                                 scope='mtu-display')
+    reference = result['result_ref']
+    columns = [{'key': key, 'label': label, 'compact': compact, **extra} for key, label, compact, extra in (
+        ('interface', 'Interface', True, {}), ('ip_cidr', 'IPv4/CIDR', True, {}),
+        ('speed_mbps', 'Speed', True, {'unit': 'mbit_per_second', 'display_unit': 'compact_rate'}),
+        ('mac', 'MAC', False, {}),
+        ('mtu', 'MTU', False, {'unit': 'bytes', 'display_unit': 'GiB'}),
+        ('driver', 'Driver', False, {}),
+        ('memory_bytes', 'Memory', False, {'unit': 'bytes', 'display_unit': 'GiB'}))]
+    draft = agent.standard.answer_model.model_validate({'presentation': {
+        'kind': 'table', 'result_refs': [reference], 'result_columns': {reference: columns}}})
+    answer = render_answer(draft, graph, scope='mtu-display', settings=agent.settings.e0.presentation,
+                           declaration=agent.settings.e0_declaration, language='en')
+    assert '1500' in answer and '1 GiB' in answer
+    assert '0.0000013969838619232177734375 GiB' not in answer
+    pending = PendingReply.parse(answer, chunk_size=3900, page_rows=10, width_chars=64,
+                                 formats=agent.settings.e0.presentation.message_formats)
+    unit = next(unit for unit in pending.units if unit.row is not None)
+    mtu_index = unit.headers.index('MTU')
+    assert mtu_index in unit.view_columns
+    assert unit.row[mtu_index] == '1500'
+    assert 'MTU' not in pending.extra_data(unit)[0]

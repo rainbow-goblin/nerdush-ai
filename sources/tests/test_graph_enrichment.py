@@ -97,6 +97,40 @@ def test_missing_checkmk_inventory_is_registered_from_facts(standard, settings):
     assert all("fields" in obj for obj in extensions["ansible_facts"]["objects"].values())
 
 
+def test_bridge_address_and_vlan_uplink_stay_on_their_reported_interfaces(standard, settings):
+    from nerdush.topology2.interface_links import merge_link_inventory
+
+    value = facts(UUID)
+    value["ansible_interfaces"] = ["p5p1", "p5p1.70", "vbr72", "vnet2", "virbr0", "virbr0-nic"]
+    value["ansible_p5p1"] = {"macaddress": MAC, "pciid": "0000:41:00.0", "speed": 10000}
+    value["ansible_p5p1.70"] = {"macaddress": MAC, "speed": 10000}
+    value["ansible_vbr72"] = {"type": "bridge", "macaddress": MAC,
+                              "interfaces": ["p5p1.70", "vnet2"],
+                              "ipv4": {"address": "192.168.75.213", "netmask": "255.255.252.0"}}
+    value["ansible_virbr0"] = {"type": "bridge", "interfaces": ["virbr0-nic"]}
+    value["ansible_virbr0_nic"] = {"type": "ether"}
+    value["ansible_vnet2"] = {"type": "ether"}
+    merge_link_inventory(value, [
+        {"ifname": "p5p1", "ifindex": 7},
+        {"ifname": "p5p1.70", "ifindex": 9, "link_index": 7, "master": "vbr72",
+         "linkinfo": {"info_kind": "vlan", "info_data": {"id": 70}}},
+        {"ifname": "vbr72", "ifindex": 12, "linkinfo": {"info_kind": "bridge"}},
+    ])
+    enrichment = pass_for(standard, settings)
+    enrichment.add("srv", "ansible_facts", value, default_catalogue().declaration, CAPTURED)
+    host = next(iter(build(raw(), enrichment=enrichment).hosts.values()))
+    assert set(host.hardware.ports) == {"p5p1"}
+    assert not host.network.interfaces["p5p1"].addresses
+    assert not host.network.interfaces["p5p1.70"].addresses
+    assert host.network.interfaces["vbr72"].addresses["192.168.75.213"].prefix == 22
+    assert host.network.interfaces["p5p1.70"].parent == "p5p1"
+    assert host.network.interfaces["p5p1.70"].master == "vbr72"
+    assert host.network.interfaces["p5p1.70"].vlan_id == 70
+    assert "p5p1.70" in host.network.interfaces["vbr72"].members
+    assert host.network.interfaces["virbr0"].kind == "bridge"
+    assert host.network.interfaces["virbr0-nic"].kind == "virtual"
+
+
 def test_new_uuid_does_not_change_existing_mac_asset(standard, settings):
     initial = pass_for(standard, settings)
     initial.add("srv", "ansible_facts", facts(), default_catalogue().declaration, CAPTURED)

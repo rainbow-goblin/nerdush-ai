@@ -107,15 +107,18 @@ def test_adapter_accepts_only_the_declared_read_command_and_guards(standard):
 
 
 def collect(monkeypatch, standard, settings, *, pci_result=None, pci_event="runner_on_ok", reverse=False,
-            system="Linux", include_pci=True, fstab_result=None):
+            system="Linux", include_pci=True, fstab_result=None, link_result=None, setup_interfaces=None):
     """Emulate runner's task events while inspecting the actual generated playbook."""
     events = [("Gather fixed read-only facts", "runner_on_ok", {"ansible_facts": {
-        "system": system, "product_uuid": UUID, "memtotal_mb": 1024}})]
+        "system": system, "product_uuid": UUID, "memtotal_mb": 1024,
+        **(setup_interfaces or {})}})]
     if include_pci:
         events.append(("Read PCI display controllers", pci_event,
                        pci_result if pci_result is not None else {"stdout": PCI, "rc": 0}))
     if fstab_result is not None:
         events.append(("Read fixed fstab DNS references", "runner_on_ok", fstab_result))
+    if link_result is not None:
+        events.append(("Read Linux link relationships", "runner_on_ok", link_result))
     if reverse:
         events.reverse()
     def run(**kwargs):
@@ -143,6 +146,25 @@ def test_runner_merges_setup_and_pci_events_for_canonical_host(monkeypatch, stan
     assert payload["ansible_product_uuid"] == UUID and len(payload["ansible_gpus"]) == 3
     assert payload["_branch_complete"]["hardware.gpus"] is True
     assert payload["_branch_issues"]["hardware.gpus"] == []
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_runner_retains_exact_vlan_parent_and_bridge_members(monkeypatch, standard, settings, reverse):
+    import json
+
+    setup = {"interfaces": ["p5p1", "p5p1.70", "vbr72"],
+             "p5p1": {"pciid": "0000:41:00.0"}, "p5p1.70": {},
+             "vbr72": {"type": "bridge", "interfaces": ["p5p1.70", "vnet2"]}}
+    links = [{"ifname": "p5p1", "ifindex": 7},
+             {"ifname": "p5p1.70", "ifindex": 8, "link_index": 7, "master": "vbr72",
+              "linkinfo": {"info_kind": "vlan", "info_data": {"id": 70}}},
+             {"ifname": "vbr72", "ifindex": 9, "linkinfo": {"info_kind": "bridge"}}]
+    payload, _, complete = collect(monkeypatch, standard, settings, reverse=reverse,
+        setup_interfaces=setup, link_result={"stdout": json.dumps(links), "rc": 0})
+    assert complete
+    assert payload["ansible_p5p1.70"]["parent"] == "p5p1"
+    assert payload["ansible_p5p1.70"]["vlan_id"] == 70
+    assert payload["ansible_vbr72"]["interfaces"] == ["p5p1.70", "vnet2"]
 
 
 @pytest.mark.parametrize("reverse", [False, True])
