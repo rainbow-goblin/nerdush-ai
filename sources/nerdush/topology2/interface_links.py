@@ -2,6 +2,38 @@
 
 from __future__ import annotations
 
+import json
+import re
+
+
+def parse_link_inventory(text: str) -> list[dict]:
+    """Read JSON or the detailed iproute2 text available on older Linux hosts."""
+    try:
+        rows = json.loads(text)
+    except ValueError:
+        rows = None
+    if isinstance(rows, list):
+        return [row for row in rows if isinstance(row, dict)]
+    result, current = [], None
+    for line in text.splitlines():
+        header = re.match(r"^(\d+): ([^\s:@]+)(?:@([^\s:]+))?:\s", line)
+        if header:
+            current = {"ifindex": int(header[1]), "ifname": header[2]}
+            if header[3]:
+                parent = re.fullmatch(r"if(\d+)", header[3])
+                current["link_index" if parent else "link"] = int(parent[1]) if parent else header[3]
+            master = re.search(r"\bmaster (\S+)", line)
+            if master:
+                current["master"] = master[1]
+            result.append(current)
+        elif current is not None:
+            tag = re.match(r"\s+vlan\s+.*?\bid (\d+)\b", line)
+            if tag:
+                current["linkinfo"] = {"info_kind": "vlan", "info_data": {"id": int(tag[1])}}
+            elif re.match(r"\s+bridge\s", line):
+                current["linkinfo"] = {"info_kind": "bridge"}
+    return result
+
 
 def merge_link_inventory(facts: dict, rows: object) -> None:
     """Enrich existing interface facts by exact local names and unique ifindices.

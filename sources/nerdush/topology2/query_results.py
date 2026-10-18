@@ -51,12 +51,16 @@ def row_schema(rows, columns, budget, *, prefix="ResultRow"):
             budget.check()
             if not values:
                 declared = "unknown"
+            elif all(isinstance(v, Node) for v in values):
+                declared = values[0].kind if len({v.kind for v in values}) == 1 else "unknown"
             elif all(isinstance(v, dict) for v in values):
                 declared = f"{name}_Field{index}"
                 declare(values, declared, depth=depth + 1)
             elif all(isinstance(v, (list, tuple)) for v in values):
                 children = [child for value in values for child in value if child is not None]
-                if children and all(isinstance(v, dict) for v in children):
+                if children and all(isinstance(v, Node) for v in children):
+                    child_kind = children[0].kind if len({v.kind for v in children}) == 1 else "unknown"
+                elif children and all(isinstance(v, dict) for v in children):
                     child_kind = f"{name}_Field{index}"
                     declare(children, child_kind, depth=depth + 1)
                 else:
@@ -65,9 +69,10 @@ def row_schema(rows, columns, budget, *, prefix="ResultRow"):
             else:
                 declared = scalar_type(values)
             fields[field] = {"type": declared}
-        kinds[name] = {"fields": fields}
+        kinds[name] = {"fields": fields, "projection_record": True}
         return name
 
+    from .cypher_graph import Node
     declare(rows, prefix, columns)
     kinds["Snapshot"] = {"fields": {"result": {"type": f"list[{prefix}]"}}}
     return QuerySchema(SimpleNamespace(declaration=SimpleNamespace(kinds=kinds)))

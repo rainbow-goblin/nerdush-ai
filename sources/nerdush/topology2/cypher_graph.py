@@ -27,6 +27,7 @@ class Node:
     path: str = ""
     host: object = None
     origin: tuple | None = None
+    projection: bool = False
 
     def __hash__(self):
         """Distinct/grouping compares graph identities rather than mutable records."""
@@ -135,7 +136,10 @@ class GraphSchema:
         if name not in fields:
             suggestions = get_close_matches(name, fields, n=4)
             available = sorted({*fields, "key"})
-            raise QueryError(f"unknown_field: {kind}.{name}; suggestions={suggestions}; available={available}; use CALL topology.schema('{kind}')")
+            hint = ("use the listed saved-projection fields; this query-local row type is not a topology label"
+                    if self.kinds.get(kind, {}).get("projection_record")
+                    else f"use CALL topology.schema('{kind}')")
+            raise QueryError(f"unknown_field: {kind}.{name}; suggestions={suggestions}; available={available}; {hint}")
         declared = fields[name]["type"].removesuffix("?")
         collection = collection_type(declared)
         # Typed maps are exposed as entry lists with a stable .key property.
@@ -194,7 +198,8 @@ class GraphView:
         elif origin is None:
             uid = ("resident", kind, id(value), key)
         if uid not in self.nodes:
-            self.nodes[uid] = Node(uid, kind, value, key, path, host, origin)
+            self.nodes[uid] = Node(uid, kind, value, key, path, host, origin,
+                                   bool(self.schema.kinds.get(kind, {}).get("projection_record")))
         return self.nodes[uid]
 
     def property(self, value, name):
@@ -223,6 +228,9 @@ class GraphView:
             for key, item in values:
                 self.budget.check()
                 if item is None:
+                    continue
+                if isinstance(item, Node) and item.kind == child_kind:
+                    result.append(item)
                     continue
                 host = item if child_kind in {"Host", "MonitoringTarget"} else value.host
                 path = ".".join(x for x in (value.path, name, str(key) if collection else "") if x)
@@ -581,6 +589,8 @@ def serialize(value, budget):
     """Convert graph values to portable result rows while retaining exact decimals."""
     budget.check()
     if isinstance(value, Node):
+        if value.projection:
+            return serialize(value.value, budget)
         return {"label": value.kind, "key": value.key, "properties": declared_plain(value.value, budget)}
     if isinstance(value, Relationship):
         return {"type": value.type, "start": list(value.start.uid), "end": list(value.end.uid), "properties": plain(value.value)}

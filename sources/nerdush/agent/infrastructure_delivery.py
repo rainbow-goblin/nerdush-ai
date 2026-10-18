@@ -17,7 +17,7 @@ from nerdush.agent.budget_middleware import ModelInputBudgetExceeded
 logger = logging.getLogger(__name__)
 
 
-def projection_shape(rows):
+def projection_shape(rows, graph_value_schema=None):
     """Describe all projected columns without sampling or copying large values.
 
     Shapes describe omitted preview values, not replacement evidence rows.
@@ -39,7 +39,11 @@ def projection_shape(rows):
                 members = []
             for member in members:
                 if isinstance(member, dict):
-                    record = member.get("properties", member) if isinstance(member.get("label"), str) else member
+                    descriptor = (graph_value_schema or {}).get("fields", {}).get(key, {})
+                    if isinstance(value, (list, tuple)):
+                        descriptor = descriptor.get("items", {})
+                    graph_node = member.get("label") in descriptor.get("nodes", ())
+                    record = member.get("properties", member) if graph_node else member
                     if isinstance(record, dict):
                         shape["fields"].update(record)
                     if "key" in member and "properties" in member:
@@ -143,7 +147,7 @@ def retained_result_delivery(payload: str, entry, state, *, available_tokens: in
         candidate["diagnostics"].append(recovery)
         if fits(candidate):
             envelope = candidate
-            for key, shape in projection_shape(decoded["rows"]).items():
+            for key, shape in projection_shape(decoded["rows"], decoded.get("graph_value_schema")).items():
                 candidate = deepcopy(envelope)
                 candidate["diagnostics"][-1]["value"]["columns"][key] = shape
                 if fits(candidate):

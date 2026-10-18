@@ -1284,6 +1284,10 @@ class Executor:
         if len(frames) > self.budget.limits.max_rows:
             raise QueryError("result_row_limit")
         rows = [{label: serialize(value, self.budget) for label, value in frame.values.items()} for frame in frames]
+        from .retained_values import merge_shape, value_shape
+        graph_value_schema = {}
+        for frame in frames:
+            merge_shape(graph_value_schema, value_shape(frame.values, self.budget))
         labels = list(rows[0]) if rows else []
         field_counts, semantics = {}, {}
         for label in labels:
@@ -1349,6 +1353,7 @@ class Executor:
         missing = [label for label in labels if field_counts[label]["unknown"] or label in self.aggregate_coverage]
         complete = not self.graph.issues and not self.unknown_filters and not missing
         return {"rows": rows, "columns": labels, "query_language": "cypher",
+                "graph_value_schema": graph_value_schema,
                 "query_complete": complete, "execution_status": "complete", "column_semantics": semantics,
                 "source": "topology", "issues": list(self.graph.issues), "selection_limited": self.limited,
                 "matched_row_count": self.matched, "execution_metrics": self.graph.metrics,

@@ -151,10 +151,17 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
             if data.get("task") in link_tasks:
                 if (event.get("event") == "runner_on_ok" and result.get("rc") == 0
                         and isinstance(result.get("stdout"), str)):
-                    try:
-                        link_answers[name] = json.loads(result["stdout"])
-                    except (TypeError, ValueError):
-                        pass
+                    from .interface_links import parse_link_inventory
+                    links = parse_link_inventory(result["stdout"])
+                    if links:
+                        link_answers[name] = links
+                        logger.info("TOPOLOGY2 Linux links acquired host=%s rows=%s format=%s", name,
+                            len(links), "json" if result["stdout"].lstrip().startswith("[") else "text")
+                    else:
+                        logger.warning("TOPOLOGY2 Linux links invalid host=%s reason=no_link_rows", name)
+                elif event.get("event") != "runner_on_skipped":
+                    logger.warning("TOPOLOGY2 Linux links unavailable host=%s rc=%s detail=%s", name,
+                        result.get("rc"), safe_detail(result.get("stderr") or result.get("msg")))
                 return True
             if data.get("task") in fstab_tasks:
                 from .dns_enrichment import fstab_references

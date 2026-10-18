@@ -16,6 +16,7 @@ from nerdush.topology2.enrichment import supplement
 from nerdush.topology2.model import Fragment
 from nerdush.topology2.normalization import normalize
 from test_cypher import evaluate
+from test_cypher import service as service
 from test_topology2_query import environment as environment
 from test_infrastructure_engine import settings as settings
 from test_dns_resolution import reply
@@ -154,3 +155,103 @@ def test_unwind_predicate_keeps_all_bindings_and_matches_with_where(environment)
     direct = evaluate(environment, "UNWIND [1,2,3] AS n WHERE n>1 RETURN n")
     explicit = evaluate(environment, "UNWIND [1,2,3] AS n WITH * WHERE n>1 RETURN n")
     assert direct["rows"] == explicit["rows"] == [{"n": 2}, {"n": 3}]
+
+
+async def test_retained_graph_collections_keep_original_fields_keys_and_roundtrips(service, environment):
+    from nerdush.topology2.records import Port
+    host = next(iter(environment[2].hosts.values()))
+    host.hardware.ports['port-key'] = Port(name='reported-name', mtu=9000)
+    first = await service.query("MATCH (h:Host {name:'alpha'}) RETURN h.hardware.ports AS ports", scope='turn')
+    # The serialized selection must survive the same JSON boundary as session memory.
+    saved = service.graph.result(first['result_ref'], scope='turn')
+    service.graph.results[first['result_ref']] = (*service.graph.results[first['result_ref']][:2],
+                                                 json.loads(json.dumps(saved)))
+    second = await service.query('CALL topology.result($ref) YIELD row UNWIND row.ports AS p '
+        'RETURN p.key AS key,p.name AS name,p.mtu AS mtu,p AS port',
+        parameters={'ref':first['result_ref']}, scope='turn')
+    assert second['rows'], second.get('issues')
+    assert second['rows'][0]['key'] == 'port-key' and second['rows'][0]['name'] == 'reported-name'
+    assert second['rows'][0]['mtu'] == 9000
+    third = await service.query('CALL topology.result($ref) YIELD row RETURN row.port.name AS name,row.port.key AS key',
+        parameters={'ref':second['result_ref']}, scope='turn')
+    assert third['rows'] == [{'name':'reported-name','key':'port-key'}]
+
+
+async def test_retained_nested_maps_and_row_replay_do_not_stack_properties(service, environment):
+    from nerdush.topology2.records import Port
+    host = next(iter(environment[2].hosts.values()))
+    host.hardware.ports['p'] = Port(name='p', mtu=1500)
+    first = await service.query("MATCH (h:Host {name:'alpha'}) RETURN {ports:h.hardware.ports} AS bundle",scope='turn')
+    second = await service.query('CALL topology.result($ref) YIELD row RETURN row',
+                                parameters={'ref':first['result_ref']},scope='turn')
+    third = await service.query('CALL topology.result($ref) YIELD row UNWIND row.row.bundle.ports AS p '
+                               'RETURN p.name AS name,p.mtu AS mtu',
+                               parameters={'ref':second['result_ref']},scope='turn')
+    assert third['rows'] == [{'name':'p','mtu':1500}]
+
+
+async def test_literal_node_shaped_map_is_not_reinterpreted_as_graph_evidence(service):
+    first = await service.query("RETURN {label:'Port',key:'literal',properties:{name:'map-value'}} AS value",scope='turn')
+    second = await service.query('CALL topology.result($ref) YIELD row '
+        'RETURN row.value.label AS label,row.value.key AS key,row.value.properties.name AS name',
+        parameters={'ref':first['result_ref']},scope='turn')
+    assert second['rows'] == [{'label':'Port','key':'literal','name':'map-value'}]
+
+
+async def test_saved_services_and_source_patches_keep_typed_paths(service, environment):
+    from nerdush.topology2.records import Service, SourceEvidence, from_mapping
+    host = next(iter(environment[2].hosts.values()))
+    host.services['dns'] = from_mapping(Service, {'kind':'dns','source':'config','dns':{
+        'records':[{'name':'host.example','record_type':'A','value':'192.0.2.7'}]}})
+    host.sources['facts'] = from_mapping(SourceEvidence, {'patch':{'hardware':{'ports':{
+        'port-key':{'name':'observed-name','mac':'02:00:00:00:00:07','permanent_mac':'02:00:00:00:00:08'}}}}})
+    first = await service.query("MATCH (h:Host {name:'alpha'}) RETURN h.services AS services,h.sources AS sources",scope='turn')
+    second = await service.query('CALL topology.result($ref) YIELD row UNWIND row.services AS s '
+        "WHERE s.kind='dns' UNWIND s.dns.records AS r RETURN r.name AS name,r.value AS address",
+        parameters={'ref':first['result_ref']},scope='turn')
+    assert second['rows'] == [{'name':'host.example','address':'192.0.2.7'}], second.get('issues')
+    third = await service.query('CALL topology.result($ref) YIELD row UNWIND row.sources AS s '
+        'UNWIND s.patch.hardware.ports AS p RETURN s.key AS source,p.key AS key,p.name AS name,p.mac AS mac,p.permanent_mac AS permanent_mac',
+        parameters={'ref':first['result_ref']},scope='turn')
+    assert third['rows'] == [{'source':'facts','key':'port-key','name':'observed-name',
+        'mac':'02:00:00:00:00:07','permanent_mac':'02:00:00:00:00:08'}], third.get('issues')
+
+
+async def test_empty_retained_graph_collection_keeps_its_declared_paths(service):
+    first = await service.query("MATCH (h:Host {name:'alpha'}) RETURN h.hardware.ports AS ports",scope='turn')
+    second = await service.query('CALL topology.result($ref) YIELD row UNWIND row.ports AS p '
+        'RETURN p.name AS name,p.mtu AS mtu',parameters={'ref':first['result_ref']},scope='turn')
+    assert second['rows'] == [] and second['execution_status'] != 'failed', second.get('issues')
+
+
+def test_legacy_iproute_text_uses_explicit_vlan_id_lower_link_and_master():
+    from nerdush.topology2.interface_links import parse_link_inventory, merge_link_inventory
+    text = '''6: uplink: <UP> mtu 1500 state UP
+    link/ether 02:00:00:00:00:06 brd ff:ff:ff:ff:ff:ff
+8: tenant.999@uplink: <UP> mtu 1500 master br0 state UP
+    link/ether 02:00:00:00:00:06 brd ff:ff:ff:ff:ff:ff
+    vlan protocol 802.1Q id 55 <REORDER_HDR>
+9: numeric@if6: <UP> mtu 1500 master br0 state UP
+    vlan protocol 802.1Q id 70 <REORDER_HDR>
+10: br0: <UP> mtu 1500 state UP
+    bridge forward_delay 1500 hello_time 200
+11: guess.123: <UP> mtu 1500 state UP
+'''
+    names=['uplink','tenant.999','numeric','br0','guess.123']
+    facts={'ansible_interfaces':names,**{'ansible_'+name:{} for name in names}}
+    merge_link_inventory(facts,parse_link_inventory(text))
+    assert facts['ansible_tenant.999']['vlan_id'] == 55
+    assert facts['ansible_tenant.999']['parent'] == facts['ansible_numeric']['parent'] == 'uplink'
+    assert facts['ansible_numeric']['vlan_id'] == 70
+    assert facts['ansible_tenant.999']['master'] == 'br0'
+    assert facts['ansible_br0']['interfaces'] == ['numeric','tenant.999']
+    assert 'vlan_id' not in facts['ansible_guess.123']
+    assert parse_link_inventory('[{"ifindex":6,"ifname":"uplink"}]') == [{'ifindex':6,'ifname':'uplink'}]
+
+
+def test_preview_shape_preserves_literal_maps_and_describes_tagged_node_fields():
+    from nerdush.agent.infrastructure_delivery import projection_shape
+    rows=[{'ports':[{'label':'Port','key':'p','properties':{'name':'p','mtu':1500}}]}]
+    assert projection_shape(rows)['ports']['member_fields'] == ['key','label','properties']
+    shape={'fields':{'ports':{'items':{'nodes':['Port']}}}}
+    assert projection_shape(rows,shape)['ports']['member_fields'] == ['key','mtu','name']

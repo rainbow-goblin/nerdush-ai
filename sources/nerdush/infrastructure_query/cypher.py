@@ -388,6 +388,9 @@ class CypherRequest:
         index = len(self.inputs)
         self.inputs.append(result)
         rows = restore(result.get("rows", []), self.budget)
+        from nerdush.topology2.retained_values import restore_graph_values
+        rows = [restore_graph_values(row, result.get("graph_value_schema", {}),
+                    self.view, (index, offset)) for offset, row in enumerate(rows)]
         columns = result.get("columns", [])
         if clause.data[0] == "infrastructure.collection":
             rows = [nested_row(row) for row in rows]
@@ -397,6 +400,8 @@ class CypherRequest:
             root_columns = columns
         label = f"ProcedureRow{index}"
         inferred = row_schema(rows, root_columns, self.budget, prefix=label)
+        from nerdush.topology2.retained_values import bind_shape_types
+        bind_shape_types(inferred.kinds, label, result.get("graph_value_schema", {}), self.schema.kinds)
         trusted = bool(result.get("source_backed", result.get("source_attempts")))
         for kind_spec in inferred.kinds.values():
             for field_name, field_spec in kind_spec['fields'].items():
@@ -478,6 +483,15 @@ class CypherRequest:
         result = executor.result(frames)
         result.pop("_frames", None)
         result["columns"] = list(output)
+        from nerdush.topology2.query_schema import collection_type
+        from nerdush.topology2.retained_values import merge_shape
+        for column, declared_type in output.items():
+            collection = collection_type(declared_type)
+            kind = collection[1] if collection else declared_type
+            if kind in self.schema.schema.kinds and kind != "AssetSet":
+                descriptor = {"nodes": [kind]}
+                merge_shape(result["graph_value_schema"], {"fields": {
+                    column: {"items": descriptor} if collection else descriptor}})
         for column, kind in output.items():
             if kind in self.schema.schema.kinds and not any(row.get(column) is not None for row in result["rows"]):
                 result["column_semantics"].setdefault(column, {})["record_kind"] = kind

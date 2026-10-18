@@ -76,8 +76,9 @@ sources:
             failed_when: false
             environment: {LC_ALL: C}
           - name: Read Linux link relationships
-            ansible.builtin.command:
-              argv: [ip, -j, -d, link, show]
+            # Older iproute2 has no -j option; detailed text still reports VLAN
+            # IDs, lower interfaces and bridge masters explicitly.
+            ansible.builtin.shell: ip -j -d link show 2>/dev/null || ip -d link show
             register: linux_links
             check_mode: false
             changed_when: false
