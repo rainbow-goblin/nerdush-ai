@@ -130,6 +130,11 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
 
     def event_handler(event: dict) -> bool:
         """Keep useful partial facts while withholding arbitrary event output."""
+        # Runner emits start/progress events with a host and task but no result.
+        # Only completed task events may change facts or acquisition outcomes.
+        if event.get("event") not in {"runner_on_ok", "runner_on_skipped",
+                                      "runner_on_failed", "runner_on_unreachable"}:
+            return True
         data = event.get("event_data", {})
         name = by_locator.get(data.get("host"))
         if name:
@@ -176,8 +181,8 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
                     reason = ("PCI display utility is not installed" if result.get("rc") == 127
                               else f"PCI display inventory read failed (rc={result.get('rc')})")
                     pci_answers[name] = ([], [reason], now())
-                    logger.warning("TOPOLOGY2 PCI read failed host=%s rc=%s detail=%s", name,
-                        result.get("rc"), safe_detail(result.get("msg") or result.get("stderr")))
+                    logger.warning("TOPOLOGY2 PCI read failed host=%s event=%s rc=%s detail=%s", name,
+                        event.get("event"), result.get("rc"), safe_detail(result.get("msg") or result.get("stderr")))
                 return True
             facts = result.get("ansible_facts")
             if isinstance(facts, dict):

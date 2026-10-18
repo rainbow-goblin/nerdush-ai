@@ -129,6 +129,8 @@ def collect(monkeypatch, standard, settings, *, pci_result=None, pci_event="runn
         assert task["ansible.builtin.command"]["argv"] == ["lspci", "-D", "-nn", "-vmm"]
         assert "--check" in kwargs["cmdline"] and "inventory-alias" in kwargs["cmdline"]
         for name, event, result in events:
+            kwargs["event_handler"]({"event": "runner_on_start", "event_data": {
+                "task": name, "host": "inventory-alias"}})
             kwargs["event_handler"]({"event": event, "event_data": {
                 "task": name, "host": "inventory-alias", "res": result}})
         # Output from unrelated debug tasks cannot overwrite the PCI observation.
@@ -137,6 +139,32 @@ def collect(monkeypatch, standard, settings, *, pci_result=None, pci_event="runn
     monkeypatch.setitem(sys.modules, "ansible_runner", SimpleNamespace(run=run))
     target = ConnectionTarget("srv", "inventory-alias", "192.0.2.1", {}, {}, True, method="linux", platform="linux")
     return collect_setup([target], settings, standard)["srv"]
+
+
+@pytest.mark.parametrize("event,result,outcome", [
+    ("runner_on_ok", {"stdout": PCI, "rc": 0}, "ok"),
+    ("runner_on_skipped", {"skipped": True}, "skipped"),
+    ("runner_on_ok", {"stdout": "", "stderr": "lspci: not found", "rc": 127}, "failed"),
+    ("runner_on_unreachable", {"msg": "Connection refused"}, "failed"),
+    ("runner_on_start", {}, "missing"),
+])
+def test_task_start_events_do_not_create_failed_pci_observations(
+        monkeypatch, standard, settings, caplog, event, result, outcome):
+    payload, _, _ = collect(monkeypatch, standard, settings, pci_event=event, pci_result=result)
+    assert "event=runner_on_start" not in caplog.text
+    if outcome == "skipped":
+        assert "hardware.gpus" in payload["_branch_skipped"]
+        assert "PCI read failed" not in caplog.text
+    elif outcome == "ok":
+        assert payload["_branch_complete"]["hardware.gpus"] is True
+        assert len(payload["ansible_gpus"]) == 3 and "PCI read failed" not in caplog.text
+    else:
+        assert payload["_branch_complete"]["hardware.gpus"] is False
+        if outcome == "failed":
+            assert "PCI read failed" in caplog.text and f"event={event}" in caplog.text
+        else:
+            assert "did not return a result" in payload["_branch_issues"]["hardware.gpus"][0]
+            assert "PCI read failed" not in caplog.text
 
 
 @pytest.mark.parametrize("reverse", [False, True])
