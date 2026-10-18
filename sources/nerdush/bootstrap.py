@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from nerdush.agent import AgentService
 from nerdush.agent.infrastructure_tool import register_infrastructure_tool
@@ -32,6 +33,7 @@ from nerdush.memory import (
 from nerdush.models import EmbeddingRegistry, ModelRegistry
 from nerdush.observability import ProfilerService, RequestTimingRegistry
 from nerdush.routing import NlpRouter
+from nerdush.ssh_keys import secure_private_keys
 from nerdush.tool_runtime import collector_source_enabled
 from nerdush.topology2.query import GraphQueryService
 from nerdush.topology2.repository import Topology2Repository, build_repository
@@ -66,6 +68,7 @@ class Container:
 # Instantiate shared Redis clients, evidence stores, collectors, models, and the agent
 # once for the Telegram runtime.
 def build_container(settings: Settings) -> Container:
+    secure_private_keys(Path(settings.topology.juniper_netconf_private_key_file).parent)
     redis = RedisClients.build(settings.redis)
     network_discovery = NetworkDiscoveryService(redis.runtime, settings.network_discovery)
     dns_resolution = DnsResolutionService(settings.dns_resolution, settings.network_discovery)
