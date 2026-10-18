@@ -149,7 +149,7 @@ def merge(
             value = _restore_incomplete(snapshot, fragment, value)
         try:
             _assign(host, fragment.path, value)
-        except (AttributeError, TypeError) as exc:
+        except (AttributeError, TypeError, RecordError) as exc:
             return _reject(snapshot, run, f"{fragment.path}: {exc}")
 
     run.observed_at = fragment.observed_at
@@ -186,9 +186,20 @@ def _carry_branches(previous: Host | None, host: Host) -> Host:
 
 def _assign(host: Host, path: str, value: Any) -> None:
     """Replace an immutable parent spine while assigning mutable containers once."""
-    def assign(node: Any, parts: list[str]) -> Any:
+    factory = type(host)._FACTORY
+
+    def assign(node: Any, parts: list[str], prefix: str = "") -> Any:
         name = parts[0]
-        child = value if len(parts) == 1 else assign(getattr(node, name), parts[1:])
+        branch_path = f"{prefix}.{name}".strip(".")
+        if len(parts) == 1:
+            child = value
+        elif getattr(node, name) is None:
+            nested = value
+            for part in reversed(parts[1:]):
+                nested = {part: nested}
+            child = factory.branch(branch_path, nested)
+        else:
+            child = assign(getattr(node, name), parts[1:], branch_path)
         if type(node).__dataclass_params__.frozen:
             return replace(node, **{name: child})
         setattr(node, name, child)
@@ -228,7 +239,7 @@ def _keep_observed(snapshot: Snapshot, run: Run) -> Run:
 
 
 # Produce the derived indexes; they are never serialized.
-def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cancel=None) -> None:
+def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cancel=None, references_only=False) -> None:
     """Rebuild every index from the final graph; no old asset posting survives.
 
     Build dictionaries privately before assigning them. Repositories call this
@@ -236,16 +247,19 @@ def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cance
     """
     import re
 
-    from .indexes import build_indexes, check_cancel
+    from .indexes import build_indexes, build_reference_indexes, check_cancel
     from .identity import check_assets
 
     check_assets(snapshot)
     check_cancel(cancel)
     declaration = declaration or default_declaration()
-    bundle = build_indexes(snapshot, declaration, cancel=cancel)
+    bundle = None if references_only else build_indexes(snapshot, declaration, cancel=cancel)
+    reference_indexes = build_reference_indexes(snapshot, declaration, cancel=cancel) if references_only else None
     namespaces = {name: {} for name in ("by_name", "by_ip", "by_mac", "by_serial")}
     if bundle is not None:
         namespaces.update(bundle.references)
+    elif reference_indexes is not None:
+        namespaces.update(reference_indexes)
     else:
         # Small/custom declarations still support the established host indexes.
         for asset, host in snapshot.hosts.items():
@@ -270,9 +284,14 @@ def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cance
             except ValueError:
                 namespace, value = "by_name", address
             namespaces[namespace].setdefault(value, set()).add(asset)
-        for path in _branch_paths(to_mapping(host, declaration)):
-            branch.setdefault(path, set()).add(asset)
+        if not references_only:
+            for path in _branch_paths(to_mapping(host, declaration)):
+                branch.setdefault(path, set()).add(asset)
     references = {asset.casefold(): {asset} for asset in snapshot.hosts}
+    from .identity import hardware_asset_references
+    for asset, host in snapshot.hosts.items():
+        for reference in hardware_asset_references(host, declaration):
+            references.setdefault(reference, set()).add(asset)
     ips_by_asset = {}
     for address, assets in namespaces["by_ip"].items():
         for asset in assets:
@@ -282,6 +301,7 @@ def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cance
             references.setdefault(value.casefold(), set()).update(assets)
     if bundle is not None:
         names = {asset for asset in snapshot.hosts}
+        names.update(references)
         for index in namespaces.values():
             names.update(index)
         bundle.reference_patterns = tuple((name, re.compile(

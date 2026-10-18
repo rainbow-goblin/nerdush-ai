@@ -1,4 +1,4 @@
-version: 22
+version: 23
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -129,6 +129,9 @@ normalization:
         values: [true]
         value: physical
   reconciliation:
+    diagnostic_fields: [reported_mac, issues]
+    specific_interface_kinds: [bridge, vlan, aggregate]
+    explicit_interface_types: [24, 131, 135, 136, 161, 209]
     identity_fields:
     - mac
     - serial
@@ -147,6 +150,14 @@ normalization:
     - field: version
       path: os.version
       op: version_prefix
+    - field: model
+      path_pattern: 'hardware.gpus.*.model'
+      op: normalized_text
+      substitutions:
+      - {pattern: '(?i)^(?:VGA compatible|3D|Display) controller:\s*', replace: ''}
+      - {pattern: '(?i)\s+\((?:rev|prog-if)\s+[^)]*\)', replace: ''}
+      - {pattern: '(?i)^(?:NVIDIA(?: Corporation)?|Intel(?: Corporation)?|ASPEED Technology,? Inc\.?|Matrox Electronics Systems Ltd\.?|Advanced Micro Devices,? Inc\.? \[AMD/ATI\]|Red Hat,? Inc\.?)\s+', replace: ''}
+      - {pattern: '\s+', replace: ' '}
     - field: product
       op: product_family
       patterns:
@@ -394,7 +405,7 @@ normalization:
       fields:
         mac: {from: [macaddress], reject_placeholder: true, steps: [{op: mac}]}
         reported_mac: {from: [macaddress], reject_placeholder: true}
-        mtu: {from: [mtu], steps: [{op: positive_int}]}
+        mtu: {from: [mtu], steps: [{op: parse_int}, {op: positive_int}]}
         speed_mbps: {from: [speed], steps: [{op: unavailable, values: [-1, 0]}, {op: positive_int}]}
         driver: {from: [module], reject_placeholder: true}
         pci_address: {from: [pciid], reject_placeholder: true}

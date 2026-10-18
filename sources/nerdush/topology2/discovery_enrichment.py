@@ -54,7 +54,7 @@ def hostnames(row):
     return result
 
 
-async def enrich_cached(snapshot, discovery, declaration, *, monitored_names, resolver=None):
+async def enrich_cached(snapshot, discovery, declaration, *, monitored_names, resolver=None, rebuild_indexes=True):
     """Read Redis only; fping/nmap acquisition stays in the restored staged pipeline."""
     if not discovery.settings.enabled or not discovery.settings.nmap_enabled or not discovery.settings.networks:
         return
@@ -181,7 +181,7 @@ async def enrich_cached(snapshot, discovery, declaration, *, monitored_names, re
     if ambiguous:
         snapshot.source_failures[SOURCE] = "ambiguous_asset_association:" + ";".join(ambiguous)
     if assigned:
-        await asyncio.to_thread(reindex, snapshot, declaration)
+        await asyncio.to_thread(reindex, snapshot, declaration, references_only=not rebuild_indexes)
     logger.info("TOPOLOGY2 discovery associated_assets=%s associated_ips=%s ambiguous=%s skipped_unmatched=%s",
                 len(assigned), sum(len({entry['ip'] for entry in rows}) for rows in assigned.values()),
                 len(ambiguous), skipped)

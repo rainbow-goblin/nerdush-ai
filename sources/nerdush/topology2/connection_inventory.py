@@ -51,6 +51,7 @@ class ConnectionInventory:
     generation: str
     failures: dict = field(default_factory=dict)
     inventory_path: str | None = None
+    retired: set[str] = field(default_factory=set)
 
 
 def baseline_overrides(path: str, policy: dict) -> tuple[dict, set[str], dict]:
@@ -109,6 +110,8 @@ def candidates(raw, resolved: dict, settings, standard: dict, generation: str) -
     """Join active baseline declarations to connectable Checkmk candidates."""
     policy = standard["inventory"]
     overrides, disabled, declared_groups = baseline_overrides(settings.ansible_inventory_baseline, policy)
+    retired = {name.strip().casefold() for name in getattr(settings.enrichment, "retired_hosts", ()) if name.strip()}
+    disabled.update(retired)
     effective = resolved.get("_meta", {}).get("hostvars", {})
     memberships = inventory_memberships(resolved)
     for name, groups in declared_groups.items():
@@ -125,7 +128,7 @@ def candidates(raw, resolved: dict, settings, standard: dict, generation: str) -
         for name in matches or [locator]:
             baseline.setdefault(name, {})["nerdush_platform"] = platform
             memberships.setdefault(name, set()).add(platform)
-    plan = ConnectionInventory([], generation)
+    plan = ConnectionInventory([], generation, retired=retired)
     used, blocked = set(), set()
     for locator, variables in sorted(baseline.items()):
         if locator.casefold() in disabled:
@@ -158,6 +161,8 @@ def candidates(raw, resolved: dict, settings, standard: dict, generation: str) -
             continue
         values = {key: value for key, value in variables.items() if key in policy["connection_variables"]}
         values["ansible_host"] = address
+        if classify(raw.inventory.get(name), row.get("labels", {}))[2] == "virtual":
+            values.setdefault("nerdush_virtual_machine", "true")
         plan.targets.append(ConnectionTarget(name, locator, address, values, row, bool(matches),
             platform=classify(raw.inventory.get(name), row.get("labels", {}))[0],
             groups=set(memberships.get(locator, ()))))
@@ -165,7 +170,10 @@ def candidates(raw, resolved: dict, settings, standard: dict, generation: str) -
         address = str(row.get("address") or "").strip()
         if name in used or name.casefold() in disabled | blocked or address in policy["excluded_addresses"]:
             continue
-        plan.targets.append(ConnectionTarget(name, name, address, {"ansible_host": address}, row, True,
+        values = {"ansible_host": address}
+        if classify(raw.inventory.get(name), row.get("labels", {}))[2] == "virtual":
+            values["nerdush_virtual_machine"] = "true"
+        plan.targets.append(ConnectionTarget(name, name, address, values, row, True,
             platform=classify(raw.inventory.get(name), row.get("labels", {}))[0]))
     plan.targets = [target for target in plan.targets if target.name.casefold() not in blocked]
     return plan

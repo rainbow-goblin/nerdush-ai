@@ -54,7 +54,6 @@ class SetupAdapter(Adapter):
             "register": "lspci_gpu", "check_mode": False,
             "changed_when": False, "failed_when": False,
             "environment": {"LC_ALL": "C"},
-            "when": "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) == 'Linux'",
         }
         fstab_read = {
             "ansible.builtin.command": {"argv": ["head", "-c", "131072", "/etc/fstab"]},
@@ -72,7 +71,9 @@ class SetupAdapter(Adapter):
                 or "ansible.builtin.setup" not in tasks[0]
                 or len(tasks) > 4
                 or len({task.get("register") for task in tasks[1:]}) != len(tasks[1:])
-                or any({key: value for key, value in task.items() if key != "name"} not in (pci_read, fstab_read, link_read)
+                or any({key: value for key, value in task.items()
+                        if key != "name" and not (task.get("register") == "lspci_gpu" and key == "when")}
+                       not in (pci_read, fstab_read, link_read)
                        for task in tasks[1:])):
             raise ValueError("graph facts playbook only allows setup, the fixed PCI display read, fixed fstab read and fixed link read")
 

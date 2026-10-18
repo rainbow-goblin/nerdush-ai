@@ -188,6 +188,10 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
     # Unknown is a pending classification, not a platform exclusion.
     validation_platform = "" if platform == "unknown" else platform
     for path, spec in source_spec["projections"].items():
+        if path in payload.get("_branch_skipped", {}):
+            excluded.append(BranchObservation(source, path, {}, None, observed_at,
+                False, [payload["_branch_skipped"][path]], "absent", coverage_only=True))
+            continue
         mode = spec.get("mode", "record")
         if mode == "lldp":
             continue

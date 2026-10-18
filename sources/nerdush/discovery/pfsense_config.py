@@ -5,6 +5,7 @@ import base64
 import hashlib
 import ipaddress
 import json
+import logging
 import os
 import re
 import shlex
@@ -18,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from nerdush.config import TopologySettings
+from .acquisition_errors import safe_detail
 
 from .linux_openssh import (
     _configure_askpass,
@@ -27,13 +29,15 @@ from .linux_openssh import (
 )
 
 SCHEMA = "pfsense-config/v1"
+logger = logging.getLogger(__name__)
 
 
 class PfSenseAcquisitionError(RuntimeError):
     """Publish a transport diagnosis without storing stderr or credential paths."""
 
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, detail: str = ""):
         self.safe_reason = reason
+        self.safe_detail = safe_detail(detail)
         super().__init__(reason)
 
 
@@ -101,6 +105,9 @@ def _read_config_via_scp(
         environment = os.environ.copy()
         environment["LC_ALL"] = "C"
         started = time.monotonic()
+        protocol = "sftp"
+        logger.info("pfSense config acquisition started host=%s user=%s port=%s protocol=%s private_key=%s password_fallback=%s",
+            target.host, target.user, target.port, protocol, bool(target.private_key_file), bool(target.password))
         try:
             if target.password:
                 _configure_askpass(Path(directory), target.password, environment)
@@ -119,13 +126,17 @@ def _read_config_via_scp(
                 "permission denied", "host key verification failed", "remote host identification has changed"))
             remaining = float(timeout_seconds) - (time.monotonic() - started)
             if completed.returncode and unsupported_sftp and settings.pfsense_scp_legacy_fallback and remaining > 0:
+                protocol = "scp"
+                logger.info("pfSense config retry host=%s protocol=scp reason=sftp_subsystem_unavailable", target.host)
                 completed = subprocess.run([command[0], "-O", *command[1:]],
                     stdin=subprocess.DEVNULL, capture_output=True, timeout=remaining,
                     env=environment, check=False)
         except subprocess.TimeoutExpired as exc:
+            logger.warning("pfSense config acquisition timed out host=%s user=%s protocol=%s elapsed_s=%.3f",
+                target.host, target.user, protocol, time.monotonic() - started)
             raise PfSenseAcquisitionError("pfsense_scp_timeout") from exc
         if completed.returncode != 0:
-            detail = completed.stderr.decode("utf-8", errors="replace")[-500:]
+            detail = completed.stderr.decode("utf-8", errors="replace")
             failures = (
                 ("load key", "private_key_unusable"),
                 ("identity file", "private_key_unavailable"),
@@ -148,10 +159,15 @@ def _read_config_via_scp(
                     reason = "configuration_permission_denied"
                 elif "dest open" in detail.casefold():
                     reason = "destination_permission_denied"
-            raise PfSenseAcquisitionError("pfsense_scp_" + reason)
+            diagnosis = safe_detail(detail, secrets=(target.password,))
+            logger.warning("pfSense config acquisition failed host=%s user=%s protocol=%s returncode=%s reason=%s detail=%s",
+                target.host, target.user, protocol, completed.returncode, reason, diagnosis)
+            raise PfSenseAcquisitionError("pfsense_scp_" + reason, diagnosis)
         data = Path(destination).read_bytes()
         if len(data) > max_output_bytes:
             raise PfSenseAcquisitionError("pfsense_config_size_limit")
+        logger.info("pfSense config acquisition completed host=%s user=%s protocol=%s bytes=%s elapsed_s=%.3f",
+            target.host, target.user, protocol, len(data), time.monotonic() - started)
         return data
 
 

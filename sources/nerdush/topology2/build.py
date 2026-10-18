@@ -108,7 +108,7 @@ def _default_paths() -> dict[str, Any]:
 def build(
     raw: RawData, declaration: Declaration | None = None,
     *, paths: dict[str, Any] | None = None, catalogue: Catalogue | None = None,
-    enrichment=None,
+    enrichment=None, rebuild_indexes: bool = True,
 ) -> Snapshot:
     """Log both completed passes and fatal failures, preserving the traceback."""
 
@@ -140,7 +140,7 @@ def build(
         check_assets(snapshot)
         from .source_views import seal
         seal(snapshot, declaration, enrichment.standard)
-        reindex(snapshot, declaration)
+        reindex(snapshot, declaration, references_only=not rebuild_indexes)
     except Exception:
         logger.exception("TOPOLOGY2 build failed elapsed_s=%.3f", perf_counter() - started)
         raise

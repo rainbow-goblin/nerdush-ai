@@ -335,21 +335,24 @@ class Topology2Repository:
                                     if key in enrichment.failures]
                 if failed_inventory:
                     raise Topology2Unavailable("connection inventory preparation failed: " + ", ".join(failed_inventory))
-            snapshot = await asyncio.to_thread(build, raw, catalogue=self.reader.catalogue, enrichment=enrichment)
+            snapshot = await asyncio.to_thread(build, raw, catalogue=self.reader.catalogue,
+                                               enrichment=enrichment, rebuild_indexes=False)
             if self.network_discovery is not None:
                 from .records import Subnet
                 for network in getattr(getattr(self.network_discovery, "settings", None), "networks", ()):
                     snapshot.subnets[network.cidr] = Subnet(cidr=network.cidr, declaration="configured",
                         network_id=network.id, name=network.name,
                         dns_servers=network.dns_servers if network.dns_servers is not None else self.network_discovery.settings.nmap_dns_servers)
-                from .merge import reindex
-                await asyncio.to_thread(reindex, snapshot, self.reader.catalogue.declaration)
                 from .discovery_enrichment import enrich_cached
                 await enrich_cached(snapshot, self.network_discovery, self.reader.catalogue.declaration,
-                                    monitored_names=set(raw.hosts), resolver=self.dns_resolver)
+                                    monitored_names=set(raw.hosts), resolver=self.dns_resolver, rebuild_indexes=False)
             if self.dns_resolver is not None:
                 from .dns_enrichment import enrich
-                await enrich(snapshot, self.dns_resolver, self.reader.catalogue.declaration)
+                await enrich(snapshot, self.dns_resolver, self.reader.catalogue.declaration, rebuild_indexes=False)
+            await asyncio.to_thread(reindex, snapshot, self.reader.catalogue.declaration)
+            from nerdush.discovery.acquisition_errors import safe_detail
+            for source, reason in sorted(snapshot.source_failures.items()):
+                logger.warning("TOPOLOGY2 resident source incomplete source=%s reason=%s", source, safe_detail(reason))
             if not snapshot.hosts and not snapshot.monitoring_targets:
                 raise Topology2Unavailable("topology2 collection returned no monitoring objects")
             if enrichment is not None:

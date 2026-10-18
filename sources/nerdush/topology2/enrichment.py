@@ -28,6 +28,7 @@ from .merge import merge
 from .model import Fragment
 from .records import to_mapping
 from .reconciliation import equivalent
+from nerdush.discovery.acquisition_errors import safe_detail
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +65,10 @@ def supplement(primary, secondary, conflicts, path="", *, current_origins=None, 
         result = deepcopy(primary)
         for key, value in secondary.items():
             child = f"{path}.{key}".strip(".")
-            if key not in result or result[key] is None:
+            role_upgrade = (key == "kind" and result.get(key) == "virtual"
+                and value in policy.get("specific_interface_kinds", [])
+                and primary.get("snmp_type") not in policy.get("explicit_interface_types", []))
+            if key not in result or result[key] is None or role_upgrade:
                 result[key] = deepcopy(value)
                 if current_origins is not None:
                     for name, origin in (other_origins or {}).items():
@@ -75,6 +79,8 @@ def supplement(primary, secondary, conflicts, path="", *, current_origins=None, 
                     current_origins=current_origins, other_origins=other_origins, policy=policy, scope=scope)
         return result
     field = path.rsplit(".", 1)[-1]
+    if field in policy.get("diagnostic_fields", []):
+        return deepcopy(primary)
     fallback = policy.get("fallback_values", {}).get(field, [])
     if secondary in fallback:
         return deepcopy(primary)
@@ -114,6 +120,7 @@ class EnrichmentPass:
         self.backbone_source = next((name for name, spec in standard["sources"].items()
                                      if spec["phase"] == "static" and name in policy.source_priority), None)
         self.standard, self.policy, self.plan, self.previous = standard, policy, plan, previous
+        self.retired = plan.retired if plan else set()
         self.observations = {}
         self.previous_observations = {key: deepcopy(value) for key, value in previous.inventory_observations.items()
                                       if key[1] in policy.source_priority} if previous else {}
@@ -172,7 +179,7 @@ class EnrichmentPass:
 
     def candidate_rows(self, raw):
         """Add declared unmonitored candidates without fabricating Checkmk fields."""
-        rows = dict(raw.hosts)
+        rows = {name: row for name, row in raw.hosts.items() if name.casefold() not in self.retired}
         for name, target in self.selected.items():
             if not target.monitored:
                 rows[name] = {"_inventory_only": True}
@@ -226,6 +233,15 @@ class EnrichmentPass:
             current = parent_observation(self.observations)
         if previous is None and name not in self.replaced_hosts:
             previous = parent_observation(self.previous_observations)
+        if current is not None and current.state in {"failed", "absent"}:
+            if previous is None or current.state == "absent":
+                return deepcopy(current)
+            retained = deepcopy(previous)
+            retained.state, retained.complete = "partial", False
+            retained.attempted_at = current.attempted_at
+            retained.issues = list(dict.fromkeys([*retained.issues, *current.issues,
+                "previous observation retained; current acquisition failed"]))
+            return retained
         if previous and (current is None or not current.complete):
             retained = deepcopy(previous)
             if current is not None:
@@ -244,10 +260,10 @@ class EnrichmentPass:
     def compose(self, name, fragment):
         """Produce one branch write after every configured source is considered."""
         self.remember(name, fragment)
-        value, origins, found, issues = {}, {}, False, []
+        value, origins, found, issues, used = {}, {}, False, [], []
         for source in self.policy.source_priority:
             observation = self._source(name, source, fragment.path)
-            if observation is None or observation.state == "not_applicable":
+            if observation is None or observation.state in {"failed", "absent", "not_applicable"}:
                 continue
             self.observations[(name, source, fragment.path)] = observation
             if not found:
@@ -261,12 +277,35 @@ class EnrichmentPass:
                 self.conflicts.extend({"host": name, "branch": fragment.path, "source": source, **item}
                                       for item in disagreements)
                 if disagreements:
+                    for item in disagreements:
+                        logger.debug("TOPOLOGY2 source conflict host=%s branch=%s source=%s path=%s preferred=%s other=%s",
+                            name, fragment.path, source, item["path"],
+                            safe_detail(item["preferred"]), safe_detail(item["other"]))
                     issues.append("source conflict; preferred value retained")
-            issues.extend(observation.issues)
-            if not observation.complete and not observation.coverage_only:
-                issues.append(f"{source}: branch observation is incomplete")
+            used.append(observation)
         if not found:
             return fragment
+        from .quality import unresolved_issues, reconcile_record_issues
+        selected_sources = set()
+
+        def origin_sources(origin):
+            if origin.get("source"):
+                selected_sources.add(origin["source"])
+            for contributor in origin.get("contributors", []):
+                origin_sources(contributor)
+
+        for field, origin in origins.items():
+            if field.rsplit(".", 1)[-1] not in self.declaration.normalization["reconciliation"].get("diagnostic_fields", []):
+                if field or not isinstance(value, dict) or not value:
+                    origin_sources(origin)
+        for observation in used:
+            if observation.source not in selected_sources:
+                continue
+            remaining = unresolved_issues(observation.issues, value, self.declaration)
+            issues.extend(remaining)
+            if not observation.complete and not observation.coverage_only and (remaining or not observation.issues):
+                issues.append(f"{observation.source}: branch observation is incomplete")
+        reconcile_record_issues(value, self.declaration)
         self.origins[(name, fragment.path)] = origins
         from .quality import missing_fields, resolved_coverage_reason
         missing = missing_fields(fragment.path, value, self.declaration)
@@ -640,7 +679,10 @@ class GraphEnricher:
         """Form targets first, then collect independent sources with bounded concurrency."""
         settings, policy = self.settings, self.policy
         if not any(True for _ in self.registry.phase("remote", settings)):
-            return EnrichmentPass(self.standard, policy, previous=previous, declaration=self.declaration)
+            retired = {name.strip().casefold() for name in settings.enrichment.retired_hosts if name.strip()}
+            result = EnrichmentPass(self.standard, policy, previous=previous, declaration=self.declaration)
+            result.retired = retired
+            return result
         try:
             resolved = await asyncio.to_thread(resolve_inventory, settings)
         except Exception as exc:
@@ -665,6 +707,8 @@ class GraphEnricher:
         collector_settings = settings.model_copy(update={"runtime_inventory_path": plan.inventory_path})
         logger.info("TOPOLOGY2 inventory prepared targets=%s unclassified=%s generation=%s",
                     len(plan.targets), sum(target.method == "unclassified" for target in plan.targets), plan.generation)
+        if plan.retired:
+            logger.info("TOPOLOGY2 inventory retirement policy hosts=%s", ",".join(sorted(plan.retired)))
         semaphore = asyncio.Semaphore(policy.concurrency)
 
         async def run(source, spec, adapter, selected):
@@ -678,8 +722,10 @@ class GraphEnricher:
                 if adapter.batch:
                     for target in selected:
                         if target.name not in answer:
-                            result.source_states[(target.name, source)] = {"state": "failed", "attempted_at": now()}
-                            result.failures[f"{source}:{target.name}"] = "facts not returned"
+                            reason = getattr(answer, "failures", {}).get(target.name, "facts not returned")
+                            result.source_states[(target.name, source)] = {"state": "failed", "attempted_at": now(), "reason": reason}
+                            result.failures[f"{source}:{target.name}"] = reason
+                            logger.warning("TOPOLOGY2 enrichment failed source=%s hosts=%s reason=%s", source, target.name, reason)
                             continue
                         payload, captured, complete = answer[target.name]
                         result.add(target.name, source, payload, self.declaration, captured, complete=complete)
@@ -695,13 +741,20 @@ class GraphEnricher:
                     result.failures[f"{source}:{target.name}"] = reason
                     result.source_states[(target.name, source)] = {"state": "failed", "attempted_at": now(), "reason": reason,
                         "adapter": spec["adapter"]}
-                    for branch in spec.get("projections", {}):
+                    branches = set()
+                    for path, projection in spec.get("projections", {}).items():
+                        branch = ("network" if path.startswith("network.") else
+                                  "hardware.server" if path.startswith("hardware.server.") else path)
+                        branches.add(path if projection.get("scope") == "branch" else branch)
+                        if projection.get("kind") == "Interface":
+                            branches.add("hardware.ports")
+                    for branch in branches:
                         key = (target.name, source, branch)
-                        if key not in result.previous_observations:
-                            result.observations[key] = BranchObservation(
-                                source, branch, {}, None, now(), False, [reason], "failed", {}, True)
-                logger.warning("TOPOLOGY2 enrichment failed source=%s hosts=%s error_type=%s reason=%s", source,
-                               ",".join(t.name for t in selected), type(exc).__name__, getattr(exc, "safe_reason", type(exc).__name__))
+                        result.observations[key] = BranchObservation(
+                            source, branch, {}, None, now(), False, [reason], "failed", {}, True)
+                logger.warning("TOPOLOGY2 enrichment failed source=%s hosts=%s error_type=%s reason=%s detail=%s", source,
+                               ",".join(t.name for t in selected), type(exc).__name__, getattr(exc, "safe_reason", type(exc).__name__),
+                               safe_detail(getattr(exc, "safe_detail", str(exc))))
 
         calls = []
         for source, spec, adapter in self.registry.phase("remote", settings):

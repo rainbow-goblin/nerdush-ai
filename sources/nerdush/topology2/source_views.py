@@ -65,7 +65,9 @@ def observations(snapshot):
                         value = getattr(value, part, None) if value is not None else None
                 record_factory = getattr(type(value), "_FACTORY", None)
                 declaration = SimpleNamespace(kinds=record_factory.kinds) if record_factory else None
-                value = to_mapping(value, declaration) or {}
+                value = to_mapping(value, declaration)
+                if value is None:
+                    value = {}
                 if branch == "$host":
                     fields = {path.split(".")[0] for path in coverage.origins}
                     value = {name: item for name, item in value.items() if name in fields}
@@ -128,7 +130,7 @@ def seal(snapshot, declaration, standard=None):
                     "complete": True, "state": "not_applicable", "issues": [],
                     "origins": {}, "coverage_only": False}
                 continue
-            if observation.state != "failed":
+            if observation.state not in {"failed", "absent"}:
                 patch = patches.setdefault(source, {})
                 if branch and declaration.path_applies(branch, host.platform):
                     put_path(patch, branch, deepcopy(observation.value))

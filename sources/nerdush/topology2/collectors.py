@@ -118,7 +118,7 @@ def host_ports(
     return Fragment(
         asset=asset, path="hardware.ports", state=state, function="host_ports",
         observed_at=observed_at, value=ports, rejected=rejected,
-        reason=(f"{rejected} rejected interface rows; {'; '.join(dict.fromkeys(diagnostics))}" if rejected or diagnostics
+        reason=((f"{rejected} rejected interface rows; " if rejected else "") + '; '.join(dict.fromkeys(diagnostics)) if rejected or diagnostics
                 else "" if ports else "no usable interface rows in the Check_MK inventory"),
     )
 

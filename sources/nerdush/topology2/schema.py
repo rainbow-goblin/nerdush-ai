@@ -248,17 +248,30 @@ class Declaration:
                 if set(policy) - {"strip", "canonical"} or any(type(x) is not bool for x in policy.values()):
                     raise ValueError(f"invalid scalar policy {scalar}")
             reconciliation = rules.get("reconciliation", {})
-            if (set(reconciliation) - {"identity_fields", "fallback_values", "equivalence"}
+            if (set(reconciliation) - {"identity_fields", "fallback_values", "equivalence", "diagnostic_fields", "specific_interface_kinds", "explicit_interface_types"}
                     or not isinstance(reconciliation.get("identity_fields", []), list)
                     or not isinstance(reconciliation.get("fallback_values", {}), dict)):
                 raise ValueError("invalid reconciliation policy")
+            for key in ("diagnostic_fields", "specific_interface_kinds"):
+                if not isinstance(reconciliation.get(key, []), list) or any(not isinstance(item, str) for item in reconciliation.get(key, [])):
+                    raise ValueError(f"{key} must contain field names")
+            if not isinstance(reconciliation.get("explicit_interface_types", []), list) or any(
+                    type(item) is not int for item in reconciliation.get("explicit_interface_types", [])):
+                raise ValueError("explicit_interface_types must contain integer ifType values")
             for policy in reconciliation.get("equivalence", []):
                 if (not isinstance(policy.get("field"), str)
-                        or policy.get("op") not in {"casefold", "quantized", "uuid_byte_order", "version_prefix", "product_family"}
+                        or policy.get("op") not in {"casefold", "quantized", "uuid_byte_order", "version_prefix", "product_family", "normalized_text"}
                         or (policy["op"] == "quantized" and
                             (type(policy.get("resolution")) is not int or policy["resolution"] <= 0
                              or not isinstance(policy.get("coarser_source"), str)))):
                     raise ValueError("invalid equivalence policy")
+                if policy["op"] == "normalized_text":
+                    if not isinstance(policy.get("substitutions"), list) or not policy["substitutions"]:
+                        raise ValueError("normalized_text needs declared substitutions")
+                    for step in policy["substitutions"]:
+                        re.compile(step["pattern"])
+                        if not isinstance(step.get("replace"), str):
+                            raise ValueError("normalized_text replacement must be text")
                 if policy["op"] == "product_family":
                     if not isinstance(policy.get("patterns"), list) or not policy["patterns"]:
                         raise ValueError("product_family needs declared patterns")

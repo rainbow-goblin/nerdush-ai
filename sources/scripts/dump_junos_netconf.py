@@ -81,9 +81,10 @@ def _requests(include_config: bool, extra_information_rpcs: list[str] | None = N
 def _topology(config_path: Path) -> TopologySettings:
     import yaml
 
-    from nerdush.config import TopologySettings
+    from nerdush.config import TopologySettings, _resolve_runtime_paths
 
     data = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    _resolve_runtime_paths(data)
     return TopologySettings.model_validate(data.get("topology", {}))
 
 

@@ -183,7 +183,7 @@ def test_fstab_transport_retains_only_names_and_exposes_acquisition_failure(monk
 
 
 @pytest.mark.parametrize("result,event", [({"stdout": "", "rc": 127}, "runner_on_ok"),
-    ({"msg": "not installed"}, "runner_on_failed"), ({"skipped": True}, "runner_on_skipped"),
+    ({"msg": "not installed"}, "runner_on_failed"),
     ({"stdout": "broken output", "rc": 0}, "runner_on_ok")])
 def test_pci_failure_is_branch_local_and_keeps_successful_setup(monkeypatch, standard, settings, result, event):
     payload, captured, complete = collect(monkeypatch, standard, settings, pci_result=result, pci_event=event)
@@ -201,6 +201,17 @@ def test_unreturned_command_is_partial_but_freebsd_does_not_assert_gpu_absence(m
     skipped, _, complete = collect(monkeypatch, standard, settings, system="FreeBSD",
                                    pci_result={"skipped": True}, pci_event="runner_on_skipped")
     assert complete and "ansible_gpus" not in skipped and "_branch_issues" not in skipped
+
+
+def test_policy_skipped_gpu_read_is_not_a_failed_or_empty_inventory(monkeypatch, standard, settings):
+    payload, captured, complete = collect(monkeypatch, standard, settings,
+        pci_result={"skipped": True}, pci_event="runner_on_skipped")
+    assert complete and "ansible_gpus" not in payload
+    observations = {row.path: row for row in project("ansible_facts", payload, standard,
+        default_catalogue().declaration, platform="linux", observed_at=captured)}
+    assert observations["hardware.gpus"].state == "absent"
+    assert observations["hardware.gpus"].coverage_only
+    assert observations["hardware.memory"].complete
 
 
 def snapshot(standard, settings, payload, *, previous=None, services=False, observed_at=CAPTURED):

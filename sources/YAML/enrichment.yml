@@ -6,7 +6,7 @@ aliases: [ansible_hostname, ansible_fqdn, ansible_net_hostname]
 inventory:
   permission_group: managed
   default_criticality: unmonitored
-  connection_variables: [ansible_host, ansible_port, ansible_user, ansible_connection, ansible_network_os, ansible_private_key_file, ansible_python_interpreter, ansible_ssh_common_args, ansible_become, ansible_become_method, ansible_become_user, nerdush_platform]
+  connection_variables: [ansible_host, ansible_port, ansible_user, ansible_connection, ansible_network_os, ansible_private_key_file, ansible_python_interpreter, ansible_ssh_common_args, ansible_become, ansible_become_method, ansible_become_user, nerdush_platform, nerdush_collect_gpu, nerdush_virtual_machine]
   excluded_addresses: ['', '0.0.0.0', '::', '0:0:0:0:0:0:0:0']
   method_parents: {linux: null, freebsd: null, windows: null, junos: null, snmp: null, pfsense: freebsd, truenas: freebsd}
   platform_by_method: {linux: linux, freebsd: freebsd, truenas: freebsd, windows: windows, junos: junos, pfsense: pfsense}
@@ -64,7 +64,9 @@ sources:
             changed_when: false
             failed_when: false
             environment: {LC_ALL: C}
-            when: "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) == 'Linux'"
+            when:
+              - "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) == 'Linux'"
+              - "(nerdush_collect_gpu | default(nerdush_gpu_on_virtual_machines) | bool) or (not (nerdush_virtual_machine | default(false) | bool) and ansible_facts.get('virtualization_role', ansible_facts.get('ansible_virtualization_role', '')) != 'guest')"
           - name: Read fixed fstab DNS references
             ansible.builtin.command:
               argv: [head, -c, '131072', /etc/fstab]

@@ -278,7 +278,7 @@ def node_origins(snapshot, path):
     return []
 
 
-async def enrich(snapshot, resolver, declaration):
+async def enrich(snapshot, resolver, declaration, *, rebuild_indexes=True):
     if not resolver.settings.enabled or not resolver.settings.enrich_topology:
         return
     from .records import from_mapping, DnsLookup, DnsResolution, DnsNameBinding, ResolutionBranch, SourceOrigin
@@ -387,9 +387,9 @@ async def enrich(snapshot, resolver, declaration):
         project_address_names(host, previous_names[asset])
     failures = sum(not value.complete for value in snapshot.dns_lookups.values())
     if issues or failures:
-        snapshot.source_failures["dns"] = f"failed_questions={failures}; " + "; ".join(issues)
+        snapshot.source_failures["dns"] = "; ".join([f"failed_questions={failures}", *issues])
     from .merge import reindex
-    await asyncio.to_thread(reindex, snapshot, declaration)
+    await asyncio.to_thread(reindex, snapshot, declaration, references_only=True)
     # Resolve references using the final ambiguity-preserving index. DNS names
     # belong to their address owner, never to the host reporting a mount.
     for host in snapshot.hosts.values():
@@ -416,6 +416,21 @@ async def enrich(snapshot, resolver, declaration):
                         origins.extend(source.get("contributors") or [source])
                     branch.origins[path + ".source_host"] = from_mapping(SourceOrigin, {
                         **origins[0], "contributors": origins})
-    await asyncio.to_thread(reindex, snapshot, declaration)
+    if rebuild_indexes:
+        await asyncio.to_thread(reindex, snapshot, declaration)
+    from collections import Counter, defaultdict
+    resolver_counts, failure_domains = defaultdict(Counter), Counter()
+    for lookup in snapshot.dns_lookups.values():
+        resolver_counts[lookup.resolver][lookup.status] += 1
+        if not lookup.complete:
+            domain = "reverse" if is_address(lookup.query_name) else ".".join(lookup.query_name.rstrip(".").split(".")[-2:])
+            failure_domains[(lookup.resolver, domain)] += 1
+            logger.debug("TOPOLOGY2 DNS question incomplete resolver=%s name=%s type=%s status=%s error=%s",
+                lookup.resolver, lookup.query_name, lookup.record_type, lookup.status, lookup.error)
+    for server, counts in sorted(resolver_counts.items()):
+        logger.info("TOPOLOGY2 DNS resolver summary resolver=%s questions=%s statuses=%s",
+            server, sum(counts.values()), dict(counts))
+    for (server, domain), count in sorted(failure_domains.items()):
+        logger.info("TOPOLOGY2 DNS incomplete domain resolver=%s domain=%s questions=%s", server, domain, count)
     logger.info("TOPOLOGY2 DNS ready candidates=%s questions=%s bindings=%s failures=%s limits=%s",
                 len(references), len(snapshot.dns_lookups), sum(len(host.dns_names) for host in snapshot.hosts.values()), failures, len(issues))

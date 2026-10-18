@@ -414,6 +414,52 @@ class GraphIndexes:
                 "field_indexes": sum(row["fields"] for row in scopes.values())}
 
 
+def build_reference_indexes(snapshot, declaration, *, cancel=None):
+    """Build only YAML-declared locator postings while a graph is being staged."""
+    policy = declaration.indexing
+    if not policy:
+        return None
+    references = {namespace: {} for namespace in policy["references"]}
+    rows = {"": [(snapshot, OwnerContext(None, record=snapshot))]}
+
+    def scope(path):
+        if path not in rows:
+            parent, _, name = path.rpartition(".")
+            found = []
+            for record, owner in scope(parent):
+                check_cancel(cancel)
+                value = member(record, name)
+                children = value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, (list, tuple)) else [(None, value)]
+                found.extend((child, owner.child(child, key)) for key, child in children if child is not None)
+            rows[path] = found
+        return rows[path]
+
+    from .normalization import unspecified_address
+    from .dns_enrichment import reported_address_names
+    reported = {}
+    for namespace, rules in policy["references"].items():
+        for rule in rules:
+            for record, owner in scope(rule["scope"]):
+                for path in rule["fields"]:
+                    value = owner.key if path == "key" else read_field(record, path)
+                    values = value if isinstance(value, (list, tuple, set, frozenset)) else (value,)
+                    for item in values:
+                        if not isinstance(item, str) or not item or owner.host is None:
+                            continue
+                        if namespace == "by_ip" and unspecified_address(item):
+                            continue
+                        if namespace == "by_name" and type(record).__name__ == "Address" and path == "dns_names":
+                            host = owner.host
+                            if host.asset not in reported:
+                                reported[host.asset] = reported_address_names(host)
+                            if item in host.dns_names and item not in reported[host.asset].get(owner.key, set()):
+                                continue
+                        references[namespace].setdefault(item, set()).add(owner.host.asset)
+                        if rule.get("short_names"):
+                            references[namespace].setdefault(item.split(".")[0], set()).add(owner.host.asset)
+    return references
+
+
 def build_indexes(snapshot, declaration, *, cancel=None):
     """Rebuild typed scopes and all postings after canonical normalization finishes."""
     started = perf_counter()

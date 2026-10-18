@@ -40,6 +40,39 @@ def check_assets(snapshot) -> None:
         seen.add(host.asset)
 
 
+def hardware_asset_references(host, declaration):
+    """Resolve earlier hardware-derived keys after stronger evidence becomes available.
+
+    These are derived lookup postings, never a name-based identity merge or a
+    persisted asset store. Shared evidence deliberately yields ambiguous refs.
+    """
+    from uuid import UUID
+    from .collectors import _digest, usable
+    from .records import to_mapping
+
+    hardware = getattr(host, "hardware", None)
+    if hardware is None:
+        return set()
+    server = to_mapping(getattr(hardware, "server", None)) or {}
+    chassis = to_mapping(getattr(hardware, "chassis", None)) or {}
+    references = set()
+    if usable(server.get("product_uuid")):
+        try:
+            value = UUID(server["product_uuid"])
+            if value.int not in {0, (1 << 128) - 1}:
+                references.add(_digest(f"uuid={value}"))
+        except ValueError:
+            pass
+    for serial in (server.get("serial"), chassis.get("serial")):
+        if usable(serial):
+            references.add(_digest(f"serial={serial.strip()}"))
+    selected = select_identity_port(to_mapping(getattr(hardware, "ports", None)) or {},
+        platform=getattr(host, "platform", ""), declaration=declaration)
+    if selected:
+        references.add(_digest(f"base_mac={selected.mac}"))
+    return references
+
+
 @dataclass(frozen=True, slots=True)
 class IdentityPort:
     """The selected physical observation, kept so registration can explain its ID."""

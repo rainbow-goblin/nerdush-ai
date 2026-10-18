@@ -22,11 +22,20 @@ import yaml
 from nerdush.discovery import netconf_openssh as netconf
 from nerdush.discovery import snmp_tools as snmp
 from nerdush.discovery.pci import gpu_inventory
+from nerdush.discovery.acquisition_errors import safe_detail, transport_reason
 
 from .connection_inventory import ConnectionTarget
 from .class_factory import factory_for
 
 logger = logging.getLogger(__name__)
+
+
+class SetupAnswers(dict):
+    """Retain per-host transport outcomes alongside successful setup tuples."""
+
+    def __init__(self):
+        super().__init__()
+        self.failures = {}
 
 
 def now() -> str:
@@ -106,8 +115,9 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
     """Collect setup and PCI display evidence in one existing Ansible session."""
     import ansible_runner  # type: ignore
 
-    answers = {}
+    answers = SetupAnswers()
     pci_answers = {}
+    pci_skipped = set()
     fstab_answers = {}
     link_answers = {}
     by_locator = {target.inventory_name: target.name for target in selected}
@@ -126,6 +136,13 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
             result = data.get("res", {})
             if not isinstance(result, dict):
                 return True
+            if event.get("event") in {"runner_on_failed", "runner_on_unreachable"}:
+                detail = safe_detail(result.get("msg") or result.get("stderr") or result.get("exception"))
+                reason = "ansible_" + transport_reason(detail)
+                if event.get("event") == "runner_on_unreachable" or data.get("task") not in pci_tasks | fstab_tasks | link_tasks:
+                    answers.failures[name] = reason
+                logger.warning("TOPOLOGY2 Ansible task failed host=%s task=%s event=%s rc=%s reason=%s detail=%s",
+                    name, data.get("task"), event.get("event"), result.get("rc"), reason, detail)
             if data.get("task") in link_tasks:
                 if (event.get("event") == "runner_on_ok" and result.get("rc") == 0
                         and isinstance(result.get("stdout"), str)):
@@ -146,13 +163,21 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
                     fstab_answers[name] = ([], ["fstab DNS reference read failed or was skipped"])
                 return True
             if data.get("task") in pci_tasks:
+                if event.get("event") == "runner_on_skipped" or result.get("skipped"):
+                    pci_skipped.add(name)
+                    logger.debug("TOPOLOGY2 PCI read skipped host=%s reason=collection_policy", name)
+                    return True
                 if (event.get("event") == "runner_on_ok" and type(result.get("rc")) is int
                         and result["rc"] == 0 and not result.get("skipped")
                         and isinstance(result.get("stdout"), str)):
                     inventory = gpu_inventory(result["stdout"])
                     pci_answers[name] = (inventory.rows, list(inventory.issues), now())
                 else:
-                    pci_answers[name] = ([], ["PCI display inventory read failed or was skipped"], now())
+                    reason = ("PCI display utility is not installed" if result.get("rc") == 127
+                              else f"PCI display inventory read failed (rc={result.get('rc')})")
+                    pci_answers[name] = ([], [reason], now())
+                    logger.warning("TOPOLOGY2 PCI read failed host=%s rc=%s detail=%s", name,
+                        result.get("rc"), safe_detail(result.get("msg") or result.get("stderr")))
                 return True
             facts = result.get("ansible_facts")
             if isinstance(facts, dict):
@@ -164,6 +189,7 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
         return True
 
     playbook[0]["tasks"][0]["ansible.builtin.setup"]["gather_subset"] = settings.ansible_gather_subset
+    playbook[0].setdefault("vars", {})["nerdush_gpu_on_virtual_machines"] = getattr(settings, "ansible_gpu_on_virtual_machines", False)
     if settings.ansible_vault_vars_path:
         playbook[0]["vars_files"] = [settings.ansible_vault_vars_path]
     envvars = {"ANSIBLE_NOCOLOR": "1", "ANSIBLE_SSH_PASSWORD_MECHANISM": settings.ansible_ssh_password_mechanism}
@@ -179,11 +205,16 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
                    "--limit", ",".join(target.inventory_name for target in selected)]
         if settings.ansible_ssh_common_args:
             cmdline.extend(["--ssh-common-args", settings.ansible_ssh_common_args])
-        ansible_runner.run(private_data_dir=directory, project_dir=str(project_dir),
+        started = monotonic()
+        logger.info("TOPOLOGY2 Ansible started targets=%s", len(selected))
+        runner = ansible_runner.run(private_data_dir=directory, project_dir=str(project_dir),
                            inventory=settings.runtime_inventory_path, playbook="facts.yml",
                            cmdline=shlex.join(cmdline), event_handler=event_handler, envvars=envvars,
                            quiet=True, json_mode=True, suppress_ansible_output=True,
                            timeout=settings.ansible_facts_timeout_seconds)
+        logger.info("TOPOLOGY2 Ansible completed targets=%s returned=%s missing=%s pci_skipped=%s rc=%s status=%s elapsed_s=%.3f",
+            len(selected), len(answers), len(selected) - len(answers), len(pci_skipped),
+            getattr(runner, "rc", None), getattr(runner, "status", None), monotonic() - started)
     for name, (facts, captured, complete) in list(answers.items()):
         if name in link_answers:
             from .interface_links import merge_link_inventory
@@ -195,11 +226,14 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
         linux = (facts.get("ansible_system") == "Linux"
                  or "ansible_system" not in facts and platform_by_name.get(name) == "linux")
         if pci_tasks and linux:
-            rows, issues, captured = pci_answers.get(name, (
-                [], ["PCI display inventory read did not return a result"], captured))
-            facts["ansible_gpus"] = rows
-            facts.setdefault("_branch_complete", {})["hardware.gpus"] = not issues
-            facts.setdefault("_branch_issues", {})["hardware.gpus"] = issues
+            if name in pci_skipped:
+                facts.setdefault("_branch_skipped", {})["hardware.gpus"] = "PCI read skipped by VM collection policy"
+            else:
+                rows, issues, _ = pci_answers.get(name, (
+                    [], ["PCI display inventory read did not return a result"], captured))
+                facts["ansible_gpus"] = rows
+                facts.setdefault("_branch_complete", {})["hardware.gpus"] = not issues
+                facts.setdefault("_branch_issues", {})["hardware.gpus"] = issues
         answers[name] = (facts, captured, complete)
     return answers
 

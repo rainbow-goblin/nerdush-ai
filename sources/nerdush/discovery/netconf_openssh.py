@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import logging
 import shlex
 import subprocess
 import xml.etree.ElementTree as ET
@@ -9,6 +10,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from .acquisition_errors import AcquisitionError, safe_detail, transport_reason
+
+logger = logging.getLogger(__name__)
 
 NETCONF_DELIMITER = "]]>]]>"
 NETCONF_BASE_NAMESPACE = "urn:ietf:params:xml:ns:netconf:base:1.0"
@@ -166,15 +171,19 @@ def execute_netconf_requests(
                    if _root_name(item) == "rpc-reply" and item.attrib.get("message-id")}
         if replies and any(_root_name(item) == "hello" for item in messages):
             return replies
-        raise RuntimeError(f"OpenSSH NETCONF timed out after {timeout_seconds:g}s") from exc
+        raise AcquisitionError("netconf_ssh_timeout", f"OpenSSH NETCONF timed out after {timeout_seconds:g}s") from exc
     if completed.returncode != 0:
         message = completed.stderr.strip().splitlines()
         detail = message[-1] if message else f"ssh exited {completed.returncode}"
-        raise RuntimeError(detail[:500])
+        diagnosis = safe_detail(completed.stderr)
+        reason = "netconf_ssh_" + transport_reason(completed.stderr)
+        logger.warning("NETCONF SSH failed host=%s user=%s port=%s returncode=%s reason=%s detail=%s",
+            target.host, target.user, target.port, completed.returncode, reason, diagnosis)
+        raise AcquisitionError(reason, diagnosis or detail[:500])
 
     messages = _netconf_messages(completed.stdout)
     if not any(_root_name(item) == "hello" for item in messages):
-        raise RuntimeError("NETCONF server hello was not received")
+        raise AcquisitionError("netconf_server_hello_missing", "NETCONF server hello was not received")
     return {
         str(item.attrib.get("message-id")): item
         for item in messages

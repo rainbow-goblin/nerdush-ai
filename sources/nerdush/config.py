@@ -398,6 +398,7 @@ class GraphEnrichmentSettings(BaseModel):
     checkmk_inventory_timezone: str | None = None
     source_priority: list[str]
     include_inventory_hosts: bool
+    retired_hosts: list[str] = Field(default_factory=list)
     concurrency: int = Field(ge=1, le=64)
     host_timeout_seconds: float = Field(ge=1, le=7200)
     inventory_timeout_seconds: float = Field(ge=1, le=300)
@@ -405,6 +406,7 @@ class GraphEnrichmentSettings(BaseModel):
     @model_validator(mode="after")
     def valid_priority(self) -> GraphEnrichmentSettings:
         """Validate syntax here; the loaded registry checks names and aliases."""
+        self.retired_hosts = list(dict.fromkeys(name.strip() for name in self.retired_hosts if name.strip()))
         if self.checkmk_inventory_timezone is not None:
             from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
             try:
@@ -550,6 +552,7 @@ class TopologySettings(BaseModel):
     ansible_gather_subset: list[str] = Field(
         default_factory=lambda: ["all", "!facter", "!ohai"]
     )
+    ansible_gpu_on_virtual_machines: bool = False
 
     # Validate topology and discovery limits as one coherent settings group.
     @model_validator(mode="after")
