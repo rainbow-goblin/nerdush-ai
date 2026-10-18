@@ -24,20 +24,7 @@ from nerdush.topology2.repository import Topology2Unavailable
 
 from .planning import Request
 from .adapters import nested_row
-
-PROCEDURES = {
-    "topology.schema": "Declared types, every field and relationship; optional type name.",
-    "topology.catalog": "Complete declared graph catalogue and installed source collections.",
-    "infrastructure.schema": "Source-specific declared fields for a collection; collection name required.",
-    "infrastructure.collection": "Complete source selection: collection, optional options map.",
-    "infrastructure.problems": "Current monitoring problems; optional options map.",
-    "infrastructure.metricSchema": "Declared numeric metrics, source bindings and time windows; no source I/O.",
-    "infrastructure.capabilities": "Compact generated index of types, functions, installed collections and acquisition options.",
-    "infrastructure.guide": "Configured query recipes; optional topic, no source I/O.",
-    "infrastructure.functions": "Every executable function and aggregate; no source I/O.",
-    "infrastructure.metrics": "Numeric metric projection for every requested host; metric list and optional hosts/freshness map.",
-    "topology.result": "Complete retained selection in this scope; result reference required.",
-}
+from .procedures import PROCEDURES, ROW, document as procedure_document, outputs
 
 
 def clauses(query):
@@ -78,7 +65,7 @@ def catalog(service, schema, kind=None):
         for start, path, end in entries if not kinds or start in kinds or end in kinds]
         for name, entries in schema.relationships.items()
         if not kinds or any(start in kinds or end in kinds for start, _, end in entries)}
-    result["procedures"] = PROCEDURES
+    result["procedures"] = procedure_document()
     result["collector_collections"] = sorted({name for adapter in service.adapters.values()
         for name in getattr(adapter, "collections", {})})
     result["logical_collections"] = sorted(service.protocol.get("logical_collections", {}))
@@ -189,6 +176,11 @@ class CypherRequest:
     async def acquire(self, name, args, *, source_filters=()):
         """Call configured acquisition methods with validated, narrow projections."""
         service = self.service
+        signature = PROCEDURES.get(name)
+        if signature is None:
+            raise QueryError(f"unknown_procedure: {name}")
+        if not signature["min_arguments"] <= len(args) <= signature["max_arguments"]:
+            raise QueryError(f"invalid_procedure_arity: {name}; arguments={signature['arguments']}")
         if name in {'infrastructure.capabilities', 'infrastructure.functions', 'infrastructure.guide'}:
             from .capabilities import document
             if len(args) > (1 if name == 'infrastructure.guide' else 0):
@@ -426,20 +418,20 @@ class CypherRequest:
             metadata = spec.setdefault("column_semantics", {})
             metadata.setdefault("source_backed", trusted)
             metadata.setdefault("field", column)
-        self.descriptors[clause.data[0]] = {"row": label}
-        self.prepared[id(clause)] = [{"row": self.view.node(label, row, ("procedure", index, offset),
+        self.descriptors[clause.data[0]] = outputs(label)
+        self.prepared[id(clause)] = [{ROW: self.view.node(label, row, ("procedure", index, offset),
                                       offset, "", None, (index, offset))}
                                      for offset, row in enumerate(rows)]
         # A procedure name may appear with different result schemas in one query.
         # The validator uses per-clause descriptors, not the last invocation.
-        self.descriptors[id(clause)] = {"row": label}
+        self.descriptors[id(clause)] = outputs(label)
 
     async def run(self):
         """Validate all resident expressions before source reads, then validate rows."""
         called = [clause for clause in clauses(self.query) if clause.kind == "call"]
         if getattr(self.service, "resident_only", False) and any(clause.data[0].startswith("infrastructure.") for clause in called):
             raise QueryError("source_procedures_require_query_infrastructure")
-        placeholder = {name: {"row": "unknown"} for name in PROCEDURES}
+        placeholder = {name: outputs() for name in PROCEDURES}
         Validator(self.schema, self.parameters, placeholder).validate(self.query)
         for clause in called:
             name, expressions, _, _ = clause.data

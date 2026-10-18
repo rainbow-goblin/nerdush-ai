@@ -98,11 +98,14 @@ class GraphSchema:
         """Build schema-only descriptors, including explicitly documented shortcuts."""
         self.schema, self.kinds = schema, deepcopy(schema.kinds)
         self.relationships = {}
+        self.entry_keys = {}
         for owner, definition in self.kinds.items():
             for name, spec in definition.get("fields", {}).items():
                 declared = spec["type"].removesuffix("?")
                 coll = collection_type(declared)
                 child = coll[1] if coll else declared
+                if coll and child in self.kinds:
+                    self.entry_keys.setdefault(child, set()).add("str" if coll[0] == "map" else "int")
                 if child in self.kinds and child != "AssetSet":
                     self.relationships.setdefault("HAS_" + name.upper(), []).append((owner, (name,), child))
         for name, (owner, path, child) in ALIASES.items():
@@ -125,12 +128,14 @@ class GraphSchema:
         """Check a declared field, keeping absent values separate from invalid names."""
         if name.startswith("_"):
             raise QueryError("private_fields_unavailable")
-        if name == "key":
-            return "unknown"
         fields = self.kinds.get(kind, {}).get("fields", {})
+        if name == "key" and name not in fields:
+            types = self.entry_keys.get(kind, set())
+            return next(iter(types)) if len(types) == 1 else "unknown"
         if name not in fields:
             suggestions = get_close_matches(name, fields, n=4)
-            raise QueryError(f"unknown_field: {kind}.{name}; suggestions={suggestions}; use CALL topology.schema('{kind}')")
+            available = sorted({*fields, "key"})
+            raise QueryError(f"unknown_field: {kind}.{name}; suggestions={suggestions}; available={available}; use CALL topology.schema('{kind}')")
         declared = fields[name]["type"].removesuffix("?")
         collection = collection_type(declared)
         # Typed maps are exposed as entry lists with a stable .key property.
@@ -152,7 +157,12 @@ class GraphSchema:
         result = self.schema.document(kinds)
         result = deepcopy(result)
         for kind, definition in result["kinds"].items():
+            if "key" not in definition["fields"]:
+                definition["fields"]["key"] = {"type": self.field(kind, "key"), "virtual": True,
+                    "description": "Owner-local collection key (string map key or integer list index); not a global identity. A single nested record has no collection key."}
             for name, spec in definition["fields"].items():
+                if spec.get("virtual"):
+                    continue
                 native = spec["type"]
                 exposed = self.field(kind, name)
                 if exposed != native.removesuffix("?"):

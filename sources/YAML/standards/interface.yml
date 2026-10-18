@@ -100,6 +100,8 @@ enums:
   - GB
   - TB
   - compact_rate
+  value_format:
+  - ipv4_cidr
   acquisition:
   - direct
   - cache
@@ -315,6 +317,11 @@ schemas:
         type: string
         enum: display_unit
         nullable: true
+      format:
+        type: string
+        enum: value_format
+        nullable: true
+        description: Explicit value formatter. ipv4_cidr displays a string or a list of structured {ip, prefix} values as IPv4 CIDR, one address per line, omitting IPv6 from this display only. A missing prefix remains unknown; the retained source is unchanged.
       compact:
         type: boolean
         nullable: true

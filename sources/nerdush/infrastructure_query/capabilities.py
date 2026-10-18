@@ -1,11 +1,13 @@
 """Compact discoverable indexes generated from the executable registries."""
 from nerdush.topology2.cypher_runtime import FUNCTIONS
 from nerdush.topology2.cypher_parser import AGGREGATES
+from .procedures import document as procedure_document
 
 
 def document(service, schema):
     """Describe installed/configured sources without acquiring infrastructure."""
     return {
+        'procedures': procedure_document(),
         'types': {name: {'fields': len(spec['fields']), 'description': spec.get('description', '')}
                   for name, spec in schema.kinds.items()},
         'relationships': sorted(schema.relationships),
@@ -27,9 +29,18 @@ def document(service, schema):
 
 def compact_index(service, schema):
     """Keep every declared type discoverable without repeating all its fields."""
-    return ('DECLARED TYPES (complete fields via topology.schema(type) or list of types): '
-        + ', '.join(sorted(schema.kinds)) + '\nRELATIONSHIP TYPES (paths via topology.schema): '
-        + ', '.join(sorted(schema.relationships)) + '\nINSTALLED COLLECTOR COLLECTIONS: '
+    fields = '\n'.join(kind + '(' + ','.join(name + ':' + schema.field(kind, name)
+        for name in sorted({*spec['fields'], 'key'})) + ')'
+        for kind, spec in sorted(schema.kinds.items()))
+    paths = '\n'.join(name + ': ' + '; '.join(owner + '->' + child +
+        (' via ' + '.'.join(path) if path else '') for owner, path, child in entries)
+        for name, entries in sorted(schema.relationships.items()))
+    procedures = '\n'.join(name + '(' + ','.join(spec['arguments']) + ') YIELD row' +
+        ('; row.catalog contains the catalogue' if spec.get('catalog') else '')
+        for name, spec in procedure_document().items())
+    return ('CALL SIGNATURES (one query per call; optional arguments end in ?):\n' + procedures
+        + '\nTYPED RECORD FIELDS (map entries are lists; .key is owner-local, never global):\n' + fields
+        + '\nDIRECTED RELATIONSHIPS (start->end):\n' + paths + '\nINSTALLED COLLECTOR COLLECTIONS: '
         + ', '.join(sorted({name for adapter in service.adapters.values()
                            for name in getattr(adapter, 'collections', {}) if adapter.supports(name)}))
         + '\nGUIDE TOPICS: ' + ', '.join(sorted(getattr(service.declaration, 'query_guides', {}))))

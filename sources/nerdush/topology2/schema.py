@@ -463,9 +463,13 @@ class Declaration:
         declared = str(spec["type"])
         if "unknown_values" in spec:
             values = spec["unknown_values"]
-            if (declared != "enum" or not isinstance(values, list)
-                    or any(value not in spec.get("values", []) for value in values)):
-                raise SchemaError(f"{kind}.{field}: unknown_values must be declared enum values")
+            enum_values = declared == "enum" and isinstance(values, list) and all(
+                value in spec.get("values", []) for value in values)
+            numeric_values = declared in {"int", "float"} and isinstance(values, list) and all(
+                type(value) in ({int} if declared == "int" else {int, float}) and math.isfinite(value)
+                for value in values)
+            if not (enum_values or numeric_values):
+                raise SchemaError(f"{kind}.{field}: unknown_values must match declared enum or numeric type")
         bounds = spec.get("range")
         if bounds is not None and (
             declared not in {"int", "float"} or not isinstance(bounds, list) or len(bounds) != 2

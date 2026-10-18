@@ -301,6 +301,24 @@ class Validator:
                                 self.variables[rel.name] = "list[relationship]" if rel.variable else "relationship"
                             for _, value in rel.properties:
                                 self.expression(value)
+                        # Reject only paths that the declared graph cannot contain.
+                        # This checks label/edge structure, never the user's intent.
+                        for index, rel in enumerate(pattern.relationships):
+                            if rel.variable or not rel.types:
+                                continue
+                            left, right = pattern.nodes[index:index + 2]
+                            start = self.variables.get(left.name, left.labels[0] if left.labels else "node")
+                            end = self.variables.get(right.name, right.labels[0] if right.labels else "node")
+                            if start not in self.graph.kinds or end not in self.graph.kinds:
+                                continue
+                            edges = [(a, b) for typ in rel.types for a, _, b in self.graph.relationships[typ]]
+                            allowed = ((start, end) in edges if rel.direction == "out" else
+                                       (end, start) in edges if rel.direction == "in" else
+                                       (start, end) in edges or (end, start) in edges)
+                            if not allowed:
+                                paths = [f"{a}-[:{typ}]->{b}" for typ in rel.types
+                                         for a, _, b in self.graph.relationships[typ]]
+                                raise QueryError(f"incompatible_relationship_path: {start} {rel.types} {end}; declared={paths}; use CALL topology.schema(['{start}','{end}'])")
                         if pattern.name:
                             self.variables[pattern.name] = "path"
                     if predicate and (aggregated(predicate) or self.expression(predicate) not in {"bool", "unknown"}):
@@ -352,7 +370,7 @@ class Validator:
                         if source == "*":
                             self.variables.update(descriptor)
                         elif source not in descriptor:
-                            raise QueryError(f"unknown_procedure_column: {name}.{source}")
+                            raise QueryError(f"unknown_procedure_column: {name}.{source}; available={sorted(descriptor)}")
                         else:
                             self.variables[target] = descriptor[source]
                     if predicate and (aggregated(predicate) or self.expression(predicate) not in {"bool", "unknown"}):

@@ -1,0 +1,42 @@
+"""Executable CALL signatures shared by validation and model discovery."""
+
+ROW = "row"
+
+# The public YIELD binding is a retained row for every procedure. Discovery
+# rows contain a catalog field; catalog is not a separate YIELD binding.
+PROCEDURES = {
+    "topology.schema": {"arguments": ["type_or_types?"], "min_arguments": 0, "max_arguments": 1, "catalog": True,
+        "description": "Every declared field, virtual key and relationship for the requested types."},
+    "topology.catalog": {"arguments": [], "min_arguments": 0, "max_arguments": 0, "catalog": True,
+        "description": "Complete graph and installed source catalogue."},
+    "infrastructure.schema": {"arguments": ["collection"], "min_arguments": 1, "max_arguments": 1, "catalog": True,
+        "description": "Source-specific fields for a collection."},
+    "infrastructure.collection": {"arguments": ["collection", "options?"], "min_arguments": 1, "max_arguments": 2,
+        "description": "Complete source selection with declared collection options."},
+    "infrastructure.problems": {"arguments": ["options?"], "min_arguments": 0, "max_arguments": 1,
+        "description": "Current monitoring problems."},
+    "infrastructure.metricSchema": {"arguments": [], "min_arguments": 0, "max_arguments": 0, "catalog": True,
+        "description": "Numeric metrics, source bindings and time windows."},
+    "infrastructure.capabilities": {"arguments": [], "min_arguments": 0, "max_arguments": 0, "catalog": True,
+        "description": "Types, functions, installed collections and acquisition options."},
+    "infrastructure.guide": {"arguments": ["topic?"], "min_arguments": 0, "max_arguments": 1, "catalog": True,
+        "description": "Configured query recipes; no source I/O."},
+    "infrastructure.functions": {"arguments": [], "min_arguments": 0, "max_arguments": 0, "catalog": True,
+        "description": "Every executable function and aggregate."},
+    "infrastructure.metrics": {"arguments": ["metric_ids", "options?"], "min_arguments": 1, "max_arguments": 2,
+        "description": "Numeric metrics per requested host/component."},
+    "topology.result": {"arguments": ["result_ref", "options?"], "min_arguments": 1, "max_arguments": 2,
+        "description": "Complete retained selection in this scope; no acquisition."},
+}
+
+
+def outputs(kind="unknown"):
+    """Bind exactly the same YIELD name during planning and materialization."""
+    return {ROW: kind}
+
+
+def document():
+    """Publish the actual YIELD shape rather than an assumed generic value."""
+    return {name: {**spec, "yields": outputs("record"),
+                   **({"row_fields": {"catalog": "record"}} if spec.get("catalog") else {})}
+            for name, spec in PROCEDURES.items()}

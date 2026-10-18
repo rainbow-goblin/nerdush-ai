@@ -2017,7 +2017,7 @@ kinds:
       model:             {type: str, description: "Source-reported product/model identifier."}
       admin_status:      {type: enum, values: [up, down, testing, unknown], description: "Configured administrative interface status from static inventory, not fresh monitoring."}
       oper_status:       {type: enum, values: [up, down, testing, unknown, dormant, not_present, lower_layer_down], description: "Reported operational interface status at static collection time."}
-      speed_mbps:        {type: int, unit: mbit_per_second, description: "Reported interface capacity in megabits per second; not measured current throughput. Unit: mbit_per_second."}
+      speed_mbps:        {type: int, unit: mbit_per_second, unknown_values: [0], description: "Reported interface capacity in megabits per second; zero is an unknown capacity, not measured throughput. Unit: mbit_per_second."}
       mtu:               {type: int, unit: byte, description: "Reported interface maximum transmission unit in bytes. Unit: byte."}
       driver:            {type: str, description: "Reported interface driver name/version text."}
       pci_address:       {type: str, description: "Reported PCI bus/device/function address."}
@@ -2224,7 +2224,7 @@ kinds:
       snmp_index:        {type: int, description: "Reported SNMP ifIndex retained as evidence; not a graph-wide identifier."}
       snmp_description:  {type: str, description: "Reported SNMP interface description (ifDescr)."}
       description:       {type: str, description: "Source-provided descriptive text for this inventory object."}
-      speed_mbps:        {type: int, unit: mbit_per_second, description: "Reported interface capacity in megabits per second; not measured current throughput. Unit: mbit_per_second."}
+      speed_mbps:        {type: int, unit: mbit_per_second, unknown_values: [0], description: "Reported interface capacity in megabits per second; zero is an unknown capacity, not measured throughput. Unit: mbit_per_second."}
       mtu:               {type: int, unit: byte, description: "Reported MTU on this interface; for logical interfaces it need not match the underlying physical port."}
       admin_status:      {type: enum, values: [up, down, testing, unknown], description: "Configured administrative interface status from static inventory, not fresh monitoring."}
       oper_status:       {type: enum, values: [up, down, testing, unknown, dormant, not_present, lower_layer_down], description: "Reported operational interface status at static collection time."}
@@ -2310,7 +2310,7 @@ kinds:
       lacp:         {type: enum, values: [active, passive], description: "Reported LACP mode; absent does not imply disabled."}
       description:  {type: str, description: "Source-provided descriptive text for this inventory object."}
       snmp_index:   {type: int, description: "Reported SNMP ifIndex retained as evidence; not a graph-wide identifier."}
-      speed_mbps:   {type: int, unit: mbit_per_second, description: "Reported interface capacity in megabits per second; not measured current throughput. Unit: mbit_per_second."}
+      speed_mbps:   {type: int, unit: mbit_per_second, unknown_values: [0], description: "Reported interface capacity in megabits per second; zero is an unknown capacity, not measured throughput. Unit: mbit_per_second."}
       mtu:          {type: int, unit: byte, description: "Reported interface maximum transmission unit in bytes. Unit: byte."}
       mac:          {type: mac, description: "Canonical observed MAC address; can be shared and is not globally unique by assumption."}
 

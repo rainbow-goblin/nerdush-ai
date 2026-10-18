@@ -42,6 +42,22 @@ def test_schema_catalogue_and_executable_typed_entry_collections_agree(environme
     assert evaluate(environment, "MATCH (i:Interface) UNWIND i.addresses AS a RETURN a.key AS ip")["rows"] == [{"ip": "192.0.2.1"}]
 
 
+def test_virtual_map_keys_are_typed_and_documented(environment):
+    schema = GraphSchema(environment[0].schema)
+    assert schema.field("Address", "key") == "str"
+    assert schema.document(["Address"])["kinds"]["Address"]["fields"]["key"]["type"] == "str"
+    result = evaluate(environment, "MATCH (i:Interface) UNWIND i.addresses AS a RETURN a.key+'/'+toString(a.prefix) AS cidr")
+    assert result["rows"] == [{"cidr": "192.0.2.1/24"}]
+
+
+def test_incompatible_declared_path_is_an_error_even_when_optional(environment):
+    with pytest.raises(QueryError, match="incompatible_relationship_path"):
+        evaluate(environment, "MATCH (h:Host) OPTIONAL MATCH (h)-[:HAS_INTERFACES]->(i:Interface) RETURN i.name")
+    # The valid nested path and Host shortcut remain ordinary graph queries.
+    rows = evaluate(environment, "MATCH (h:Host)-[:HAS_NETWORK]->(:NetworkSection)-[:HAS_INTERFACES]->(i:Interface) RETURN i.name")
+    assert len(rows["rows"]) == 2
+
+
 def test_bridge_uplinks_keep_guest_taps_in_evidence_without_displaying_them(environment):
     from dataclasses import replace
 

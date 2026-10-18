@@ -8,10 +8,13 @@ into complete coverage or replace original provenance with a delivery timestamp.
 from __future__ import annotations
 
 import json
+import logging
 from copy import deepcopy
 
 from nerdush.agent.paging import estimate_tokens
 from nerdush.agent.budget_middleware import ModelInputBudgetExceeded
+
+logger = logging.getLogger(__name__)
 
 
 def retained_result_delivery(payload: str, entry, state, *, available_tokens: int) -> str:
@@ -98,4 +101,7 @@ def retained_result_delivery(payload: str, entry, state, *, available_tokens: in
             break
         envelope = candidate
     entry.model_result_complete = bool(envelope["preview"]["complete"] and not metadata_reduced)
+    logger.info("INFRASTRUCTURE_PREVIEW request_id=%s result_ref=%s retained_rows=%s original_preview_rows=%s delivered_rows=%s metadata_reduced=%s available_tokens=%s",
+                getattr(state, "request_id", None), decoded.get("result_ref"), preview.get("total_rows"),
+                len(decoded.get("rows", [])), len(envelope["rows"]), metadata_reduced, available_tokens)
     return encode(envelope)

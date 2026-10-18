@@ -8,6 +8,7 @@ conversion and column layout here affect display only, never the stored values.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections import Counter
 from datetime import UTC, datetime
@@ -25,6 +26,8 @@ from nerdush.presentation.selection import selected_row_references
 from nerdush.presentation.units import BYTE_FACTORS as _BYTE_FACTORS
 from nerdush.presentation.units import RATE_FACTORS, compact_rate
 from nerdush.topology2.query import QueryError
+
+logger = logging.getLogger(__name__)
 
 
 class RetainedResultReader(Protocol):
@@ -64,11 +67,11 @@ def _visible(
 ) -> object:
     value = _structured(value)
     if isinstance(value, dict):
-        if (not show_references and isinstance(value.get("label"), str)
+        if (isinstance(value.get("label"), str)
                 and isinstance(value.get("properties"), dict)
                 and set(value) <= {"label", "key", "properties"}):
             properties = dict(value["properties"])
-            if value.get("key") is not None and not _reference(value["key"]):
+            if isinstance(value.get("key"), str) and (show_references or not _reference(value["key"])):
                 properties.setdefault("key", value["key"])
             return _visible(properties, show_references, formats)
         return {
@@ -186,6 +189,17 @@ class _Values:
 
     def cell(self, value: object, column: object, *, summarize: bool = False) -> str:
         semantic = self.column_semantics.get(column.key, {})
+        if value is not None and value in semantic.get("unknown_values", []):
+            self.unknown = True
+            return self.formats.unknown_value
+        if getattr(column, "format", None) == "ipv4_cidr":
+            from nerdush.presentation.addresses import ipv4_cidr
+            try:
+                addresses = ipv4_cidr(value)
+                return "<br>".join(addresses) if addresses else self.compact(None)
+            except (ValueError, TypeError):
+                self.diagnostics.append(self.formats.label("observations.invalid_display_unit", self.language).format(label=column.label))
+                return self.compact(None)
         source_unit = semantic.get("unit")
         registry = self.settings.quantity_units
         if column.unit is None and source_unit in registry:
@@ -369,62 +383,6 @@ def _monitoring_rows(rows: list[dict], columns: list[object]) -> list[dict] | No
     return records
 
 
-def _expand_record_collection(rows, columns, values, presentation):
-    """Display one selected collection as object rows, never as a clipped cell.
-
-    Multiple independent collections are deliberately not multiplied: that
-    would fabricate correlations. Scalar owner/group columns remain repeated
-    alongside the objects; original retained evidence is untouched.
-    """
-    candidates = [column for column in columns if not (
-                      values.column_semantics.get(column.key, {}).get("derived")
-                      and presentation.purpose != "details")
-                  and any(isinstance(row.get(column.key), list) and row[column.key] for row in rows)
-                  and all(row.get(column.key) is None or isinstance(row.get(column.key),list)
-                          and all(isinstance(item,dict) for item in row[column.key]) for row in rows)]
-    if len(candidates)!=1:
-        return rows,columns
-    column=candidates[0]
-    expanded=[]
-    kinds = {item.get("label") for row in rows for item in row.get(column.key) or []}
-    kind = next(iter(kinds)) if len(kinds) == 1 else None
-    fields = values.settings.record_overviews.get(kind, []) if presentation.purpose != "details" and not presentation.preserve_columns else []
-    overview_keys = {field.path: ("$overview." if field.operation == "count" else "") + field.path for field in fields}
-    from nerdush.presentation.overview import _read
-    for row in rows:
-        items=row.get(column.key)
-        if not items:
-            expanded.append({key:value for key,value in row.items() if key!=column.key})
-        for item in items or []:
-            original = item
-            # Envelope keys are collection identities, not optional references.
-            # Keep them even when the caller opts into technical references.
-            if isinstance(item.get("label"), str) and isinstance(item.get("properties"), dict):
-                item = {"key": item.get("key"), **item["properties"]}
-            else:
-                item = dict(item)
-            item = _visible(item, presentation.show_references, values.formats)
-            if fields:
-                item.update({overview_keys[field.path]: (len(value) if isinstance(value, (dict, list, tuple)) else None)
-                             if field.operation == "count" else value
-                             for field in fields for value in [_read(original, field.path)]})
-            expanded.append({**{key:value for key,value in row.items() if key!=column.key},
-                             **{column.key+'.'+key:value for key,value in item.items()}})
-    keys=list(dict.fromkeys(key for row in expanded for key in row if key.startswith(column.key+'.')))
-    children=_default_columns(keys,values.settings,values.language,values.column_type)
-    for child in children:
-        child.label=child.key.removeprefix(column.key+'.').replace('_',' ')
-        field = child.key.removeprefix(column.key + '.')
-        metadata = values.column_semantics.get(column.key, {})
-        values.column_semantics[child.key] = {**{key: metadata[key] for key in ('source_scope', 'owner_kinds') if key in metadata},
-                                            **metadata.get('record_fields', {}).get(field, {})}
-    if fields:
-        children = [values.column_type(key=column.key + '.' + overview_keys[field.path],
-                    label=field.labels.get(values.language, field.labels['en']),
-                    unit=field.unit, display_unit=field.display_unit) for field in fields]
-    return expanded,[*columns[:columns.index(column)],*children,*columns[columns.index(column)+1:]]
-
-
 def _render_rows(
     rows: list[dict], columns: list[object], presentation: object, values: _Values
 ) -> str:
@@ -501,6 +459,8 @@ def _render_rows(
     constants = tuple(i for i, c in enumerate(columns)
                       if len(rows) > 1 and all(row.get(c.key) == rows[0].get(c.key) for row in rows)
                       and rows[0].get(c.key) is not None
+                      and values.column_semantics.get(c.key, {}).get("field", c.key.rsplit(".", 1)[-1])
+                          not in values.formats.table_rendering.primary_compact_fields
                       and rows[0].get(c.key) not in values.column_semantics.get(c.key, {}).get("unknown_values", []))
     values.exact_columns, values.precision = set(), {}
     for c in columns:
@@ -541,7 +501,7 @@ def _render_rows(
             )
             for row in rows
         )
-    if not (kind == "table" and presentation.preserve_columns) and (presentation.purpose == "details" or (
+    if kind != "table" and (presentation.purpose == "details" or (
         presentation.purpose == "diagnosis"
         and len(rows) == 1
         and any(_complex(row.get(c.key)) for row in rows for c in columns)
@@ -566,6 +526,8 @@ def _render_rows(
         def table_cell(row, column):
             """Keep scalar collections legible without wrapping a CIDR between its parts."""
             value = row.get(column.key)
+            if getattr(column, "format", None):
+                return values.cell(value, column)
             if isinstance(value, (list, tuple)) and value and not any(_complex(item) for item in value):
                 return "<br>".join(values.cell(item, column) for item in value)
             return values.cell(value, column, summarize=presentation.purpose != "details")
@@ -877,7 +839,8 @@ def render_answer(
             diagnostic_columns = set(values.formats.table_rendering.diagnostic_columns) if presentation.purpose != "details" and not presentation.preserve_columns else set()
             meaningful = [column for column in columns if column.key not in diagnostic_columns]
             columns = meaningful or columns
-            rows, columns = _expand_record_collection(rows, columns, values, presentation)
+            # One retained row remains one displayed entity. A child table is
+            # selected explicitly through UNWIND, never inferred from its cells.
             # Expanding a record introduces child fields after the top-level
             # selection. Apply the same policy to their declared field names.
             def is_diagnostic(key):
@@ -981,6 +944,9 @@ def render_answer(
             if values.table_title:
                 blocks.append(values.table_title)
             blocks.append(_render_rows(rows, columns, presentation, values))
+            logger.info("ANSWER_TABLE result_ref=%s retained_rows=%s rendered_rows=%s columns=%s kind=%s purpose=%s delivery=%s",
+                        reference, len(result.get("rows", [])), len(rows), [column.key for column in columns],
+                        presentation.kind, presentation.purpose, presentation.delivery)
             values.detail_headers, values.detail_rows = (), ()
             values.table_title = ""
             values.detail_members = False
