@@ -187,6 +187,12 @@ class _Values:
     def cell(self, value: object, column: object, *, summarize: bool = False) -> str:
         semantic = self.column_semantics.get(column.key, {})
         source_unit = semantic.get("unit")
+        registry = self.settings.quantity_units
+        if column.unit is None and source_unit in registry:
+            column = column.model_copy(update={'unit': registry[source_unit]['canonical'],
+                'display_unit': column.display_unit or self.formats.table_rendering.default_display_units.get(source_unit)})
+        elif column.unit in registry and registry[column.unit]['canonical'] != column.unit:
+            column = column.model_copy(update={'unit': registry[column.unit]['canonical']})
         display_unit = self.formats.table_rendering.default_display_units.get(source_unit)
         if column.unit is None and display_unit:
             column = column.model_copy(update={"unit": source_unit, "display_unit": display_unit})
@@ -237,6 +243,27 @@ class _Values:
                     )
                 )
                 return self.compact(value, summarize=summarize)
+        if column.unit in registry and column.unit != 'bytes' and value is not None:
+            try:
+                source = registry[column.unit]
+                target = registry.get(column.display_unit or column.unit)
+                if target is None or target['dimension'] != source['dimension']:
+                    raise ValueError('incompatible quantity display unit')
+                raw = value.get('decimal') if isinstance(value, dict) else value
+                with localcontext() as context:
+                    context.prec = max(28, len(str(raw)) + 16)
+                    amount = Decimal(str(raw)) * Decimal(str(source['scale'])) / Decimal(str(target['scale']))
+                    if not amount.is_finite():
+                        raise InvalidOperation
+                    rendered = format(amount, '.' + str(self.precision.get(
+                        column.key, self.settings.quantity_decimal_places)) + 'f')
+                    if amount and Decimal(rendered)==0:
+                        rendered = format(amount, 'f')
+                    if '.' in rendered:
+                        rendered = rendered.rstrip('0').rstrip('.')
+                return rendered + (' ' + target['symbol'] if target['symbol'] else '')
+            except (InvalidOperation, ValueError, TypeError, KeyError):
+                self.diagnostics.append(self.formats.label('observations.invalid_display_unit', self.language).format(label=column.label))
         if not _complex(value) and value is not None:
             semantic = self.column_semantics.get(column.key, {})
             domain = (self.settings.value_labels.get(column.key)

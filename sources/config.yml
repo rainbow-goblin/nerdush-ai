@@ -649,6 +649,8 @@ agent:
     max_targeted_hosts: 4
     log_window_minutes: 360
     log_max_events: 100
+    # Only declared non-null source operands with equivalent semantics qualify.
+    predicate_pushdown_enabled: true
   observations:
     # Tolerance for source measurements; cache retention is configured independently.
     freshness_max_age_seconds:

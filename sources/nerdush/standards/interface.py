@@ -9,6 +9,7 @@ or operational default is selected by this module.
 from __future__ import annotations
 
 import json
+import math
 import re
 from copy import deepcopy
 from pathlib import Path
@@ -90,6 +91,20 @@ class InterfaceStandard:
 
     def __init__(self, document: dict, defaults: dict):
         self.document, self.defaults = deepcopy(document), deepcopy(defaults)
+        self.quantities = {}
+        for name, spec in self.document.get('quantities', {}).items():
+            if (not isinstance(spec, dict) or not isinstance(spec.get('symbol'), str)
+                    or not isinstance(spec.get('dimension'), str) or type(spec.get('scale')) not in {int, float}
+                    or not math.isfinite(spec['scale']) or spec['scale'] <= 0):
+                raise ValueError('Invalid quantity declaration: ' + name)
+            for alias in [name, *spec.get('aliases', [])]:
+                if alias in self.quantities:
+                    raise ValueError('Duplicate quantity alias: ' + alias)
+                self.quantities[alias] = {**spec, 'canonical': name}
+        for choice in ('source_unit', 'display_unit'):
+            if choice in self.document.get('enums', {}):
+                self.document['enums'][choice] = list(dict.fromkeys([
+                    *self.document['enums'][choice], *self.quantities]))
         self.models: dict[str, type[BaseModel]] = {}
         self._building: set[str] = set()
         self._validate_document()

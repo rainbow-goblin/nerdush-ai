@@ -37,9 +37,8 @@ def register_infrastructure_tool(
 
     catalogue = ""
     if service is not None and getattr(service, "graph", None) is not None:
-        catalogue = "\n\n" + GraphSchema(service.graph.schema).catalogue()
-        catalogue += "\nINSTALLED COLLECTOR COLLECTIONS: " + ", ".join(sorted({name for adapter in service.adapters.values()
-            for name in getattr(adapter, "collections", {})}))
+        from nerdush.infrastructure_query.capabilities import compact_index
+        catalogue = "\n\n" + compact_index(service, GraphSchema(service.graph.schema))
     return StructuredTool.from_function(
         name="query_infrastructure", coroutine=query_infrastructure,
         args_schema=arguments,

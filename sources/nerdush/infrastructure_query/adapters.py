@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 from copy import deepcopy
 
@@ -197,10 +198,11 @@ class LiveAdapter:
     name = "checkmk"
     requires_target = False
 
-    def __init__(self, live, protocol: dict):
+    def __init__(self, live, protocol: dict, *, timezone='UTC'):
         """Load allowed logical tables and observation roles from YAML declarations."""
         self.live = live
         self.capability = protocol["source_capabilities"][self.name]
+        self.timezone = timezone
         self._descriptions = {}
         self._lock = asyncio.Lock()
 
@@ -230,10 +232,10 @@ class LiveAdapter:
         return deepcopy(self._descriptions[path])
 
     async def read(self, path: str, fields: tuple[str, ...], *, filters=(), identities=None,
-                   time_range=None, freshness=None, scope=None) -> dict:
+                   time_range=None, freshness=None, scope=None, options=None) -> dict:
         """Fetch declared native columns without final limits, sorting or aggregation."""
-        if time_range:
-            raise QueryError("live_source_has_no_declared_time_window_binding")
+        if options:
+            raise QueryError('unsupported_live_source_options')
         descriptor = await self.describe(path)
         requested = list(dict.fromkeys(fields or descriptor.keys()))
         if any(field not in descriptor or "." in field for field in requested):
@@ -246,6 +248,19 @@ class LiveAdapter:
                 requested.append(identity_field)
         lines = [f"GET {path}", "Columns: " + " ".join(requested)]
         lines.extend(f"{name}: {value}" for name, value in filters)
+        window = None
+        if time_range:
+            from .windows import time_window
+            binding = self.capability.get('time_windows', {}).get(path)
+            if not binding or binding['field'] not in descriptor or binding.get('unit') != 'unix_second':
+                raise QueryError('live_source_has_no_declared_time_window_binding')
+            _, start, end = time_window(time_range, self.timezone)
+            window = {'start': start.isoformat(), 'end': end.isoformat(), 'timezone': self.timezone,
+                      'field': binding['field'], 'unit': binding['unit']}
+            # Native event time is an integer Unix second, unlike check times
+            # of arbitrary monitoring columns. No final row limit is applied.
+            lines.extend([f"Filter: {binding['field']} >= {math.ceil(start.timestamp())}",
+                          f"Filter: {binding['field']} <= {math.floor(end.timestamp())}"])
         if identities is not None:
             identity_field = self.capability.get("identity", {}).get(path, {}).get("name")
             names = list(dict.fromkeys(str(item.get("name") or item.get("canonical_name"))
@@ -263,6 +278,8 @@ class LiveAdapter:
             lines.append(f"Filter: {identity_field} ~ {pattern}")
         result = await self.live.query("\n".join(lines))
         result.setdefault("column_paths", {name: name for name in requested})
+        if window is not None:
+            result['time_window'] = window
         return result
 
     async def execute_native(self, request) -> dict:

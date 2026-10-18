@@ -78,7 +78,7 @@ _PRECEDENCE = {"OR": 1, "XOR": 2, "AND": 3, "=": 4, "<>": 4, "!=": 4,
                "<": 4, "<=": 4, ">": 4, ">=": 4, "=~": 4, "IN": 4,
                "CONTAINS": 4, "STARTS WITH": 4, "ENDS WITH": 4, "IS NULL": 4,
                "IS NOT NULL": 4, "+": 5, "-": 5, "*": 6, "/": 6, "%": 6, "^": 7}
-AGGREGATES = frozenset({"count", "sum", "avg", "min", "max", "collect", "stdev", "stdevp"})
+AGGREGATES = frozenset({"count", "sum", "avg", "min", "max", "collect", "stdev", "stdevp", "percentilecont", "percentiledisc"})
 
 
 def walk(expression):

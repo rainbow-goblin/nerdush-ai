@@ -43,7 +43,7 @@ class InfrastructureQueryService:
         self.adapters = {}
         self.register(GraphAdapter(graph))
         if live is not None:
-            self.register(LiveAdapter(live, self.protocol))
+            self.register(LiveAdapter(live, self.protocol, timezone=settings.timezone))
         for adapter in adapters:
             self.register(adapter)
 
@@ -347,7 +347,8 @@ class InfrastructureQueryService:
             with progress_operation("collecting_evidence", source=adapter.name, operation=request.path):
                 try:
                     result = await adapter.read(request.path, projection, identities=identities or None,
-                        filters=(), time_range=request.time_range, freshness=request.freshness, scope=scope)
+                        filters=(), time_range=request.time_range, freshness=request.freshness, scope=scope,
+                        **({'options': request.options} if request.options else {}))
                 except (OSError, ValueError, QueryError) as exc:
                     issues.append(issue(adapter.name, "source_failed", str(exc), error=str(exc)))
                     continue
@@ -417,6 +418,15 @@ class InfrastructureQueryService:
                       "scope": {"collection": request.path, "sources": attempts,
                                 "hosts": [identity["canonical_name"] for identity in identities]},
                       "details": detail})
+        for column, path in selected.get('column_paths', {}).items():
+            declaration = next((description[path] for description in descriptions.values()
+                                if path in description), None)
+            if declaration:
+                selected.setdefault('column_semantics', {})[column] = {
+                    'field': path.rsplit('.',1)[-1], 'source_backed':True,
+                    **({'unit':declaration['unit']} if declaration.get('unit') else {})}
+        if any(item.get('time_window') for item in inputs):
+            selected['source_windows'] = [item['time_window'] for item in inputs if item.get('time_window')]
         return self._retain(selected, scope, replace_refs=tuple(source_refs))
 
     async def _keys(self, inputs: list[dict], fields: tuple[str, ...], collection: str, issues: list) -> dict:

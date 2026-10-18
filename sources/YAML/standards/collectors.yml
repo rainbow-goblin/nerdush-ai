@@ -1,47 +1,310 @@
-# Logical data capabilities of existing fixed read-only collectors. These
-# declarations map source responses; they never contain commands supplied by a model.
+# Bindings for installed read-only services. Commands and RPC allow-lists remain in their backends.
 version: nerdush-collectors/v1
 sources:
   ssh:
     operations:
-      system: {backend: linux, operation: system, platforms: [linux]}
-      hardware: {backend: linux, operation: hardware, platforms: [linux]}
-      memory: {backend: linux, operation: memory, platforms: [linux]}
-      network: {backend: linux, operation: network, platforms: [linux]}
+      system:
+        backend: linux
+        operation: system
+        platforms:
+        - linux
+      hardware:
+        backend: linux
+        operation: hardware
+        platforms:
+        - linux
+      memory:
+        backend: linux
+        operation: memory
+        platforms:
+        - linux
+      network:
+        backend: linux
+        operation: network
+        platforms:
+        - linux
       zfs_summary:
         backend: linux
         operation: zfs
-        platforms: [linux]
-        selector: {view: summary}
+        platforms:
+        - linux
+        selector:
+          view: summary
       zfs_datasets:
         backend: linux
         operation: zfs
-        platforms: [linux]
-        selector: {view: datasets}
+        platforms:
+        - linux
+        selector:
+          view: datasets
       log_events:
         backend: linux
         operation: log_anomalies
-        platforms: [linux]
-        selector: {include_all: true}
+        platforms:
+        - linux
+        selector:
+          include_all: true
         time_window: true
+      linux_cgroups:
+        backend: linux
+        operation: cgroups
+        platforms:
+        - linux
+      linux_checkmk_agent:
+        backend: linux
+        operation: checkmk_agent
+        platforms:
+        - linux
+      linux_conntrack:
+        backend: linux
+        operation: conntrack
+        platforms:
+        - linux
+      linux_cpu:
+        backend: linux
+        operation: cpu
+        platforms:
+        - linux
+      linux_firewall:
+        backend: linux
+        operation: firewall
+        platforms:
+        - linux
+      linux_hardware:
+        backend: linux
+        operation: hardware
+        platforms:
+        - linux
+      linux_link:
+        backend: linux
+        operation: link
+        platforms:
+        - linux
+      linux_lldp:
+        backend: linux
+        operation: lldp
+        platforms:
+        - linux
+      linux_log_anomalies:
+        backend: linux
+        operation: log_anomalies
+        platforms:
+        - linux
+        time_window: true
+      linux_memory:
+        backend: linux
+        operation: memory
+        platforms:
+        - linux
+      linux_network:
+        backend: linux
+        operation: network
+        platforms:
+        - linux
+      linux_network_stack:
+        backend: linux
+        operation: network_stack
+        platforms:
+        - linux
+      linux_pressure:
+        backend: linux
+        operation: pressure
+        platforms:
+        - linux
+      linux_services:
+        backend: linux
+        operation: services
+        platforms:
+        - linux
+      linux_sockets:
+        backend: linux
+        operation: sockets
+        platforms:
+        - linux
+      linux_storage:
+        backend: linux
+        operation: storage
+        platforms:
+        - linux
+      linux_system:
+        backend: linux
+        operation: system
+        platforms:
+        - linux
+      linux_timers:
+        backend: linux
+        operation: timers
+        platforms:
+        - linux
+      linux_virtualization:
+        backend: linux
+        operation: virtualization
+        platforms:
+        - linux
+      linux_zfs:
+        backend: linux
+        operation: zfs
+        platforms:
+        - linux
+      pfsense_aliases:
+        backend: pfsense
+        operation: aliases
+        platforms:
+        - pfsense
+      pfsense_certificates:
+        backend: pfsense
+        operation: certificates
+        platforms:
+        - pfsense
+      pfsense_dependencies:
+        backend: pfsense
+        operation: dependencies
+        platforms:
+        - pfsense
+      pfsense_dns:
+        backend: pfsense
+        operation: dns
+        platforms:
+        - pfsense
+      pfsense_firewall:
+        backend: pfsense
+        operation: firewall
+        platforms:
+        - pfsense
+      pfsense_gateways:
+        backend: pfsense
+        operation: gateways
+        platforms:
+        - pfsense
+      pfsense_haproxy:
+        backend: pfsense
+        operation: haproxy
+        platforms:
+        - pfsense
+      pfsense_high_availability:
+        backend: pfsense
+        operation: high_availability
+        platforms:
+        - pfsense
+      pfsense_interfaces:
+        backend: pfsense
+        operation: interfaces
+        platforms:
+        - pfsense
+      pfsense_nat:
+        backend: pfsense
+        operation: nat
+        platforms:
+        - pfsense
+      pfsense_ntp:
+        backend: pfsense
+        operation: ntp
+        platforms:
+        - pfsense
+      pfsense_packages:
+        backend: pfsense
+        operation: packages
+        platforms:
+        - pfsense
+      pfsense_static_routes:
+        backend: pfsense
+        operation: static_routes
+        platforms:
+        - pfsense
+      pfsense_summary:
+        backend: pfsense
+        operation: summary
+        platforms:
+        - pfsense
+      pfsense_system:
+        backend: pfsense
+        operation: system
+        platforms:
+        - pfsense
+      pfsense_virtual_ips:
+        backend: pfsense
+        operation: virtual_ips
+        platforms:
+        - pfsense
+      probe_ping:
+        backend: probe
+        operation: ping
+      probe_mtr:
+        backend: probe
+        operation: mtr
+      probe_tracepath:
+        backend: probe
+        operation: tracepath
+      probe_tcp:
+        backend: probe
+        operation: tcp
+      probe_http:
+        backend: probe
+        operation: http
+      probe_tls:
+        backend: probe
+        operation: tls
+      probe_dns:
+        backend: probe
+        operation: dns
     collections:
       hosts:
         identity: host
         fields:
-          name: {type: str, identity: canonical_name}
-          asset: {type: str, identity: asset_id}
-          os.kernel: {type: str, operation: system, from: data.kernel_release}
-          hardware.server.vendor: {type: str, operation: hardware, from: data.dmi.sys_vendor}
-          hardware.server.model: {type: str, operation: hardware, from: data.dmi.product_name}
-          hardware.server.version: {type: str, operation: hardware, from: data.dmi.product_version}
-          hardware.server.serial: {type: str, operation: hardware, from: data.dmi.product_serial}
-          hardware.server.product_uuid: {type: str, operation: hardware, from: data.dmi.product_uuid}
-          hardware.server.board.vendor: {type: str, operation: hardware, from: data.dmi.board_vendor}
-          hardware.server.board.model: {type: str, operation: hardware, from: data.dmi.board_name}
-          hardware.server.bios.vendor: {type: str, operation: hardware, from: data.dmi.bios_vendor}
-          hardware.server.bios.version: {type: str, operation: hardware, from: data.dmi.bios_version}
-          hardware.cpu.model: {type: str, operation: hardware, from: data.cpu_model}
-          hardware.cpu.vcpus: {type: int, operation: hardware, from: data.logical_cpu_count}
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          os.kernel:
+            type: str
+            operation: system
+            from: data.kernel_release
+          hardware.server.vendor:
+            type: str
+            operation: hardware
+            from: data.dmi.sys_vendor
+          hardware.server.model:
+            type: str
+            operation: hardware
+            from: data.dmi.product_name
+          hardware.server.version:
+            type: str
+            operation: hardware
+            from: data.dmi.product_version
+          hardware.server.serial:
+            type: str
+            operation: hardware
+            from: data.dmi.product_serial
+          hardware.server.product_uuid:
+            type: str
+            operation: hardware
+            from: data.dmi.product_uuid
+          hardware.server.board.vendor:
+            type: str
+            operation: hardware
+            from: data.dmi.board_vendor
+          hardware.server.board.model:
+            type: str
+            operation: hardware
+            from: data.dmi.board_name
+          hardware.server.bios.vendor:
+            type: str
+            operation: hardware
+            from: data.dmi.bios_vendor
+          hardware.server.bios.version:
+            type: str
+            operation: hardware
+            from: data.dmi.bios_version
+          hardware.cpu.model:
+            type: str
+            operation: hardware
+            from: data.cpu_model
+          hardware.cpu.vcpus:
+            type: int
+            operation: hardware
+            from: data.logical_cpu_count
           hardware.memory.usable_bytes:
             type: int
             unit: bytes
@@ -49,23 +312,51 @@ sources:
             from: data.meminfo_bytes.MemTotal
             description: RAM usable by the operating system; not installed RAM capacity.
       zfs_pools:
-        aliases: [hosts.storage.zfs]
+        aliases:
+        - hosts.storage.zfs
         identity: child
         operation: zfs_summary
         rows_from: data.pools
         key: name
         fields:
-          host.name: {type: str, identity: canonical_name}
-          host.asset: {type: str, identity: asset_id}
-          name: {type: str, from: name}
-          key: {type: str, from: name}
-          size_bytes: {type: int, unit: bytes, from: size_bytes}
-          allocated_bytes: {type: int, unit: bytes, from: allocated_bytes}
-          free_bytes: {type: int, unit: bytes, from: free_bytes}
-          capacity: {type: int, unit: percent, from: capacity}
-          health: {type: str, from: health}
-          fragmentation: {type: int, unit: percent, from: fragmentation}
-          dedup_ratio: {type: str, from: dedup_ratio}
+          host.name:
+            type: str
+            identity: canonical_name
+          host.asset:
+            type: str
+            identity: asset_id
+          name:
+            type: str
+            from: name
+          key:
+            type: str
+            from: name
+          size_bytes:
+            type: int
+            unit: bytes
+            from: size_bytes
+          allocated_bytes:
+            type: int
+            unit: bytes
+            from: allocated_bytes
+          free_bytes:
+            type: int
+            unit: bytes
+            from: free_bytes
+          capacity:
+            type: int
+            unit: percent
+            from: capacity
+          health:
+            type: str
+            from: health
+          fragmentation:
+            type: int
+            unit: percent
+            from: fragmentation
+          dedup_ratio:
+            type: str
+            from: dedup_ratio
       zfs_datasets:
         identity: child
         operation: zfs_datasets
@@ -73,82 +364,1886 @@ sources:
         key: name
         limit_setting: zfs_tool_max_dataset_records
         fields:
-          host.name: {type: str, identity: canonical_name}
-          host.asset: {type: str, identity: asset_id}
-          name: {type: str, from: name}
-          key: {type: str, from: name}
-          type: {type: str, from: type}
-          used_bytes: {type: int, unit: bytes, from: used_bytes}
-          available_bytes: {type: int, unit: bytes, from: available_bytes}
-          referenced_bytes: {type: int, unit: bytes, from: referenced_bytes}
-          logical_used_bytes: {type: int, unit: bytes, from: logical_used_bytes}
-          used_by_snapshots_bytes: {type: int, unit: bytes, from: used_by_snapshots_bytes}
-          mountpoint: {type: str, from: mountpoint}
+          host.name:
+            type: str
+            identity: canonical_name
+          host.asset:
+            type: str
+            identity: asset_id
+          name:
+            type: str
+            from: name
+          key:
+            type: str
+            from: name
+          type:
+            type: str
+            from: type
+          used_bytes:
+            type: int
+            unit: bytes
+            from: used_bytes
+          available_bytes:
+            type: int
+            unit: bytes
+            from: available_bytes
+          referenced_bytes:
+            type: int
+            unit: bytes
+            from: referenced_bytes
+          logical_used_bytes:
+            type: int
+            unit: bytes
+            from: logical_used_bytes
+          used_by_snapshots_bytes:
+            type: int
+            unit: bytes
+            from: used_by_snapshots_bytes
+          mountpoint:
+            type: str
+            from: mountpoint
       syslog:
-        aliases: [host_logs]
+        aliases:
+        - host_logs
         identity: child
         operation: log_events
         rows_from: data.events
         bounded: true
         fields:
-          host.name: {type: str, identity: canonical_name}
-          host.asset: {type: str, identity: asset_id}
-          timestamp: {type: str, from: timestamp}
-          severity: {type: str, from: severity}
-          category: {type: str, from: category}
-          signal: {type: str, from: signal}
-          source: {type: str, from: source}
-          message: {type: str, from: message}
-          occurrences: {type: int, from: occurrences}
+          host.name:
+            type: str
+            identity: canonical_name
+          host.asset:
+            type: str
+            identity: asset_id
+          timestamp:
+            type: str
+            from: timestamp
+          severity:
+            type: str
+            from: severity
+          category:
+            type: str
+            from: category
+          signal:
+            type: str
+            from: signal
+          source:
+            type: str
+            from: source
+          message:
+            type: str
+            from: message
+          occurrences:
+            type: int
+            from: occurrences
+      linux_cgroups:
+        identity: host
+        operation: linux_cgroups
+        description: Existing read-only linux cgroups operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux cgroups operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_checkmk_agent:
+        identity: host
+        operation: linux_checkmk_agent
+        description: Existing read-only linux checkmk_agent operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux checkmk_agent operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_conntrack:
+        identity: host
+        operation: linux_conntrack
+        description: Existing read-only linux conntrack operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux conntrack operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_cpu:
+        identity: host
+        operation: linux_cpu
+        description: Existing read-only linux cpu operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux cpu operation; nested original response,
+              with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_firewall:
+        identity: host
+        operation: linux_firewall
+        description: Existing read-only linux firewall operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux firewall operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_hardware:
+        identity: host
+        operation: linux_hardware
+        description: Existing read-only linux hardware operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux hardware operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_link:
+        identity: host
+        operation: linux_link
+        description: Existing read-only linux link operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux link operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_lldp:
+        identity: host
+        operation: linux_lldp
+        description: Existing read-only linux lldp operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux lldp operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_log_anomalies:
+        identity: host
+        operation: linux_log_anomalies
+        description: Existing read-only linux log_anomalies operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux log_anomalies operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+        bounded: true
+      linux_memory:
+        identity: host
+        operation: linux_memory
+        description: Existing read-only linux memory operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux memory operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_network:
+        identity: host
+        operation: linux_network
+        description: Existing read-only linux network operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux network operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_network_stack:
+        identity: host
+        operation: linux_network_stack
+        description: Existing read-only linux network_stack operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux network_stack operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_pressure:
+        identity: host
+        operation: linux_pressure
+        description: Existing read-only linux pressure operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux pressure operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_services:
+        identity: host
+        operation: linux_services
+        description: Existing read-only linux services operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux services operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_sockets:
+        identity: host
+        operation: linux_sockets
+        description: Existing read-only linux sockets operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux sockets operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_storage:
+        identity: host
+        operation: linux_storage
+        description: Existing read-only linux storage operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux storage operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_system:
+        identity: host
+        operation: linux_system
+        description: Existing read-only linux system operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux system operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_timers:
+        identity: host
+        operation: linux_timers
+        description: Existing read-only linux timers operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux timers operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_virtualization:
+        identity: host
+        operation: linux_virtualization
+        description: Existing read-only linux virtualization operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux virtualization operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      linux_zfs:
+        identity: host
+        operation: linux_zfs
+        description: Existing read-only linux zfs operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only linux zfs operation; nested original response,
+              with source observation evidence.
+        request_options:
+          selector: JSON object validated by the existing Linux operation selector
+            parser.
+      pfsense_aliases:
+        identity: host
+        operation: pfsense_aliases
+        description: Existing read-only pfsense aliases operation; nested original
+          response, with source observation evidence. Passive configuration only;
+          aliases and rules do not establish host ownership or service roles.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense aliases operation; nested original
+              response, with source observation evidence. Passive configuration only;
+              aliases and rules do not establish host ownership or service roles.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_certificates:
+        identity: host
+        operation: pfsense_certificates
+        description: Existing read-only pfsense certificates operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense certificates operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_dependencies:
+        identity: host
+        operation: pfsense_dependencies
+        description: Existing read-only pfsense dependencies operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense dependencies operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_dns:
+        identity: host
+        operation: pfsense_dns
+        description: Existing read-only pfsense dns operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense dns operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_firewall:
+        identity: host
+        operation: pfsense_firewall
+        description: Existing read-only pfsense firewall operation; nested original
+          response, with source observation evidence. Passive configuration only;
+          aliases and rules do not establish host ownership or service roles.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense firewall operation; nested original
+              response, with source observation evidence. Passive configuration only;
+              aliases and rules do not establish host ownership or service roles.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_gateways:
+        identity: host
+        operation: pfsense_gateways
+        description: Existing read-only pfsense gateways operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense gateways operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_haproxy:
+        identity: host
+        operation: pfsense_haproxy
+        description: Existing read-only pfsense haproxy operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense haproxy operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_high_availability:
+        identity: host
+        operation: pfsense_high_availability
+        description: Existing read-only pfsense high_availability operation; nested
+          original response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense high_availability operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_interfaces:
+        identity: host
+        operation: pfsense_interfaces
+        description: Existing read-only pfsense interfaces operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense interfaces operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_nat:
+        identity: host
+        operation: pfsense_nat
+        description: Existing read-only pfsense nat operation; nested original response,
+          with source observation evidence. Passive configuration only; aliases and
+          rules do not establish host ownership or service roles.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense nat operation; nested original
+              response, with source observation evidence. Passive configuration only;
+              aliases and rules do not establish host ownership or service roles.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_ntp:
+        identity: host
+        operation: pfsense_ntp
+        description: Existing read-only pfsense ntp operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense ntp operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_packages:
+        identity: host
+        operation: pfsense_packages
+        description: Existing read-only pfsense packages operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense packages operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_static_routes:
+        identity: host
+        operation: pfsense_static_routes
+        description: Existing read-only pfsense static_routes operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense static_routes operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_summary:
+        identity: host
+        operation: pfsense_summary
+        description: Existing read-only pfsense summary operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense summary operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_system:
+        identity: host
+        operation: pfsense_system
+        description: Existing read-only pfsense system operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense system operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      pfsense_virtual_ips:
+        identity: host
+        operation: pfsense_virtual_ips
+        description: Existing read-only pfsense virtual_ips operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: unknown
+            from: data
+            description: Existing read-only pfsense virtual_ips operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Optional literal substring of the sanitized section.
+      probe_ping:
+        identity: host
+        operation: probe_ping
+        description: Existing read-only ping network diagnostic, executed only for
+          explicitly selected targets; preserves raw output, success and truncation.
+        request_options:
+          selector: JSON object with source (monitoring or Linux inventory host),
+            port, path, scheme and count, validated by the existing probe service.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          success:
+            type: bool
+            from: success
+          output:
+            type: str
+            from: output
+          returncode:
+            type: int
+            from: returncode
+          truncated:
+            type: bool
+            from: truncated
+      probe_mtr:
+        identity: host
+        operation: probe_mtr
+        description: Existing read-only mtr network diagnostic, executed only for
+          explicitly selected targets; preserves raw output, success and truncation.
+        request_options:
+          selector: JSON object with source (monitoring or Linux inventory host),
+            port, path, scheme and count, validated by the existing probe service.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          success:
+            type: bool
+            from: success
+          output:
+            type: str
+            from: output
+          returncode:
+            type: int
+            from: returncode
+          truncated:
+            type: bool
+            from: truncated
+      probe_tracepath:
+        identity: host
+        operation: probe_tracepath
+        description: Existing read-only tracepath network diagnostic, executed only
+          for explicitly selected targets; preserves raw output, success and truncation.
+        request_options:
+          selector: JSON object with source (monitoring or Linux inventory host),
+            port, path, scheme and count, validated by the existing probe service.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          success:
+            type: bool
+            from: success
+          output:
+            type: str
+            from: output
+          returncode:
+            type: int
+            from: returncode
+          truncated:
+            type: bool
+            from: truncated
+      probe_tcp:
+        identity: host
+        operation: probe_tcp
+        description: Existing read-only tcp network diagnostic, executed only for
+          explicitly selected targets; preserves raw output, success and truncation.
+        request_options:
+          selector: JSON object with source (monitoring or Linux inventory host),
+            port, path, scheme and count, validated by the existing probe service.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          success:
+            type: bool
+            from: success
+          output:
+            type: str
+            from: output
+          returncode:
+            type: int
+            from: returncode
+          truncated:
+            type: bool
+            from: truncated
+      probe_http:
+        identity: host
+        operation: probe_http
+        description: Existing read-only http network diagnostic, executed only for
+          explicitly selected targets; preserves raw output, success and truncation.
+        request_options:
+          selector: JSON object with source (monitoring or Linux inventory host),
+            port, path, scheme and count, validated by the existing probe service.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          success:
+            type: bool
+            from: success
+          output:
+            type: str
+            from: output
+          returncode:
+            type: int
+            from: returncode
+          truncated:
+            type: bool
+            from: truncated
+      probe_tls:
+        identity: host
+        operation: probe_tls
+        description: Existing read-only tls network diagnostic, executed only for
+          explicitly selected targets; preserves raw output, success and truncation.
+        request_options:
+          selector: JSON object with source (monitoring or Linux inventory host),
+            port, path, scheme and count, validated by the existing probe service.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          success:
+            type: bool
+            from: success
+          output:
+            type: str
+            from: output
+          returncode:
+            type: int
+            from: returncode
+          truncated:
+            type: bool
+            from: truncated
+      probe_dns:
+        identity: host
+        operation: probe_dns
+        description: Existing read-only dns network diagnostic, executed only for
+          explicitly selected targets; preserves raw output, success and truncation.
+        request_options:
+          selector: JSON object with source (monitoring or Linux inventory host),
+            port, path, scheme and count, validated by the existing probe service.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          success:
+            type: bool
+            from: success
+          output:
+            type: str
+            from: output
+          returncode:
+            type: int
+            from: returncode
+          truncated:
+            type: bool
+            from: truncated
   snmp_netconf:
     operations:
-      snmp_system: {backend: snmp_standard, operation: system}
-      snmp_inventory: {backend: snmp_inventory, operation: inventory}
-      snmp_interfaces: {backend: snmp_interfaces, operation: interfaces}
-      netconf_system: {backend: netconf, operation: system, platforms: [junos]}
+      snmp_system:
+        backend: snmp_standard
+        operation: system
+      snmp_inventory:
+        backend: snmp_inventory
+        operation: inventory
+      snmp_interfaces:
+        backend: snmp_interfaces
+        operation: interfaces
+      netconf_system:
+        backend: netconf
+        operation: system
+        platforms:
+        - junos
+      junos_alarms:
+        backend: netconf
+        operation: alarms
+        platforms:
+        - junos
+      junos_arp:
+        backend: netconf
+        operation: arp
+        platforms:
+        - junos
+      junos_bfd_sessions:
+        backend: netconf
+        operation: bfd_sessions
+        platforms:
+        - junos
+      junos_bgp_neighbor:
+        backend: netconf
+        operation: bgp_neighbor
+        platforms:
+        - junos
+      junos_bgp_summary:
+        backend: netconf
+        operation: bgp_summary
+        platforms:
+        - junos
+      junos_chassis:
+        backend: netconf
+        operation: chassis
+        platforms:
+        - junos
+      junos_config:
+        backend: netconf
+        operation: config
+        platforms:
+        - junos
+      junos_environment:
+        backend: netconf
+        operation: environment
+        platforms:
+        - junos
+      junos_fpc:
+        backend: netconf
+        operation: fpc
+        platforms:
+        - junos
+      junos_interface_detail:
+        backend: netconf
+        operation: interface_detail
+        platforms:
+        - junos
+      junos_interface_optics:
+        backend: netconf
+        operation: interface_optics
+        platforms:
+        - junos
+      junos_interfaces:
+        backend: netconf
+        operation: interfaces
+        platforms:
+        - junos
+      junos_ipv6_neighbors:
+        backend: netconf
+        operation: ipv6_neighbors
+        platforms:
+        - junos
+      junos_isis_adjacencies:
+        backend: netconf
+        operation: isis_adjacencies
+        platforms:
+        - junos
+      junos_lacp:
+        backend: netconf
+        operation: lacp
+        platforms:
+        - junos
+      junos_ldp_neighbors:
+        backend: netconf
+        operation: ldp_neighbors
+        platforms:
+        - junos
+      junos_lldp:
+        backend: netconf
+        operation: lldp
+        platforms:
+        - junos
+      junos_mac_table:
+        backend: netconf
+        operation: mac_table
+        platforms:
+        - junos
+      junos_ospf_interfaces:
+        backend: netconf
+        operation: ospf_interfaces
+        platforms:
+        - junos
+      junos_ospf_neighbors:
+        backend: netconf
+        operation: ospf_neighbors
+        platforms:
+        - junos
+      junos_ospf_overview:
+        backend: netconf
+        operation: ospf_overview
+        platforms:
+        - junos
+      junos_route:
+        backend: netconf
+        operation: route
+        platforms:
+        - junos
+      junos_route_summary:
+        backend: netconf
+        operation: route_summary
+        platforms:
+        - junos
+      junos_routing_engine:
+        backend: netconf
+        operation: routing_engine
+        platforms:
+        - junos
+      junos_security_zones:
+        backend: netconf
+        operation: security_zones
+        platforms:
+        - junos
+      junos_storage:
+        backend: netconf
+        operation: storage
+        platforms:
+        - junos
+      junos_system:
+        backend: netconf
+        operation: system
+        platforms:
+        - junos
+      junos_uptime:
+        backend: netconf
+        operation: uptime
+        platforms:
+        - junos
+      junos_vlans:
+        backend: netconf
+        operation: vlans
+        platforms:
+        - junos
     collections:
       hosts:
         identity: host
         fields:
-          name: {type: str, identity: canonical_name}
-          asset: {type: str, identity: asset_id}
-          os.description: {type: str, operation: snmp_system, from: data.description}
-          os.product: {type: str, operation: netconf_system, from: data.system-information.os-name}
-          os.version: {type: str, operation: netconf_system, from: data.system-information.os-version}
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          os.description:
+            type: str
+            operation: snmp_system
+            from: data.description
+          os.product:
+            type: str
+            operation: netconf_system
+            from: data.system-information.os-name
+          os.version:
+            type: str
+            operation: netconf_system
+            from: data.system-information.os-version
       snmp_interfaces:
         identity: child
         operation: snmp_interfaces
         rows_from: interfaces
         key: name
         fields:
-          host.name: {type: str, identity: canonical_name}
-          host.asset: {type: str, identity: asset_id}
-          name: {type: str, from: name}
-          key: {type: str, from: name}
-          index: {type: int, from: index}
-          speed_mbps: {type: int, from: speed_mbps}
-          in_octets: {type: int, unit: bytes, from: in_octets}
-          out_octets: {type: int, unit: bytes, from: out_octets}
-          admin_status: {type: int, from: admin_status}
-          oper_status: {type: int, from: oper_status}
-          in_discards: {type: int, from: in_discards}
-          out_discards: {type: int, from: out_discards}
-          in_errors: {type: int, from: in_errors}
-          out_errors: {type: int, from: out_errors}
+          host.name:
+            type: str
+            identity: canonical_name
+          host.asset:
+            type: str
+            identity: asset_id
+          name:
+            type: str
+            from: name
+          key:
+            type: str
+            from: name
+          index:
+            type: int
+            from: index
+          speed_mbps:
+            type: int
+            from: speed_mbps
+          in_octets:
+            type: int
+            unit: bytes
+            from: in_octets
+          out_octets:
+            type: int
+            unit: bytes
+            from: out_octets
+          admin_status:
+            type: int
+            from: admin_status
+          oper_status:
+            type: int
+            from: oper_status
+          in_discards:
+            type: int
+            from: in_discards
+          out_discards:
+            type: int
+            from: out_discards
+          in_errors:
+            type: int
+            from: in_errors
+          out_errors:
+            type: int
+            from: out_errors
       physical_components:
         identity: child
         operation: snmp_inventory
         rows_from: components
         key: index
         fields:
-          host.name: {type: str, identity: canonical_name}
-          host.asset: {type: str, identity: asset_id}
-          index: {type: str, from: index}
-          name: {type: str, from: name}
-          model: {type: str, from: model}
-          vendor: {type: str, from: manufacturer}
-          serial: {type: str, from: serial_number}
-          hardware_revision: {type: str, from: hardware_revision}
-          firmware_revision: {type: str, from: firmware_revision}
-          software_revision: {type: str, from: software_revision}
-          description: {type: str, from: description}
+          host.name:
+            type: str
+            identity: canonical_name
+          host.asset:
+            type: str
+            identity: asset_id
+          index:
+            type: str
+            from: index
+          name:
+            type: str
+            from: name
+          model:
+            type: str
+            from: model
+          vendor:
+            type: str
+            from: manufacturer
+          serial:
+            type: str
+            from: serial_number
+          hardware_revision:
+            type: str
+            from: hardware_revision
+          firmware_revision:
+            type: str
+            from: firmware_revision
+          software_revision:
+            type: str
+            from: software_revision
+          description:
+            type: str
+            from: description
+      junos_alarms:
+        identity: host
+        operation: junos_alarms
+        description: Existing read-only netconf alarms operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf alarms operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_arp:
+        identity: host
+        operation: junos_arp
+        description: Existing read-only netconf arp operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf arp operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_bfd_sessions:
+        identity: host
+        operation: junos_bfd_sessions
+        description: Existing read-only netconf bfd_sessions operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf bfd_sessions operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_bgp_neighbor:
+        identity: host
+        operation: junos_bgp_neighbor
+        description: Existing read-only netconf bgp_neighbor operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf bgp_neighbor operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_bgp_summary:
+        identity: host
+        operation: junos_bgp_summary
+        description: Existing read-only netconf bgp_summary operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf bgp_summary operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_chassis:
+        identity: host
+        operation: junos_chassis
+        description: Existing read-only netconf chassis operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf chassis operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_config:
+        identity: host
+        operation: junos_config
+        description: Existing read-only netconf config operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf config operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_environment:
+        identity: host
+        operation: junos_environment
+        description: Existing read-only netconf environment operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf environment operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_fpc:
+        identity: host
+        operation: junos_fpc
+        description: Existing read-only netconf fpc operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf fpc operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_interface_detail:
+        identity: host
+        operation: junos_interface_detail
+        description: Existing read-only netconf interface_detail operation; nested
+          original response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf interface_detail operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_interface_optics:
+        identity: host
+        operation: junos_interface_optics
+        description: Existing read-only netconf interface_optics operation; nested
+          original response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf interface_optics operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_interfaces:
+        identity: host
+        operation: junos_interfaces
+        description: Existing read-only netconf interfaces operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf interfaces operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_ipv6_neighbors:
+        identity: host
+        operation: junos_ipv6_neighbors
+        description: Existing read-only netconf ipv6_neighbors operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf ipv6_neighbors operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_isis_adjacencies:
+        identity: host
+        operation: junos_isis_adjacencies
+        description: Existing read-only netconf isis_adjacencies operation; nested
+          original response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf isis_adjacencies operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_lacp:
+        identity: host
+        operation: junos_lacp
+        description: Existing read-only netconf lacp operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf lacp operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_ldp_neighbors:
+        identity: host
+        operation: junos_ldp_neighbors
+        description: Existing read-only netconf ldp_neighbors operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf ldp_neighbors operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_lldp:
+        identity: host
+        operation: junos_lldp
+        description: Existing read-only netconf lldp operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf lldp operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_mac_table:
+        identity: host
+        operation: junos_mac_table
+        description: Existing read-only netconf mac_table operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf mac_table operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_ospf_interfaces:
+        identity: host
+        operation: junos_ospf_interfaces
+        description: Existing read-only netconf ospf_interfaces operation; nested
+          original response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf ospf_interfaces operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_ospf_neighbors:
+        identity: host
+        operation: junos_ospf_neighbors
+        description: Existing read-only netconf ospf_neighbors operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf ospf_neighbors operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_ospf_overview:
+        identity: host
+        operation: junos_ospf_overview
+        description: Existing read-only netconf ospf_overview operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf ospf_overview operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_route:
+        identity: host
+        operation: junos_route
+        description: Existing read-only netconf route operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf route operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_route_summary:
+        identity: host
+        operation: junos_route_summary
+        description: Existing read-only netconf route_summary operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf route_summary operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_routing_engine:
+        identity: host
+        operation: junos_routing_engine
+        description: Existing read-only netconf routing_engine operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf routing_engine operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_security_zones:
+        identity: host
+        operation: junos_security_zones
+        description: Existing read-only netconf security_zones operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf security_zones operation; nested
+              original response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_storage:
+        identity: host
+        operation: junos_storage
+        description: Existing read-only netconf storage operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf storage operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_system:
+        identity: host
+        operation: junos_system
+        description: Existing read-only netconf system operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf system operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_uptime:
+        identity: host
+        operation: junos_uptime
+        description: Existing read-only netconf uptime operation; nested original
+          response, with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf uptime operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
+      junos_vlans:
+        identity: host
+        operation: junos_vlans
+        description: Existing read-only netconf vlans operation; nested original response,
+          with source observation evidence.
+        fields:
+          name:
+            type: str
+            identity: canonical_name
+          asset:
+            type: str
+            identity: asset_id
+          data:
+            type: map
+            from: data
+            description: Existing read-only netconf vlans operation; nested original
+              response, with source observation evidence.
+        request_options:
+          selector: Validated by the existing fixed-operation NETCONF selector parser;
+            interface_detail/optics, route, arp and bgp_neighbor require an exact
+            selector; config requires a declared view.
+          table: Junos routing table; defaults to inet.0.
