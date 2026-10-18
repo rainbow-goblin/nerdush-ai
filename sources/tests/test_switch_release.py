@@ -166,14 +166,17 @@ def test_switch_details_and_scalar_facts_do_not_consume_a_message_each(settings)
     assert all("Switch ports" not in unit.text for unit in pending.units if unit.row is None)
 
 
-def test_normal_lldp_collection_has_a_compact_view_without_discarding_source(settings):
+def test_nested_lldp_keeps_selected_columns_without_inferred_peer_fields(settings):
     observation = {"label": "LldpNeighbor", "key": 0, "properties": {
         "reported_system": "beta", "port": "582", "management_address": "192.0.2.2",
         "source_row": 12, "local_port_id_subtype": None, "chassis_id": "00:11:22:33:44:55"}}
     payload = {"rows": [{"local_port": "a", "observations": [observation]}], "query_complete": True}
     original = deepcopy(payload)
     answer, _ = render(settings, payload, {})
-    assert len(answer.tables[0].headers) == 4
-    assert "source row" not in answer and "local port id subtype" not in answer
+    # Child fields are selected explicitly in the query; a transport record
+    # label must not replace the parent projection or imply resolved ports.
+    assert answer.tables[0].headers == ("local port", "observations")
+    assert answer.tables[0].rows == 1
     assert "beta" in answer and "582" in answer
     assert payload == original
+    assert "label:" not in answer and "properties:" not in answer and "key: 0" not in answer

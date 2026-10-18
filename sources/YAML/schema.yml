@@ -130,10 +130,12 @@ normalization:
         value: physical
   reconciliation:
     diagnostic_fields: [reported_mac, issues]
+    identity_aliases: {mac: [permanent_mac]}
     specific_interface_kinds: [bridge, vlan, aggregate]
     explicit_interface_types: [24, 131, 135, 136, 161, 209]
     identity_fields:
     - mac
+    - permanent_mac
     - serial
     - product_uuid
     - wwn
@@ -404,6 +406,7 @@ normalization:
       key: {from: [name], steps: [{op: interface_name}]}
       fields:
         mac: {from: [macaddress], reject_placeholder: true, steps: [{op: mac}]}
+        permanent_mac: {from: [perm_macaddress], reject_placeholder: true, steps: [{op: mac}]}
         reported_mac: {from: [macaddress], reject_placeholder: true}
         mtu: {from: [mtu], steps: [{op: parse_int}, {op: positive_int}]}
         speed_mbps: {from: [speed], steps: [{op: unavailable, values: [-1, 0]}, {op: positive_int}]}
@@ -2004,6 +2007,7 @@ kinds:
       snmp_type: {type: int, description: "Reported IANA ifType used as classification evidence."}
       name:              {type: str, description: "Name identifying this object in its containing graph branch."}
       reported_mac:      {type: str, description: "Original unnormalized MAC text, retained even when it cannot yield a valid canonical MAC."}
+      permanent_mac:     {type: mac, repair: none, description: "Explicit permanent hardware MAC reported by the source; distinct from a current bond/shared MAC. Never inferred from another interface."}
       issues:            {type: 'list[str]', description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."}
       lldp_neighbors:    {type: 'list[LldpNeighbor]', description: "Every attached LLDP neighbor observation; multiple entries and source ambiguity are preserved."}
       mac:               {type: mac, repair: none, description: "Canonical observed MAC address; can be shared and is not globally unique by assumption."}
@@ -2043,6 +2047,7 @@ kinds:
       vendor:  {type: str, description: "Source-reported manufacturer/vendor."}
 
   ManagementAddress:
+    address_family_field: value
     description: "One typed LLDP management address; value interpretation follows family."
     typed_fields:
       value: {by: family, types: {ipv4: ipv4, ipv6: ipv6, mac: mac}}
@@ -2191,6 +2196,7 @@ kinds:
   Interface:
     description: "L3 interface inventory with addresses and optional subnet reference; separate from a hardware Port, which holds MTU/driver. Corresponding source observations share the same Host and virtual .key. Names/MACs alone do not establish identity; address-only observations are not additional physical adapters."
     fields:
+      permanent_mac: {type: mac, repair: none, description: "Explicit permanent hardware MAC from the source, distinct from the source's current observed mac."}
       unprefixed_addresses: {type: 'list[ip]', description: "Addresses explicitly reported without a known prefix; no CIDR or subnet is invented."}
       source_context:
         type: str
@@ -2247,6 +2253,7 @@ kinds:
       dns_names:  {type: 'list[str]', required: true, description: "Reported names plus current confirmed Host.dns_names bindings for this exact IP. Canonical DNS additions retain observation origins; source patches remain unchanged."}
 
   Route:
+    address_family_field: destination
     description: "Normalized route with raw source values and validation issues."
     platforms: [linux, freebsd, windows, junos]
     require_one_of: [[destination, reported_target]]
@@ -2396,6 +2403,7 @@ kinds:
       behavior: service_live
 
   Subnet:
+    address_family_field: cidr
     description: "Configured or discovered IP network, keyed by network identifier."
     key: {form: network_id}
     fields:
@@ -3907,6 +3915,8 @@ kinds:
 
 
   DnsRecord:
+    address_family_field: value
+    ipv6_only_values: {record_type: [AAAA]}
     description: "One resource record in a DNS answer; original TTL and answer association are retained."
     fields:
       owner: {type: str, description: "Exact normalized owner name of this resource record."}
@@ -3917,6 +3927,8 @@ kinds:
       forward_confirmed: {type: bool, description: "For PTR only: whether a forward query through the same resolver includes the original IP. Unknown means the confirmation was unavailable."}
 
   DnsLookup:
+    address_family_field: query_name
+    ipv6_only_values: {record_type: [AAAA]}
     source: dns
     description: "One DNS question through one configured resolver, preserving its view and acquisition outcome."
     fields:
@@ -3942,6 +3954,7 @@ kinds:
       path: {type: text, description: "Exact path to the candidate in the retained graph/source payload."}
 
   DnsResolution:
+    address_family_field: target
     source: dns
     description: "Cross-source DNS association with existing graph assets; DNS alone cannot create or merge a Host."
     fields:
@@ -4071,6 +4084,7 @@ kinds:
         type: bool
         description: Configured disabled flag.
   ConfiguredRoute:
+    address_family_field: destination
     description: Static routing intent from configuration, separate from observed OS
       routes. Unresolved gateway names remain explicit.
     fields:
@@ -4193,6 +4207,8 @@ kinds:
         type: list[DnsForwardZone]
         description: Configured domain-specific forwarding targets.
   ConfiguredDnsRecord:
+    address_family_field: value
+    ipv6_only_values: {record_type: [AAAA]}
     description: A DNS record configured on the containing DNS provider; its address
       may belong to a different host or shared VIP.
     fields:
@@ -4216,6 +4232,7 @@ kinds:
         description: True when the custom name is in a redirect local-zone; not an inferred
           wildcard owner.
   DnsForwardZone:
+    address_family_field: server
     description: Configured DNS forwarding rule, independent of a successful lookup.
     fields:
       domain:
@@ -4671,6 +4688,7 @@ kinds:
         description: Observed filesystem usage.
         unit: percent
   NeighborTableEntry:
+    address_family_field: address
     description: ARP or IPv6 neighbor observation on the reporting switch; not ownership or a direct physical link.
     platforms:
     - junos

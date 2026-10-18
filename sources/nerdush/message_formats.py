@@ -62,6 +62,7 @@ class TableRendering(BaseModel):
     exact_byte_fields: list[str] = Field(default_factory=list)
     default_display_units: dict[str, str] = Field(default_factory=dict)
     primary_compact_fields: list[str] = Field(default_factory=list)
+    nested_cell_chars: int = Field(default=160, ge=32)
     column_roles: dict[str, list[str]]
     states: dict[str, dict[str, Literal["ok", "warn", "crit", "unknown"]]]
 

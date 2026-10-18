@@ -22,4 +22,6 @@ def register_dns_tool(resolver, graph, *, standard, declaration, tool_logging):
             result_normalizer=standard.normalize_result)
     return StructuredTool.from_function(name="resolve_dns", coroutine=resolve_dns,
         args_schema=standard.tool_arguments("resolve_dns", declaration),
-        description=declaration.tools["resolve_dns"].description)
+        description=declaration.tools["resolve_dns"].description +
+            (" Runtime address policy: ipv6=false; default forward queries use A only. "
+             "AAAA and IPv6 reverse lookups are disabled." if not resolver.ipv6 else ""))

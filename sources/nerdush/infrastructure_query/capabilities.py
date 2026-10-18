@@ -29,7 +29,11 @@ def document(service, schema):
 
 def compact_index(service, schema):
     """Keep every declared type discoverable without repeating all its fields."""
-    fields = '\n'.join(kind + '(' + ','.join(name + ':' + schema.field(kind, name)
+    def field_type(kind, name):
+        spec = schema.kinds[kind]['fields'].get(name, {})
+        choices = spec.get('values')
+        return schema.field(kind, name) + ('=' + repr(choices) if choices else '')
+    fields = '\n'.join(kind + '(' + ','.join(name + ':' + field_type(kind, name)
         for name in sorted({*spec['fields'], 'key'})) + ')'
         for kind, spec in sorted(schema.kinds.items()))
     paths = '\n'.join(name + ': ' + '; '.join(owner + '->' + child +
@@ -38,7 +42,8 @@ def compact_index(service, schema):
     procedures = '\n'.join(name + '(' + ','.join(spec['arguments']) + ') YIELD row' +
         ('; row.catalog contains the catalogue' if spec.get('catalog') else '')
         for name, spec in procedure_document().items())
-    return ('CALL SIGNATURES (one query per call; optional arguments end in ?):\n' + procedures
+    address_policy = 'IPv4 + IPv6' if getattr(schema.schema, 'ipv6_enabled', True) else 'IPv4 only; ipv6=false (IPv6 processing disabled)'
+    return ('ADDRESS POLICY: ' + address_policy + '\nCALL SIGNATURES (one query per call; optional arguments end in ?):\n' + procedures
         + '\nTYPED RECORD FIELDS (map entries are lists; .key is owner-local, never global):\n' + fields
         + '\nDIRECTED RELATIONSHIPS (start->end):\n' + paths + '\nINSTALLED COLLECTOR COLLECTIONS: '
         + ', '.join(sorted({name for adapter in service.adapters.values()

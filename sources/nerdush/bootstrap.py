@@ -71,10 +71,10 @@ def build_container(settings: Settings) -> Container:
     secure_private_keys(Path(settings.topology.juniper_netconf_private_key_file).parent)
     redis = RedisClients.build(settings.redis)
     network_discovery = NetworkDiscoveryService(redis.runtime, settings.network_discovery)
-    dns_resolution = DnsResolutionService(settings.dns_resolution, settings.network_discovery)
+    dns_resolution = DnsResolutionService(settings.dns_resolution, settings.network_discovery, ipv6=settings.ipv6)
     topology2 = build_repository(settings.checkmk, query_limits=settings.agent.topology2_query,
                                  live_enabled=settings.agent.context_broker.collector_sources.checkmk,
-                                 topology_settings=settings.topology)
+                                 topology_settings=settings.topology, ipv6=settings.ipv6)
     topology2.dns_resolver = dns_resolution
     topology2.network_discovery = network_discovery
     query_service = GraphQueryService(topology2, settings.agent.topology2_query, observations=settings.agent.observations)

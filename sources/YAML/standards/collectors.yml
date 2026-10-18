@@ -1416,6 +1416,7 @@ sources:
       junos_ipv6_neighbors:
         backend: netconf
         operation: ipv6_neighbors
+        address_family: 6
         platforms:
         - junos
       junos_isis_adjacencies:

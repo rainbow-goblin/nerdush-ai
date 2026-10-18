@@ -1646,6 +1646,7 @@ class ProfilingSettings(BaseModel):
 class Settings(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
+    ipv6: bool = False
     paths: RuntimePathsSettings = Field(default_factory=RuntimePathsSettings)
     telegram: TelegramSettings
     redis: RedisSettings

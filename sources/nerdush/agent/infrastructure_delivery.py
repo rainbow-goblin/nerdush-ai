@@ -17,6 +17,39 @@ from nerdush.agent.budget_middleware import ModelInputBudgetExceeded
 logger = logging.getLogger(__name__)
 
 
+def projection_shape(rows):
+    """Describe all projected columns without sampling or copying large values.
+
+    Shapes describe omitted preview values, not replacement evidence rows.
+    Collection counts and member fields are derived from every preview row.
+    The complete data remains queryable through the same retained result_ref.
+    """
+    shapes = {}
+    for row in rows:
+        for key, value in row.items():
+            shape = shapes.setdefault(key, {"types": set(), "fields": set(), "sizes": []})
+            shape["types"].add(type(value).__name__)
+            if isinstance(value, (list, tuple)):
+                shape["sizes"].append(len(value))
+                members = value
+            elif isinstance(value, dict):
+                shape["sizes"].append(len(value))
+                members = [value]
+            else:
+                members = []
+            for member in members:
+                if isinstance(member, dict):
+                    record = member.get("properties", member) if isinstance(member.get("label"), str) else member
+                    if isinstance(record, dict):
+                        shape["fields"].update(record)
+                    if "key" in member and "properties" in member:
+                        shape["fields"].add("key")
+    return {key: {"types": sorted(shape["types"]),
+                  **({"member_fields": sorted(shape["fields"])} if shape["fields"] else {}),
+                  **({"size_min": min(shape["sizes"]), "size_max": max(shape["sizes"])} if shape["sizes"] else {})}
+            for key, shape in shapes.items()}
+
+
 def retained_result_delivery(payload: str, entry, state, *, available_tokens: int) -> str:
     """Return a standard-shaped preview; no legacy evidence-parts tool is needed."""
     standard = state.interface_standard
@@ -100,6 +133,21 @@ def retained_result_delivery(payload: str, entry, state, *, available_tokens: in
         if not fits(candidate):
             break
         envelope = candidate
+    if decoded.get("rows") and not envelope["rows"]:
+        recovery = {"code": "model_preview_projection_required", "path": "rows", "value": {
+            "instruction": "A retained row exceeds this preview budget. Use CALL topology.result($ref) YIELD row, "
+                "project scalar fields or UNWIND a named collection from row. RETURN row repeats the oversized value. "
+                "The shape below is metadata, not an empty/absent source result.",
+            "result_ref": decoded.get("result_ref"), "columns": {}}}
+        candidate = deepcopy(envelope)
+        candidate["diagnostics"].append(recovery)
+        if fits(candidate):
+            envelope = candidate
+            for key, shape in projection_shape(decoded["rows"]).items():
+                candidate = deepcopy(envelope)
+                candidate["diagnostics"][-1]["value"]["columns"][key] = shape
+                if fits(candidate):
+                    envelope = candidate
     entry.model_result_complete = bool(envelope["preview"]["complete"] and not metadata_reduced)
     logger.info("INFRASTRUCTURE_PREVIEW request_id=%s result_ref=%s retained_rows=%s original_preview_rows=%s delivered_rows=%s metadata_reduced=%s available_tokens=%s",
                 getattr(state, "request_id", None), decoded.get("result_ref"), preview.get("total_rows"),

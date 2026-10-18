@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import re
+import logging
 from itertools import zip_longest
 
+logger = logging.getLogger(__name__)
 
 def record_pages(records, *, chunk_size, formats):
     """Give every retained record an explicit card and every field a real paragraph.
@@ -52,6 +54,7 @@ def table_pages(headers: list[str], rows: list[list[str]], *, chunk_size: int, h
     The caller commits the row range only after every fragment is delivered.
     """
     pages = []
+    transport_rows = 0
     for left in range(0, len(headers), 20):
         captions = headers[left:left + 20]
         selected = [[value.replace("<br>", "\n") for value in row[left:left + 20]] for row in rows]
@@ -71,7 +74,7 @@ def table_pages(headers: list[str], rows: list[list[str]], *, chunk_size: int, h
         pending, size = [], 0
 
         def flush():
-            nonlocal pending, size
+            nonlocal pending, size, transport_rows
             if not pending:
                 return
             def cell(value, header=False, column=0):
@@ -94,6 +97,7 @@ def table_pages(headers: list[str], rows: list[list[str]], *, chunk_size: int, h
             fence = "`" * max(3, 1 + max((len(part) for part in re.findall(r"`+", payload)), default=0))
             pages.append((f"{fence}text\n{payload}\n{fence}",
                           {"blocks": [block], "skip_entity_detection": True}))
+            transport_rows += len(pending)
             pending, size = [], 0
 
         for row in selected:
@@ -104,6 +108,8 @@ def table_pages(headers: list[str], rows: list[list[str]], *, chunk_size: int, h
                 pending.append(fragment)
                 size += length
         flush()
+    logger.info("TELEGRAM_TABLE logical_rows=%s transport_rows=%s columns=%s fragments=%s",
+                len(rows), transport_rows, len(headers), len(pages))
     return pages
 
 

@@ -25,6 +25,15 @@ class DeliveryPolicy(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class NestedTable:
+    """Complete structural contents of one parent cell, with its column title."""
+
+    title: str
+    headers: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+
+
+@dataclass(frozen=True, slots=True)
 class TablePolicy:
     """Raw comparisons have already run; transport must not repeat them on rounded text."""
 
@@ -41,6 +50,7 @@ class TablePolicy:
     owner_column: int | None = None
     # None delegates legacy caption lookup; -1 explicitly disables it.
     detail_members: bool = False
+    nested_tables: tuple[tuple[NestedTable, ...], ...] = ()
 
 
 class RenderedAnswer(str):

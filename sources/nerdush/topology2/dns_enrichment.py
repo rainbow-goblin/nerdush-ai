@@ -283,6 +283,9 @@ async def enrich(snapshot, resolver, declaration, *, rebuild_indexes=True):
         return
     from .records import from_mapping, DnsLookup, DnsResolution, DnsNameBinding, ResolutionBranch, SourceOrigin
     references, issues = await asyncio.to_thread(discover, snapshot, resolver.settings)
+    from nerdush.address_policy import allowed
+    references = {target: origins for target, origins in references.items()
+                  if allowed(target, getattr(resolver, "ipv6", True))}
     if not references:
         return
     try:
@@ -336,7 +339,7 @@ async def enrich(snapshot, resolver, declaration, *, rebuild_indexes=True):
         addresses = item.get("addresses", [target] if is_address(target) else [])
         assets = set().union(*(address_owners.get(address, set()) for address in addresses)) if addresses else set()
         keys = item.get("lookup_keys", [key for key, value in answers["lookups"].items() if value["query_name"] == target])
-        expected_types = {"PTR"} if is_address(target) else {"A", "AAAA"}
+        expected_types = {"PTR"} if is_address(target) else set(getattr(resolver, "forward_types", ("A", "AAAA")))
         scheduled = {(answers["lookups"][key]["resolver"], answers["lookups"][key]["record_type"]) for key in keys}
         complete = bool(keys) and all(answers["lookups"][key]["complete"] for key in keys)
         complete = complete and {(server, kind) for server in resolver.servers for kind in expected_types} <= scheduled

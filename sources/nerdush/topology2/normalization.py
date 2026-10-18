@@ -329,6 +329,19 @@ def classify_record(row: dict, key: str | None, spec: dict, platform: str) -> st
     return spec["default"]
 
 
+def _family_allowed(value, declared, declaration):
+    from nerdush.address_policy import allowed
+    ipv6 = declaration.ipv6_enabled
+    if declared in {"ipv4", "ipv6", "ip", "cidr", "ip_network"}:
+        return allowed(value, ipv6)
+    spec = declaration.kinds.get(declared, {})
+    if not ipv6 and isinstance(value, dict) and any(value.get(field) in choices
+            for field, choices in spec.get("ipv6_only_values", {}).items()):
+        return False
+    key = spec.get("address_family_field")
+    return not key or not isinstance(value, dict) or allowed(value.get(key), ipv6)
+
+
 def _record(value: Any, kind: str, declaration: Declaration, issues: list[str], path: str) -> Any:
     """Recursively normalize nested records and their declared collection keys."""
 
@@ -350,11 +363,13 @@ def _field(value: Any, spec: dict, declaration: Declaration, issues: list[str], 
         shape, item_type = collection.groups()
         if shape == "list" and isinstance(value, (list, tuple)):
             return [_field(item, {"type": item_type}, declaration, issues, f"{path}[{i}]")
-                    for i, item in enumerate(value)]
+                    for i, item in enumerate(value) if _family_allowed(item, item_type, declaration)]
         if shape == "map" and isinstance(value, dict):
             result = {}
             form = spec.get("key", {}).get("form")
             for key, item in value.items():
+                if not _family_allowed(key, form, declaration) or not _family_allowed(item, item_type, declaration):
+                    continue
                 canonical = _field(key, {"type": form} if form in {"ipv4", "ip"} else {},
                                    declaration, issues, f"{path}.key")
                 if form == "interface_name" and isinstance(key, str):
@@ -369,6 +384,8 @@ def _field(value: Any, spec: dict, declaration: Declaration, issues: list[str], 
                                            f"{path}.{canonical}")
             return result
         return value
+    if not _family_allowed(value, declared, declaration):
+        return None
     policy = declaration.normalization.get("scalars", {}).get(declared, {})
     if isinstance(value, str) and policy.get("strip"):
         value = clean(value)

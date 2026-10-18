@@ -172,6 +172,11 @@ class Parser:
                     value = self.expr()
                     self.take("AS")
                     clauses.append(Clause("unwind", (value, self.name())))
+                    # This read-only extension has exactly the semantics of
+                    # UNWIND ... AS item WITH * WHERE predicate. Keep all bound
+                    # variables and the actual predicate in the common AST.
+                    if self.accept("WHERE"):
+                        clauses.append(Clause("with", (((Expr("star"), "*"),), False, (), None, None, self.expr())))
                 elif kind in {"RETURN", "WITH"}:
                     self.take()
                     distinct = self.accept("DISTINCT")

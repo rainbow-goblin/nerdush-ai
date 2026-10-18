@@ -1,4 +1,5 @@
 # Operator settings; YAML catalogues are kept under sources/YAML.
+ipv6: false  # Обработка IPv6 пока не реализована.
 paths:
   # Relative runtime/mounted paths below are resolved against this deployment root.
   base_dir: /opt/nerdush

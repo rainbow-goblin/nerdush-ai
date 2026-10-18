@@ -67,7 +67,10 @@ async def enrich_cached(snapshot, discovery, declaration, *, monitored_names, re
         snapshot.source_failures[SOURCE] = f"discovery_cache_read_failed:{type(exc).__name__}"
         return
     grouped = defaultdict(list)
+    from nerdush.address_policy import allowed
     for entry in entries:
+        if not allowed(entry["ip"], declaration.ipv6_enabled):
+            continue
         grouped[entry["ip"]].append(entry)
     eligible = {asset for asset, host in snapshot.hosts.items() if host.name in monitored_names}
     exact_names = defaultdict(set)

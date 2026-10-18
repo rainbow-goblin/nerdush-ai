@@ -108,12 +108,16 @@ def negative_expiry(responses):
 
 
 class DnsResolutionService:
-    def __init__(self, settings, network_settings, *, transport=None):
+    def __init__(self, settings, network_settings, *, transport=None, ipv6=True):
         self.settings = settings
+        self.ipv6 = ipv6
+        self.forward_types = ("A", "AAAA") if ipv6 else ("A",)
         inherited = [server for network in network_settings.networks
                      for server in (network.dns_servers if network.dns_servers is not None
                                     else network_settings.nmap_dns_servers)]
-        self.servers = tuple(dict.fromkeys(settings.servers or [*inherited, *network_settings.nmap_dns_servers]))
+        from nerdush.address_policy import allowed
+        self.servers = tuple(server for server in dict.fromkeys(settings.servers or [*inherited, *network_settings.nmap_dns_servers])
+                             if allowed(server, ipv6))
         self._transport = transport or self._query
         self._semaphore = asyncio.Semaphore(settings.concurrency)
         self._cache = OrderedDict()
@@ -191,13 +195,20 @@ class DnsResolutionService:
         if mode not in {"forward", "reverse", "cross"}:
             raise ValueError("invalid_dns_mode")
         targets = list(dict.fromkeys(normalize_target(value) for value in targets))
+        from nerdush.address_policy import allowed
+        if not self.ipv6:
+            targets = [value for value in targets if allowed(value, False)]
+            if not targets:
+                raise ValueError("ipv6_disabled")
+            if record_types and "AAAA" in record_types:
+                raise ValueError("dns_record_type_disabled: AAAA (ipv6=false)")
         if not targets or (not bulk and len(targets) > self.settings.max_targets_per_call):
             raise ValueError("dns_target_limit")
         if mode != "reverse":
             targets = list(dict.fromkeys([*targets, *(normalize_target(value + "." + domain)
                 for value in targets if not is_address(value) and "." not in value
                 for domain in self.settings.search_domains)]))
-        kinds = list(dict.fromkeys(record_types or ["A", "AAAA"]))
+        kinds = list(dict.fromkeys(record_types or self.forward_types))
         if not kinds or any(kind not in RECORD_TYPES for kind in kinds):
             raise ValueError("unsupported_dns_record_type")
         if mode == "reverse" and any(not is_address(value) for value in targets):
@@ -215,7 +226,7 @@ class DnsResolutionService:
                 requests = []
                 for target in frontier:
                     types = ["PTR"] if is_address(target) or mode == "reverse" else list(dict.fromkeys(
-                        [*kinds, *(["A", "AAAA"] if mode == "cross" else [])]))
+                        [*kinds, *(self.forward_types if mode == "cross" else [])]))
                     for server in self.servers:
                         for kind in types:
                             key = lookup_key(server, target, kind)
@@ -229,6 +240,10 @@ class DnsResolutionService:
                             requests.append((server, target, kind))
                 async def capture(request):
                     key, value = await self._lookup(*request, force_refresh)
+                    if not self.ipv6:
+                        value["addresses"] = [address for address in value["addresses"] if allowed(address, False)]
+                        value["records"] = [record for record in value["records"]
+                            if record["record_type"] != "AAAA" and allowed(record["value"], False)]
                     lookups[key] = value
                 await asyncio.gather(*(capture(request) for request in requests))
                 next_targets = []
@@ -242,6 +257,8 @@ class DnsResolutionService:
                         try:
                             value = normalize_target(value)
                         except ValueError:
+                            continue
+                        if not allowed(value, self.ipv6):
                             continue
                         if value not in seen:
                             seen.add(value)

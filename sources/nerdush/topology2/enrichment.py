@@ -57,8 +57,18 @@ def supplement(primary, secondary, conflicts, path="", *, current_origins=None, 
         policy = default_declaration().normalization["reconciliation"]
     if isinstance(primary, dict) and isinstance(secondary, dict):
         identities = policy["identity_fields"]
-        if any(key in primary and key in secondary and not equivalent(primary[key], secondary[key], key, policy)
-               for key in identities):
+        def identified(key):
+            if primary.get(key) is None or secondary.get(key) is None:
+                return True
+            if equivalent(primary[key], secondary[key], key, policy):
+                return True
+            # Explicit identity aliases can attest to the same component while
+            # its observed value differs (for example permanent/current MAC).
+            # Leaf reconciliation still records the actual disagreement below.
+            return any((primary.get(alias) is not None and equivalent(primary[alias], secondary[key], key, policy))
+                       or (secondary.get(alias) is not None and equivalent(primary[key], secondary[alias], key, policy))
+                       for alias in policy.get("identity_aliases", {}).get(key, []))
+        if any(not identified(key) for key in identities):
             conflicts.append({"path": path, "reason": "component identity differs",
                               "preferred": deepcopy(primary), "other": deepcopy(secondary)})
             return deepcopy(primary)

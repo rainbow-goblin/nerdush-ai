@@ -408,9 +408,13 @@ class Topology2Repository:
 
 
 def build_repository(settings: CheckmkSettings, query_limits: Topology2QuerySettings | None = None,
-                     *, live_enabled: bool = True, topology_settings=None) -> Topology2Repository:
+                     *, live_enabled: bool = True, topology_settings=None, ipv6: bool = False) -> Topology2Repository:
     """Load declarations once and reuse the existing socket, timeout and concurrency settings."""
     catalogue = load_catalogue(Path(__file__).resolve().parents[2] / "YAML/queries.yml")
+    from .catalogue import compile_catalogue
+    declaration = copy(catalogue.declaration)
+    declaration.ipv6_enabled = ipv6
+    catalogue = compile_catalogue(catalogue.document, declaration)
     enricher = None
     if topology_settings is not None and topology_settings.enrichment is not None:
         zone = topology_settings.enrichment.checkmk_inventory_timezone

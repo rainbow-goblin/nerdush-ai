@@ -44,9 +44,11 @@ class FixedCollectorAdapter:
     def __init__(
         self, name: str, declaration: Mapping[str, Any], services: Mapping[str, Any],
         *, topology_settings: Any, query_settings: Any, observations: Any,
+        ipv6: bool = True,
     ) -> None:
         """Bind installed services; YAML cannot register an executable backend."""
         self.name = name
+        self.ipv6 = ipv6
         self.declaration = declaration
         self.services = dict(services)
         self.topology_settings = topology_settings
@@ -70,7 +72,8 @@ class FixedCollectorAdapter:
 
     def _installed(self, operation: str | None) -> bool:
         """A missing Python service removes its advertised field capabilities."""
-        return bool(operation and self.operations[operation]["backend"] in self.services)
+        return bool(operation and self.operations[operation]["backend"] in self.services
+                    and (self.ipv6 or self.operations[operation].get("address_family") != 6))
 
     def supports(self, collection: str) -> bool:
         """Advertise a collection only when an acquisition backend is installed."""
@@ -430,6 +433,7 @@ def build_collectors(settings: Any, repository: Any, redis_client: Any, catalogu
         adapters.append(FixedCollectorAdapter(
             "ssh", catalogue["sources"]["ssh"], services, topology_settings=topology,
             query_settings=settings.agent.infrastructure_query, observations=settings.agent.observations,
+            ipv6=settings.ipv6,
         ))
     services = {}
     if topology.snmp_tools_enabled:
@@ -446,5 +450,6 @@ def build_collectors(settings: Any, repository: Any, redis_client: Any, catalogu
             "snmp_netconf", catalogue["sources"]["snmp_netconf"], services,
             topology_settings=topology, query_settings=settings.agent.infrastructure_query,
             observations=settings.agent.observations,
+            ipv6=settings.ipv6,
         ))
     return adapters

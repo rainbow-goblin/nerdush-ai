@@ -18,7 +18,7 @@ from typing import Protocol
 from nerdush.config import PresentationSettings
 from nerdush.infrastructure_query.declaration import InfrastructureDeclaration
 from nerdush.message_formats import MessageFormats
-from nerdush.presentation.delivery import RenderedAnswer, TablePolicy
+from nerdush.presentation.delivery import NestedTable, RenderedAnswer, TablePolicy
 from nerdush.presentation.observations import observation_notes
 from nerdush.presentation.records import projected_semantics, record_view
 from nerdush.presentation.overview import overview_projection
@@ -383,6 +383,30 @@ def _monitoring_rows(rows: list[dict], columns: list[object]) -> list[dict] | No
     return records
 
 
+def _nested_tables(value, title, values):
+    """Move an oversized structured cell into complete child tables.
+
+    Only container structure controls this view. No fields, observations or
+    repeated records are removed and no child becomes another parent row.
+    """
+    records = list(value) if isinstance(value, (list, tuple)) else [value]
+    records = [item if isinstance(item, dict) else {"value": item} for item in records]
+    keys = list(dict.fromkeys(key for item in records for key in item))
+    columns = _default_columns(keys, values.settings, values.language, values.column_type)
+    children, rows = [], []
+    for number, record in enumerate(records, 1):
+        cells = []
+        for column in columns:
+            item = record.get(column.key)
+            text = values.cell(item, column)
+            if _complex(item) and len(text) > values.formats.table_rendering.nested_cell_chars:
+                children.extend(_nested_tables(item, f"{title} / {number} / {column.label}", values))
+                text = values.formats.render("answers.nested_count", count=len(item) if isinstance(item, (list, tuple)) else 1)
+            cells.append(text)
+        rows.append(tuple(cells))
+    return [NestedTable(title, tuple(column.label for column in columns), tuple(rows)), *children]
+
+
 def _render_rows(
     rows: list[dict], columns: list[object], presentation: object, values: _Values
 ) -> str:
@@ -523,14 +547,28 @@ def _render_rows(
                     )
         return values.formats.separators["line"].join(lines)
     if kind == "table":
-        def table_cell(row, column):
+        def table_cell(row, column, nested):
             """Keep scalar collections legible without wrapping a CIDR between its parts."""
             value = row.get(column.key)
+            primary_unknown = values.unknown
             if getattr(column, "format", None):
                 return values.cell(value, column)
             if isinstance(value, (list, tuple)) and value and not any(_complex(item) for item in value):
                 return "<br>".join(values.cell(item, column) for item in value)
-            return values.cell(value, column, summarize=presentation.purpose != "details")
+            text = values.cell(value, column, summarize=presentation.purpose != "details")
+            if _complex(value) and len(text) > values.formats.table_rendering.nested_cell_chars:
+                # Unobserved detail cells do not introduce primary missing-value
+                # notices. The retained child tables still contain every field.
+                nested.extend(_nested_tables(value, column.label, values))
+                values.unknown = primary_unknown
+                return values.formats.render("answers.nested_count", count=len(value) if isinstance(value, (list, tuple)) else 1)
+            return text
+
+        rendered_rows, nested_tables = [], []
+        for row in rows:
+            nested = []
+            rendered_rows.append([table_cell(row, column, nested) for column in columns])
+            nested_tables.append(tuple(nested))
 
         values.table_policies.append(TablePolicy(tuple(c.label for c in columns), len(rows), constants,
                                                 True,
@@ -548,7 +586,7 @@ def _render_rows(
                                                       and values.column_semantics.get(c.key, {}).get("field") in {None, "name", "host"}
                                                       and not values.column_semantics.get(c.key, {}).get("derived")
                                                       and values.formats.column_role(c.key) == "host"), -1),
-                                                values.detail_members))
+                                                values.detail_members, tuple(nested_tables)))
         lines = [
             values.formats.render(
                 "answers.table_row",
@@ -567,11 +605,10 @@ def _render_rows(
             values.formats.render(
                 "answers.table_row",
                 cells=values.formats.table["cell_separator"].join(
-                    table_cell(row, c)
-                    for c in columns
+                    cells
                 ),
             )
-            for row in rows
+            for cells in rendered_rows
         )
         return values.formats.separators["line"].join(lines)
     return values.formats.separators["line"].join(
@@ -943,10 +980,13 @@ def render_answer(
             values.unknown = visible_unknown
             if values.table_title:
                 blocks.append(values.table_title)
+            first_policy = len(values.table_policies)
             blocks.append(_render_rows(rows, columns, presentation, values))
-            logger.info("ANSWER_TABLE result_ref=%s retained_rows=%s rendered_rows=%s columns=%s kind=%s purpose=%s delivery=%s",
+            nested = [table for policy in values.table_policies[first_policy:]
+                      for tables in policy.nested_tables for table in tables]
+            logger.info("ANSWER_TABLE result_ref=%s retained_rows=%s rendered_rows=%s columns=%s kind=%s purpose=%s delivery=%s nested_tables=%s nested_rows=%s",
                         reference, len(result.get("rows", [])), len(rows), [column.key for column in columns],
-                        presentation.kind, presentation.purpose, presentation.delivery)
+                        presentation.kind, presentation.purpose, presentation.delivery, len(nested), sum(len(table.rows) for table in nested))
             values.detail_headers, values.detail_rows = (), ()
             values.table_title = ""
             values.detail_members = False

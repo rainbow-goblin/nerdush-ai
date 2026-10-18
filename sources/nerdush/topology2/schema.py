@@ -79,6 +79,7 @@ class Declaration:
     """The parsed record declaration."""
 
     def __init__(self, document: dict[str, Any]) -> None:
+        self.ipv6_enabled = True  # Runtime policy is injected on an isolated declaration.
         kinds = document.get("kinds")
         if not isinstance(kinds, dict) or not kinds:
             raise SchemaError("schema.yml has no kinds")
@@ -131,6 +132,12 @@ class Declaration:
             fields = kind.get("fields")
             if not isinstance(fields, dict):
                 raise SchemaError(f"{name}: no fields")
+            if kind.get("address_family_field") is not None and kind["address_family_field"] not in fields:
+                raise SchemaError(f"{name}: address_family_field must name a declared field")
+            if not isinstance(kind.get("ipv6_only_values", {}), dict) or any(
+                    field not in fields or not isinstance(values, list)
+                    for field, values in kind.get("ipv6_only_values", {}).items()):
+                raise SchemaError(f"{name}: ipv6_only_values must map declared fields to lists")
             for field_name, spec in fields.items():
                 self._check_spec(name, field_name, spec)
             complete = kind.get("complete_fields", [])
@@ -248,10 +255,15 @@ class Declaration:
                 if set(policy) - {"strip", "canonical"} or any(type(x) is not bool for x in policy.values()):
                     raise ValueError(f"invalid scalar policy {scalar}")
             reconciliation = rules.get("reconciliation", {})
-            if (set(reconciliation) - {"identity_fields", "fallback_values", "equivalence", "diagnostic_fields", "specific_interface_kinds", "explicit_interface_types"}
+            if (set(reconciliation) - {"identity_fields", "identity_aliases", "fallback_values", "equivalence", "diagnostic_fields", "specific_interface_kinds", "explicit_interface_types"}
                     or not isinstance(reconciliation.get("identity_fields", []), list)
                     or not isinstance(reconciliation.get("fallback_values", {}), dict)):
                 raise ValueError("invalid reconciliation policy")
+            aliases = reconciliation.get("identity_aliases", {})
+            if (not isinstance(aliases, dict) or any(not isinstance(key, str)
+                    or not isinstance(values, list) or any(not isinstance(value, str) for value in values)
+                    for key, values in aliases.items())):
+                raise ValueError("identity_aliases must map identity fields to explicit source field names")
             for key in ("diagnostic_fields", "specific_interface_kinds"):
                 if not isinstance(reconciliation.get(key, []), list) or any(not isinstance(item, str) for item in reconciliation.get(key, [])):
                     raise ValueError(f"{key} must contain field names")

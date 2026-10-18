@@ -139,6 +139,7 @@ templates:
   grid.separator: '{line}'
   answers.compact_field: '{label}: {value}'
   answers.repeated: '{count}× ({value})'
+  answers.nested_count: '{count} ↳'
   answers.quantity: '{value} {unit}'
   answers.quantity_exact: '{value} ({bytes} bytes)'
   answers.fact: '**{label}**: {value}'
@@ -841,6 +842,7 @@ table_rendering:
   exact_byte_fields: [mtu]
   default_display_units: {mbit_per_second: compact_rate}
   primary_compact_fields: [mtu]
+  nested_cell_chars: 160
   coverage_detail: summary
   layout: auto
   deduplicate_columns: true

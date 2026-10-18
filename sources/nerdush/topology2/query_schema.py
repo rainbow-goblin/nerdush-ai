@@ -20,6 +20,7 @@ class QuerySchema:
 
     def __init__(self, catalogue):
         """Copy static declarations without adding virtual monitoring aliases."""
+        self.ipv6_enabled = getattr(catalogue.declaration, "ipv6_enabled", True)
         self.kinds = deepcopy(catalogue.declaration.kinds)
         self.scalars = tuple(sorted(getattr(catalogue.declaration, "scalars", ())))
         for owner, aliases in getattr(catalogue.declaration, "query_aliases", {}).items():

@@ -11,7 +11,7 @@ from time import monotonic
 from uuid import uuid4
 
 from nerdush.message_formats import MessageFormats, default_message_formats
-from nerdush.presentation.delivery import DeliveryPolicy
+from nerdush.presentation.delivery import DeliveryPolicy, NestedTable
 
 from .formatting import split_message
 from .table_layout import (
@@ -428,6 +428,7 @@ class Unit:
     table_title: str = ""
     context_columns: tuple[int, ...] = ()
     detail_members: bool = False
+    nested_tables: tuple[NestedTable, ...] = ()
 
 
 @dataclass(slots=True)
@@ -595,7 +596,8 @@ class PendingReply:
                               detail_headers=policy.detail_headers if policy else (),
                               detail_rows=policy.detail_rows[i] if policy and policy.detail_rows else (),
                               table_title=policy.title if policy else "", context_columns=context_columns,
-                              detail_members=policy.detail_members if policy else False))
+                              detail_members=policy.detail_members if policy else False,
+                              nested_tables=policy.nested_tables[i] if policy and policy.nested_tables else ()))
             index = cursor
         flush()
         if table_id == 0 and len(text) <= chunk_size:
@@ -655,7 +657,7 @@ class PendingReply:
     @property
     def has_details(self) -> bool:
         """Keep retained values available while compact fields can be expanded."""
-        return bool(self.detail_fragments) or (not self.expanded_fields and any(unit.compact or unit.detail_rows for unit in self.units))
+        return bool(self.detail_fragments) or (not self.expanded_fields and any(unit.compact or unit.detail_rows or unit.nested_tables for unit in self.units))
 
     def expand_details(self) -> None:
         """Expand the latest delivered page without changing the row cursor."""
@@ -663,6 +665,11 @@ class PendingReply:
             return
         self.expanded_fields = True
         selected = self.units[self.last_page_start:self.position]
+        for unit in selected:
+            for table in unit.nested_tables:
+                self.detail_fragments.append(table.title)
+                self.detail_fragments.extend(render_mobile_table(list(table.headers), [list(row) for row in table.rows],
+                    formats=self.formats, chunk_size=self.chunk_size))
         cursor = 0
         while cursor < len(selected):
             unit = selected[cursor]
@@ -914,7 +921,7 @@ class PendingReply:
 
     @property
     def has_extras(self) -> bool:
-        return any(self.extra_data(unit)[1] for unit in self.units[self.last_page_start:self.position] if unit.row is not None)
+        return any(unit.nested_tables or self.extra_data(unit)[1] for unit in self.units[self.last_page_start:self.position] if unit.row is not None)
 
     def extra_pages(self, start: int, end: int, *, pack: bool = False, grouped_only: bool = False) -> list[Page]:
         from .rich_tables import disclosure_pages
@@ -927,6 +934,10 @@ class PendingReply:
                                   if self.formats.column_role(unit.headers[i]) not in {"host", "state", "host_state", "age"}), unit.row[0]))
             identity = " / ".join(dict.fromkeys(value for value in (unit.shared_host, unit.table_title, identity) if value))
             summary = self.formats.label("paging.extra_summary", self.language).format(identity=identity, row=unit.row_index)
+            for table in unit.nested_tables:
+                for text, rich in disclosure_pages(f"{identity} / {table.title}", list(table.headers),
+                                                   [list(row) for row in table.rows], chunk_size=self.chunk_size):
+                    pages.append(Page(text, start, rich, True))
             datasets = []
             if unit.detail_members and not grouped_only:
                 # Parent quantities and child records are different row entities.
