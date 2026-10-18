@@ -186,7 +186,7 @@ topology:
   collectors:
     check_mk: true
     ansible_facts: true
-    netconf: false
+    netconf: true
     snmp: false
     ssh: false
     pfsense_config: true

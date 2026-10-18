@@ -22,7 +22,7 @@ class BranchObservation:
 
     source: str
     path: str
-    value: dict
+    value: dict | list
     observed_at: str | None
     attempted_at: str
     complete: bool
@@ -49,7 +49,7 @@ def put_path(value: dict, path: str, item: Any) -> None:
     value[parts[-1]] = item
 
 
-def _addresses(row: dict) -> tuple[dict, list[str]]:
+def _addresses(row: dict, *, allow_unknown_prefix=False) -> tuple[dict, list[str]]:
     """Normalize actual IP/prefix evidence; never invent a missing netmask."""
     candidates = []
     for name in ("ipv4", "ipv4_secondaries", "ipv6", "addresses"):
@@ -69,6 +69,8 @@ def _addresses(row: dict) -> tuple[dict, list[str]]:
                 prefix = int(prefix)
             if prefix is None and "netmask" in item:
                 prefix = ipaddress.IPv4Network(f"0.0.0.0/{item['netmask']}").prefixlen
+            if prefix is None and allow_unknown_prefix:
+                continue
             if type(prefix) is not int:
                 raise ValueError("missing integer prefix")
             ipaddress.ip_network(f"{ip}/{prefix}", strict=False)
@@ -158,7 +160,7 @@ def _rows(payload: dict, spec: dict, source_spec: dict) -> list[tuple[str, dict]
                 row = {**row, "name": str(name), "physical_evidence": bool(row.get("pciid") or row.get("physical_evidence"))}
                 result.append((str(name), row))
         return result
-    if mode in {"rows", "modules", "chassis", "root_mount", "lldp"}:
+    if mode in {"rows", "list", "modules", "chassis", "root_mount", "lldp"}:
         rows = [row for row in value or [] if isinstance(row, dict)] if isinstance(value, list) else []
         selection = spec.get("select")
         if selection:
@@ -196,8 +198,10 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
         root = "network" if path.startswith("network.") else path
         if path.startswith("hardware.server."):
             root = "hardware.server"
+        if spec.get("scope") == "branch":
+            root = path
         issues = branch_issues.setdefault(root, [])
-        selected = {}
+        selected = [] if mode == "list" else {}
         rows = _rows(payload, spec, source_spec)
         if mode == "interfaces":
             missing_rows = [name for name in payload.get("ansible_interfaces", [])
@@ -222,12 +226,12 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
                 branch_issues.setdefault("hardware.ports", []).append(issue)
         for key, (_, row), normalized in zip(keys, rows, normalized_rows, strict=True):
             issues.extend(issue for issue in normalized.issues if issue not in normalized.excluded)
-            if mode not in {"record", "chassis", "root_mount"} and not key:
+            if mode not in {"record", "chassis", "root_mount", "list"} and not key:
                 issues.append(f"{path}: source row has no stable collection key")
                 continue
             value = normalized.value
             if spec["kind"] == "Interface":
-                addresses, address_issues = _addresses(row)
+                addresses, address_issues = _addresses(row, allow_unknown_prefix=spec.get("allow_unknown_prefix", False))
                 issues.extend(address_issues)
                 value = {**value, "name": normalized.key or value.get("name") or key, "addresses": addresses}
                 if value.get("kind") == "physical":
@@ -244,11 +248,13 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
                 continue
             if mode in {"record", "chassis", "root_mount"}:
                 selected = value
+            elif mode == "list":
+                selected.append(value)
             else:
                 selected[key] = value
         supplied_empty = mode in {"map", "devices"} and isinstance(get_path(payload, spec.get("from", "")), dict)
         supplied_empty = supplied_empty or (mode == "interfaces" and "ansible_interfaces" in payload)
-        supplied_empty = supplied_empty or (mode in {"rows", "modules"} and isinstance(get_path(payload, spec.get("from", "")), list))
+        supplied_empty = supplied_empty or (mode in {"rows", "list", "modules"} and isinstance(get_path(payload, spec.get("from", "")), list))
         if spec["kind"] == "Interface" and (selected or supplied_empty):
             branches.setdefault("hardware.ports", {})
             # Port coverage uses physical-row and container issues independently
@@ -259,7 +265,7 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
             if root != path:
                 put_path(branches.setdefault(root, {}), path.removeprefix(root + "."), selected)
             else:
-                branches[root] = {**branches.get(root, {}), **selected}
+                branches[root] = selected if isinstance(selected, list) else {**branches.get(root, {}), **selected}
     result = excluded
     for path, value in branches.items():
         issues = list(dict.fromkeys([*branch_issues.get(path, []),

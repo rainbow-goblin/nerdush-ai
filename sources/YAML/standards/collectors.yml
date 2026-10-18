@@ -114,7 +114,7 @@ sources:
           asset: {type: str, identity: asset_id}
           os.description: {type: str, operation: snmp_system, from: data.description}
           os.product: {type: str, operation: netconf_system, from: data.system-information.os-name}
-          os.version: {type: str, operation: netconf_system, from: data.system-information.junos-version}
+          os.version: {type: str, operation: netconf_system, from: data.system-information.os-version}
       snmp_interfaces:
         identity: child
         operation: snmp_interfaces

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import re
 from typing import Any
 
 from .normalization import clean, normalize
@@ -25,8 +26,12 @@ def distinct_keys(names: list[str], rows: list[Any]) -> list[str]:
     for position, (name, row) in enumerate(zip(names, rows, strict=True)):
         key = name
         if counts[name] > 1:
-            index = row.get("index") if isinstance(row, dict) else None
-            suffix = f"if{index}" if type(index) is int and index > 0 else f"row{position}"
+            index = row.get("index", row.get("snmp_index")) if isinstance(row, dict) else None
+            context = row.get("source_context") if isinstance(row, dict) else None
+            context = re.sub(r"[^A-Za-z0-9_+-]", "_", context) if isinstance(context, str) else ""
+            suffix = f"if{index}" if type(index) is int and index > 0 else ("observation" if context else f"row{position}")
+            if context:
+                suffix = f"{context}/{suffix}"
             key = f"{name}/{suffix}"
             if key in reserved or key in used:
                 key = f"{key}/row{position}"

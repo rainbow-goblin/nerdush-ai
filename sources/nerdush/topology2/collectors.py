@@ -189,7 +189,12 @@ def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: st
             physical = matches & ports.keys()
             if len(physical) == 1:
                 matches = physical
+        if row.get("source_context"):
+            matches = {key for key in matches if interfaces[key].get("source_context") == row["source_context"]}
         neighbour: dict[str, Any] = {"source_row": index}
+        for field in ("source_context", "local_parent", "system_description", "reported_chassis_subtype", "reported_port_subtype"):
+            if isinstance(row.get(field), str) and row[field].strip() not in {"", "-"}:
+                neighbour[field] = row[field].strip()
         if local_id:
             neighbour["local_port_id"] = local_id
         for field in ("local_port_id_subtype", "local_port_number"):

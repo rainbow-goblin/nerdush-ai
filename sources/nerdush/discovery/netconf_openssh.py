@@ -156,9 +156,17 @@ def execute_netconf_requests(
             timeout=float(timeout_seconds),
         )
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(
-            f"OpenSSH NETCONF timed out after {timeout_seconds:g}s"
-        ) from exc
+        output = exc.stdout or ""
+        if isinstance(output, bytes):
+            output = output.decode("utf-8", errors="replace")
+        # Only complete, delimiter-terminated messages survive a timeout.
+        output = output.rsplit(NETCONF_DELIMITER, 1)[0] + NETCONF_DELIMITER if NETCONF_DELIMITER in output else ""
+        messages = _netconf_messages(output)
+        replies = {str(item.attrib.get("message-id")): item for item in messages
+                   if _root_name(item) == "rpc-reply" and item.attrib.get("message-id")}
+        if replies and any(_root_name(item) == "hello" for item in messages):
+            return replies
+        raise RuntimeError(f"OpenSSH NETCONF timed out after {timeout_seconds:g}s") from exc
     if completed.returncode != 0:
         message = completed.stderr.strip().splitlines()
         detail = message[-1] if message else f"ssh exited {completed.returncode}"
@@ -373,6 +381,7 @@ def _parse_chassis_inventory(reply: ET.Element) -> list[dict[str, str]]:
                     "part_number": _direct_text(item, "part-number"),
                     "model_number": _direct_text(item, "model-number"),
                     "version": _direct_text(item, "version"),
+                    "clei": _direct_text(item, "clei-code"),
                 }.items()
                 if value
             }
@@ -387,6 +396,8 @@ def _parse_chassis_inventory(reply: ET.Element) -> list[dict[str, str]]:
 
 # Parse interfaces.
 def _parse_interfaces(reply: ET.Element) -> dict[str, Any]:
+    from .netconf_inventory import interface_rows
+
     names: list[str] = []
     facts: dict[str, Any] = {}
     for physical in _elements(reply, "physical-interface"):
@@ -395,6 +406,7 @@ def _parse_interfaces(reply: ET.Element) -> dict[str, Any]:
             _add_interface_fact(names, facts, logical, parent=physical)
     if names:
         facts["ansible_interfaces"] = names
+    facts["netconf_interfaces"] = interface_rows(reply)
     return facts
 
 
@@ -426,7 +438,16 @@ def _add_interface_fact(
         "parent": _direct_text(parent, "name") if parent is not None else None,
     }
     addresses: list[dict[str, Any]] = []
-    for candidate in _elements(item, "ifa-local"):
+    def local_addresses(node):
+        for child in node:
+            if _root_name(child) == "logical-interface":
+                continue
+            if _root_name(child) == "ifa-local":
+                yield child
+            else:
+                yield from local_addresses(child)
+
+    for candidate in local_addresses(item):
         raw = (candidate.text or "").strip()
         if not raw:
             continue
@@ -456,12 +477,16 @@ def _add_interface_fact(
 
 # Parse lldp neighbors.
 def _parse_lldp_neighbors(reply: ET.Element) -> list[dict[str, str]]:
+    from .netconf_inventory import contexts
+
     result: list[dict[str, str]] = []
+    scope = contexts(reply)
     for item in _elements(reply, "lldp-neighbor-information"):
         selected = {
             key: value
             for key, value in {
-                "local_interface": _first_text(item, "lldp-local-interface"),
+                "local_interface": _first_text(item, "lldp-local-interface")
+                or _first_text(item, "lldp-local-port-id"),
                 "parent_interface": _first_text(
                     item, "lldp-local-parent-interface-name"
                 ),
@@ -471,6 +496,13 @@ def _parse_lldp_neighbors(reply: ET.Element) -> list[dict[str, str]]:
                 "remote_port_description": _first_text(
                     item, "lldp-remote-port-description"
                 ),
+                "remote_system_description": _first_text(item, "lldp-remote-system-description"),
+                "remote_chassis_subtype": _first_text(item, "lldp-remote-chassis-id-subtype"),
+                "remote_port_subtype": _first_text(item, "lldp-remote-port-id-subtype"),
+                "source_context": scope[item],
+                "remote_management_address": ",".join(
+                    (node.text or "").strip() for node in _elements(item, "lldp-remote-management-address")
+                    if (node.text or "").strip()),
             }.items()
             if value
         }
@@ -502,7 +534,7 @@ def _netconf_messages(output: str) -> list[ET.Element]:
 def _element_data(element: ET.Element, *, depth: int) -> Any:
     children = list(element)
     text = (element.text or "").strip()
-    if not children:
+    if not children and not element.attrib:
         return text
     grouped: dict[str, list[Any]] = {}
     for child in children:
@@ -515,6 +547,8 @@ def _element_data(element: ET.Element, *, depth: int) -> Any:
     }
     if text:
         result["_text"] = text
+    if element.attrib:
+        result["_attributes"] = dict(element.attrib)
     return result
 
 
