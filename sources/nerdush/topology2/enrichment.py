@@ -207,6 +207,25 @@ class EnrichmentPass:
         key = (name, source, path)
         current = self.observations.get(key)
         previous = self.previous_observations.get(key) if name not in self.replaced_hosts else None
+        # Compare parent and independently refreshable child observations at
+        # the same scope before applying source priority.
+        def parent_observation(observations):
+            parts = path.split(".")
+            for length in range(len(parts) - 1, 0, -1):
+                parent = observations.get((name, source, ".".join(parts[:length])))
+                if parent is not None:
+                    suffix = ".".join(parts[length:])
+                    value = get_path(parent.value, suffix)
+                    if value is not None:
+                        prefix = suffix + "."
+                        return replace(parent, path=path, value=deepcopy(value), origins={
+                            ("" if field == suffix else field.removeprefix(prefix)): deepcopy(origin)
+                            for field, origin in parent.origins.items() if field == suffix or field.startswith(prefix)})
+            return None
+        if current is None:
+            current = parent_observation(self.observations)
+        if previous is None and name not in self.replaced_hosts:
+            previous = parent_observation(self.previous_observations)
         if previous and (current is None or not current.complete):
             retained = deepcopy(previous)
             if current is not None:
@@ -436,6 +455,19 @@ class EnrichmentPass:
                          "lldp_unresolved": fragment.value.get("lldp_unresolved", [])}
             existing = self.observations.get((name, source, "network"))
             source_network = deepcopy(existing.value) if existing else {}
+            source_origins = deepcopy(existing.origins) if existing else {}
+            source_complete = existing.complete if existing else True
+            # Independently acquired network children are still part of this
+            # source's own patch. An LLDP overlay must not replace them with
+            # an interface-only skeleton when the source snapshot is sealed.
+            from .enrichment_projection import put_path
+            for (owner, origin, path), item in list(self.observations.items()):
+                if owner == name and origin == source and path.startswith("network."):
+                    suffix = path.removeprefix("network.")
+                    put_path(source_network, suffix, deepcopy(item.value))
+                    source_origins.update({f"{suffix}.{field}".rstrip("."): deepcopy(value)
+                                           for field, value in item.origins.items()})
+                    source_complete = source_complete and item.complete
             for key, row in projected.get("interfaces", {}).items():
                 # Copy identity fields only from this source's observations or its own LLDP evidence.
                 source_network.setdefault("interfaces", {}).setdefault(key, {"name": key, "addresses": {}}).update(row)
@@ -443,9 +475,8 @@ class EnrichmentPass:
             observed = BranchObservation(source, "network", source_network, record["observed_at"],
                 attempted_at, record["complete"], [], state)
             stamp(observed)
-            if existing:
-                observed.origins.update(existing.origins)
-                observed.complete = observed.complete and existing.complete
+            observed.origins.update(source_origins)
+            observed.complete = observed.complete and source_complete
             self.observations[(name, source, "network")] = observed
             contributors = []
             for entry in record["captures"]:

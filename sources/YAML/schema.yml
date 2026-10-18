@@ -1,4 +1,4 @@
-version: 21
+version: 22
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -9,7 +9,7 @@ normalization:
     platforms: [junos]
     name_pattern: '^(?P<parent>.+)\.[0-9]+$'
     snmp_types: [53]
-  interface_name_pattern: '^[A-Za-z][\w./+-]*$'
+  interface_name_pattern: '^(?:[A-Za-z][\w./+-]*|\.local\.(?:\.\d+)?)$'
   placeholders: ['1234567890', '01234567890123456789ab', '0123456789', 'to be filled by o.e.m.', 'default string', none, na, '', unknown, 'system serial number', 'not specified']
   scalars:
     str: {strip: true}
@@ -44,7 +44,7 @@ normalization:
         key_pattern: '\.[0-9]+$'
         value: subinterface
       - platforms: [junos]
-        key_pattern: '^(esi$|gr-\d+/\d+/\d+(?:\.\d+)?$|pf[eh]-\d+/\d+/\d+$|lo\d+(?:\.\d+)?$)'
+        key_pattern: '^(\.local\.|esi$|gr-\d+/\d+/\d+(?:\.\d+)?$|pf[eh]-\d+/\d+/\d+$|lo\d+(?:\.\d+)?$)'
         value: virtual
       - key_pattern: '^NULL\d+$'
         value: virtual
@@ -404,6 +404,341 @@ normalization:
         vlan_id: {from: [vlan_id], steps: [{op: positive_int}]}
         addresses: {default: {}}
       classification: {use: network_interface, default: unknown}
+    netconf.routing_engine:
+      kinds:
+      - RoutingEngine
+      fields:
+        source_context: {from: [source_context]}
+        name:
+          from:
+          - name
+        slot:
+          from:
+          - slot
+        model:
+          from:
+          - model
+        serial:
+          from:
+          - serial
+        role:
+          from:
+          - role
+        status:
+          from:
+          - status
+        boot_time:
+          from:
+          - boot_time
+        last_reboot_reason:
+          from:
+          - last_reboot_reason
+        usable_memory_bytes:
+          from:
+          - usable_memory_bytes
+        installed_memory_bytes:
+          from:
+          - installed_memory_bytes
+        uptime_seconds:
+          from:
+          - uptime_seconds
+        cpu_user_percent:
+          from:
+          - cpu_user_percent
+        cpu_system_percent:
+          from:
+          - cpu_system_percent
+        cpu_idle_percent:
+          from:
+          - cpu_idle_percent
+        cpu_interrupt_percent:
+          from:
+          - cpu_interrupt_percent
+        memory_used_percent:
+          from:
+          - memory_used_percent
+        temperature_celsius:
+          from:
+          - temperature_celsius
+        cpu_temperature_celsius:
+          from:
+          - cpu_temperature_celsius
+        load_one:
+          from:
+          - load_one
+        load_five:
+          from:
+          - load_five
+        load_fifteen:
+          from:
+          - load_fifteen
+    netconf.forwarding_engine:
+      kinds:
+      - ForwardingEngine
+      fields:
+        name:
+          from:
+          - name
+        slot:
+          from:
+          - slot
+        status:
+          from:
+          - status
+        memory_bytes:
+          from:
+          - memory_bytes
+        temperature_celsius:
+          from:
+          - temperature_celsius
+        cpu_total_percent:
+          from:
+          - cpu_total_percent
+        cpu_interrupt_percent:
+          from:
+          - cpu_interrupt_percent
+        memory_heap_percent:
+          from:
+          - memory_heap_percent
+        memory_buffer_percent:
+          from:
+          - memory_buffer_percent
+    netconf.environment:
+      kinds:
+      - EnvironmentObservation
+      fields:
+        name:
+          from:
+          - name
+        category:
+          from:
+          - category
+        status:
+          from:
+          - status
+        temperature_celsius:
+          from:
+          - temperature_celsius
+        comment:
+          from:
+          - comment
+    netconf.alarm:
+      kinds:
+      - DeviceAlarm
+      fields:
+        description:
+          from:
+          - description
+        severity:
+          from:
+          - severity
+        category:
+          from:
+          - category
+        since:
+          from:
+          - since
+        since_epoch_seconds:
+          from:
+          - since_epoch_seconds
+    netconf.filesystem:
+      kinds:
+      - FilesystemInventory
+      fields:
+        device:
+          from:
+          - device
+        mount:
+          from:
+          - mount
+        total_blocks:
+          from:
+          - total_blocks
+        used_blocks:
+          from:
+          - used_blocks
+        available_blocks:
+          from:
+          - available_blocks
+        used_percent:
+          from:
+          - used_percent
+    netconf.neighbor:
+      kinds:
+      - NeighborTableEntry
+      fields:
+        address:
+          from:
+          - address
+        mac:
+          from:
+          - mac
+        interface:
+          from:
+          - interface
+        state:
+          from:
+          - state
+        flags:
+          from:
+          - flags
+    netconf.mac_entry:
+      kinds:
+      - MacTableEntry
+      fields:
+        reported_mac: {from: [reported_mac]}
+        interfaces: {from: [interfaces]}
+        instance: {from: [instance]}
+        vlan_tag: {from: [vlan_tag]}
+        mac:
+          from:
+          - mac
+        vlan:
+          from:
+          - vlan
+        interface:
+          from:
+          - interface
+        flags:
+          from:
+          - flags
+        age:
+          from:
+          - age
+    netconf.virtual_chassis_member:
+      kinds:
+      - VirtualChassisMember
+      fields:
+        name:
+          from:
+          - name
+        model:
+          from:
+          - model
+        serial:
+          from:
+          - serial
+        role:
+          from:
+          - role
+        status:
+          from:
+          - status
+        priority:
+          from:
+          - priority
+    netconf.aggregate:
+      kinds:
+      - Aggregate
+      fields:
+        source_context: {from: [source_context]}
+        members:
+          from:
+          - members
+        lacp:
+          from:
+          - lacp
+        description:
+          from:
+          - description
+        snmp_index:
+          from:
+          - snmp_index
+        speed_mbps:
+          from:
+          - speed_mbps
+        mtu:
+          from:
+          - mtu
+        mac:
+          from:
+          - mac
+        lacp_observations:
+          from:
+          - lacp_observations
+    netconf.vlan:
+      kinds:
+      - Vlan
+      fields:
+        name:
+          from:
+          - name
+        members:
+          from:
+          - members
+        l3_interface:
+          from:
+          - l3_interface
+        observations:
+          from:
+          - observations
+        active_members:
+          from:
+          - active_members
+        status:
+          from:
+          - status
+        owner:
+          from:
+          - owner
+    netconf.route:
+      kinds:
+      - Route
+      fields:
+        destination:
+          from:
+          - destination
+        interface:
+          from:
+          - interface
+        type:
+          from:
+          - type
+        gateway:
+          from:
+          - gateway
+        reported_target:
+          from:
+          - reported_target
+        reported_gateway:
+          from:
+          - reported_gateway
+        reported_type:
+          from:
+          - reported_type
+        source_row:
+          from:
+          - source_row
+        issues:
+          from:
+          - issues
+        protocol:
+          from:
+          - protocol
+        table:
+          from:
+          - table
+        active:
+          from:
+          - active
+        preference:
+          from:
+          - preference
+        age_seconds:
+          from:
+          - age_seconds
+    netconf.uptime:
+      kinds: [UptimeObservation]
+      fields:
+        uptime_seconds: {from: [uptime_seconds]}
+        boot_time: {from: [boot_time]}
+        last_configured: {from: [last_configured]}
+    netconf.memory:
+      kinds: [Memory]
+      fields:
+        usable_bytes: {from: [usable_bytes]}
+        installed_bytes: {from: [installed_bytes]}
+        scope: {from: [scope]}
     netconf.chassis:
       kinds: [Chassis]
       fields:
@@ -422,11 +757,49 @@ normalization:
         part_number: {from: [part_number], reject_placeholder: true}
         serial: {from: [serial_number], reject_placeholder: true}
         version: {from: [version], reject_placeholder: true}
+        clei: {from: [clei], reject_placeholder: true}
     netconf.interface:
       kinds: [Port, Interface]
       key: {from: [name], steps: [{op: interface_name}]}
       fields:
-        mac: {from: [macaddress], reject_placeholder: true, steps: [{op: mac}]}
+        unprefixed_addresses: {from: [unprefixed_addresses]}
+        speed_mbps:
+          from:
+          - speed_mbps
+        snmp_index:
+          from:
+          - snmp_index
+        master:
+          from:
+          - master
+        members:
+          from:
+          - members
+        source_context:
+          from:
+          - source_context
+        mtu_by_family:
+          from:
+          - mtu_by_family
+        link_type:
+          from:
+          - link_type
+        encapsulation:
+          from:
+          - encapsulation
+        counters:
+          from:
+          - counters
+        last_flapped:
+          from:
+          - last_flapped
+        transceiver:
+          from:
+          - transceiver
+        optics:
+          from:
+          - optics
+        mac: {from: [macaddress], reject_placeholder: true, steps: [{op: unavailable, values: ['00:00:00:00:00:00', Unspecified]}, {op: mac}]}
         reported_mac: {from: [macaddress], reject_placeholder: true}
         mtu: {from: [mtu], steps: [{op: positive_int}]}
         description: {from: [description], reject_placeholder: true}
@@ -434,7 +807,7 @@ normalization:
         oper_status: {from: [oper_status]}
         parent: {from: [parent]}
         addresses: {default: {}}
-      classification: {use: network_interface, default: physical}
+      classification: {use: network_interface, default: unknown}
     snmp.chassis:
       kinds: [Chassis]
       fields:
@@ -1325,17 +1698,43 @@ kinds:
       behavior: host_live
 
   Os:
-    description: "Operating system inventory reported at static collection time."
-    require_one_of: [[product, version, codename, kernel, base, description]]
-    complete_fields: [product, version]
+    description: Operating system inventory reported at static collection time.
+    require_one_of:
+    - - product
+      - version
+      - codename
+      - kernel
+      - base
+      - description
+      - uptime
+    complete_fields:
+    - product
+    - version
     fields:
-      description: {type: str, description: "Source-provided descriptive text for this inventory object."}
-      product:   {type: str, description: "Operating system product name."}
-      version:   {type: str, description: "Source-reported software/firmware/product version."}
-      codename:  {type: str, description: "Operating system release codename."}
-      kernel:    {type: str, description: "Reported kernel release/version."}
-      base:      {type: str, description: "Base operating system/distribution name."}
-      base_version: {type: str, description: "Base operating system/distribution version."}
+      description:
+        type: str
+        description: Source-provided descriptive text for this inventory object.
+      product:
+        type: str
+        description: Operating system product name.
+      version:
+        type: str
+        description: Source-reported software/firmware/product version.
+      codename:
+        type: str
+        description: Operating system release codename.
+      kernel:
+        type: str
+        description: Reported kernel release/version.
+      base:
+        type: str
+        description: Base operating system/distribution name.
+      base_version:
+        type: str
+        description: Base operating system/distribution version.
+      uptime:
+        type: UptimeObservation
+        description: Boot/uptime observation at static collection time, with independent RPC coverage.
 
   Timezone:
     description: "Configured local timezone and UTC offset reported by the operating system."
@@ -1392,6 +1791,24 @@ kinds:
   Hardware:
     description: "Static hardware inventory and identities of components with optional request-time monitoring."
     fields:
+      routing_engines:
+        type: map[str -> RoutingEngine]
+        description: Reported Routing Engines and collection-time observations.
+        default: {}
+      forwarding_engines:
+        type: map[str -> ForwardingEngine]
+        description: Installed FPCs and collection-time observations.
+        default: {}
+      environment:
+        type: list[EnvironmentObservation]
+        description: Environmental observations at collection time.
+      alarms:
+        type: list[DeviceAlarm]
+        description: Alarms observed at collection time; an empty successful list means none then.
+      virtual_chassis_members:
+        type: map[str -> VirtualChassisMember]
+        description: Reported virtual-chassis members.
+        default: {}
       sensor_groups:
         description: "Sensor group descriptors keyed by selected source item identity."
         type: map[str -> SensorGroup]
@@ -1492,6 +1909,7 @@ kinds:
   Memory:
     description: "Physical/usable memory inventory and current monitoring binding; installed and usable capacities differ."
     fields:
+      scope: {type: str, description: "Capacity scope when explicitly known; routing_engine refers to RE RAM rather than summed FPC memory."}
       usable_bytes:      {type: int, unit: byte, description: "Static RAM capacity usable by the operating system; differs from installed capacity. Never current free/available RAM; current usage requires MemoryLive. Unit: byte."}
       installed_bytes:   {type: int, unit: byte, description: "Installed physical memory capacity in bytes, independent of currently usable/free memory. Unit: byte."}
       error_correction:  {type: str, description: "Reported memory error correction technology."}
@@ -1563,6 +1981,15 @@ kinds:
   Port:
     description: "Hardware port inventory with MTU, driver, capacity and LLDP observations. Correlate to L3 Interface by the same Host and exact virtual .key; display names/MACs can repeat. Retain ports without addresses. Live may bind to a Checkmk interface service."
     fields:
+      source_context:
+        type: str
+        description: Explicit source Routing Engine context; repeated names are separate observations.
+      master:
+        type: str
+        description: Explicit aggregate master interface.
+      optics:
+        type: OpticsObservation
+        description: Collection-time optical diagnostics for this exact port.
       snmp_type: {type: int, description: "Reported IANA ifType used as classification evidence."}
       name:              {type: str, description: "Name identifying this object in its containing graph branch."}
       reported_mac:      {type: str, description: "Original unnormalized MAC text, retained even when it cannot yield a valid canonical MAC."}
@@ -1594,6 +2021,12 @@ kinds:
     description: "Inserted optical/electrical transceiver inventory."
     platforms: [junos]
     fields:
+      part_number:
+        type: str
+        description: Reported manufacturer part number.
+      version:
+        type: str
+        description: Reported transceiver revision.
       model:   {type: str, required: true, description: "Source-reported product/model identifier.", constructor_required: true}
       serial:  {type: str, description: "Source-reported serial identity; uniqueness must not be assumed without resolving all candidates."}
       vendor:  {type: str, description: "Source-reported manufacturer/vendor."}
@@ -1610,6 +2043,11 @@ kinds:
     description: "Reported LLDP peer information, retaining canonical and original values; not proof of bidirectional connectivity."
     require_one_of: [[system, chassis_id, reported_chassis_id, port, reported_system]]
     fields:
+      source_context: {type: str, description: "Explicit local Routing Engine context."}
+      local_parent: {type: str, description: "Explicit local parent interface reported by LLDP."}
+      system_description: {type: str, description: "Reported remote system description."}
+      reported_chassis_subtype: {type: str, description: "Original remote chassis ID subtype."}
+      reported_port_subtype: {type: str, description: "Original remote port ID subtype."}
       local_port_id: {type: str, description: "Raw LLDP local port ID in the namespace identified by its subtype."}
       local_port_id_subtype: {type: int, range: [1, 7], description: "LLDP local port ID subtype; not an ifIndex."}
       local_port_number: {type: int, description: "Raw LLDP local table number; never assumed to be ifIndex."}
@@ -1636,6 +2074,9 @@ kinds:
   Storage:
     description: "Static storage topology plus identities of monitored storage components."
     fields:
+      filesystem_inventory:
+        type: list[FilesystemInventory]
+        description: NETCONF filesystem snapshots, distinct from hardware disks and monitored filesystem identities.
       checks:
         description: "Monitoring checks keyed by source service description."
         type: map[str -> StorageCheck]
@@ -1709,6 +2150,12 @@ kinds:
   NetworkSection:
     description: "Static network configuration, interfaces, routes and unresolved neighbor evidence."
     fields:
+      neighbor_table:
+        type: list[NeighborTableEntry]
+        description: ARP/ND observations on this device at collection time.
+      mac_table:
+        type: list[MacTableEntry]
+        description: MAC forwarding observations on this device at collection time.
       gateways: {type: 'list[NetworkGateway]', description: "Configured gateway definitions; not observed routing state."}
       configured_routes: {type: 'list[ConfiguredRoute]', description: "Static routing intent from configuration, separate from observed routes."}
       virtual_ips: {type: 'list[VirtualIp]', description: "Configured virtual/shared addresses, without inferred active ownership."}
@@ -1733,6 +2180,25 @@ kinds:
   Interface:
     description: "L3 interface inventory with addresses and optional subnet reference; separate from a hardware Port, which holds MTU/driver. Corresponding source observations share the same Host and virtual .key. Names/MACs alone do not establish identity; address-only observations are not additional physical adapters."
     fields:
+      unprefixed_addresses: {type: 'list[ip]', description: "Addresses explicitly reported without a known prefix; no CIDR or subnet is invented."}
+      source_context:
+        type: str
+        description: Explicit source Routing Engine context; repeated names are separate observations.
+      mtu_by_family:
+        type: map[str -> int]
+        description: Explicit per-address-family MTUs; distinct from physical frame MTU.
+      link_type:
+        type: str
+        description: Source-reported link-level type.
+      encapsulation:
+        type: str
+        description: Source-reported logical encapsulation.
+      counters:
+        type: InterfaceCounters
+        description: Counters/rates at collection time; not live traffic.
+      last_flapped:
+        type: str
+        description: Source-formatted last flap time.
       snmp_type: {type: int, description: "Reported IANA ifType used as classification evidence."}
       name:              {type: str, description: "Name identifying this object in its containing graph branch."}
       reported_mac:      {type: str, description: "Original unnormalized MAC text, retained even when it cannot yield a valid canonical MAC."}
@@ -1771,11 +2237,27 @@ kinds:
 
   Route:
     description: "Normalized route with raw source values and validation issues."
-    platforms: [linux, freebsd, windows]
+    platforms: [linux, freebsd, windows, junos]
     require_one_of: [[destination, reported_target]]
     fields:
+      protocol:
+        type: str
+        description: Reported routing protocol, independent of route action.
+      table:
+        type: str
+        description: Reported routing table/instance.
+      active:
+        type: bool
+        description: Explicit active-route flag at collection time.
+      preference:
+        type: int
+        description: Reported route preference.
+      age_seconds:
+        type: int
+        description: Route age at collection time.
+        unit: second
       destination:  {type: ip_network, description: "Canonical destination IP network; default routes retain the appropriate zero prefix."}
-      interface:    {type: str, required: true, description: "Reported egress/local interface name for this route.", constructor_required: true}
+      interface:    {type: str, description: "Reported egress/local interface name when supplied; local/discard routes may have none."}
       type:         {type: enum, values: [default, connected, static, unreachable, blackhole, prohibit, throw, unknown], required: true, description: "Normalized routing action/class; unknown retains unsupported source types separately.", constructor_required: true}
       gateway:      {type: ip, description: "Canonical route next-hop IP address when valid."}
       reported_target:  {type: str, description: "Original unnormalized route destination text."}
@@ -1787,8 +2269,21 @@ kinds:
   Vlan:
     description: "Network device VLAN inventory keyed by VLAN tag."
     platforms: [junos, comware]
+    require_one_of: [[name, observations]]
     fields:
-      name:          {type: str, required: true, description: "Name identifying this object in its containing graph branch.", constructor_required: true}
+      observations:
+        type: list[VlanObservation]
+        description: All VLAN-instance observations; conflicting names/members are not merged.
+      active_members:
+        type: list[str]
+        description: Explicitly active members.
+      status:
+        type: str
+        description: Reported VLAN status.
+      owner:
+        type: str
+        description: Reported VLAN owner.
+      name:          {type: str, description: "Name identifying this object in its containing graph branch."}
       members:       {type: 'list[str]', description: "Reported member interface/device names; resolve explicitly against the appropriate branch."}
       l3_interface:  {type: str, description: "Reported VLAN L3 interface name."}
 
@@ -1796,6 +2291,10 @@ kinds:
     description: "Link aggregation configuration and member interface names."
     platforms: [junos, comware]
     fields:
+      source_context: {type: str, description: "Explicit source Routing Engine context."}
+      lacp_observations:
+        type: list[LacpObservation]
+        description: Actor/Partner/Protocol snapshots for reported members.
       members:      {type: 'list[str]', required: true, description: "Reported member interface/device names; resolve explicitly against the appropriate branch.", constructor_required: true}
       lacp:         {type: enum, values: [active, passive], description: "Reported LACP mode; absent does not imply disabled."}
       description:  {type: str, description: "Source-provided descriptive text for this inventory object."}
@@ -3970,3 +4469,427 @@ kinds:
       action: {type: str, description: Configured action kind.}
       backend: {type: str, description: Exact use_backend target pool name.}
       condition: {type: str, description: Reported ACL condition; not evaluated.}
+
+  RoutingEngine:
+    description: Routing Engine identity, RAM capacity and observed state at NETCONF collection time; not a live measurement.
+    platforms:
+    - junos
+    fields:
+      source_context: {type: str, description: "Explicit source Routing Engine context."}
+      name:
+        type: str
+        description: Reported RE slot or source row identifier.
+      slot:
+        type: int
+        description: Reported Routing Engine slot.
+      model:
+        type: str
+        description: Routing Engine product model; not a CPU silicon model.
+      serial:
+        type: str
+        description: Reported Routing Engine serial; BUILTIN is not a hardware identity.
+      role:
+        type: str
+        description: Reported mastership role.
+      status:
+        type: str
+        description: Observed RE status.
+      boot_time:
+        type: str
+        description: Source-formatted last boot time.
+      last_reboot_reason:
+        type: str
+        description: Reported last reboot reason.
+      usable_memory_bytes:
+        type: int
+        description: Reported usable RE DRAM; not free RAM.
+        unit: byte
+      installed_memory_bytes:
+        type: int
+        description: Reported installed RE RAM; distinct from forwarding-engine RAM.
+        unit: byte
+      uptime_seconds:
+        type: int
+        description: Uptime at collection time, from Junos seconds attribute.
+        unit: second
+      cpu_user_percent:
+        type: float
+        description: Observed cpu user percent at collection time.
+        unit: percent
+      cpu_system_percent:
+        type: float
+        description: Observed cpu system percent at collection time.
+        unit: percent
+      cpu_idle_percent:
+        type: float
+        description: Observed cpu idle percent at collection time.
+        unit: percent
+      cpu_interrupt_percent:
+        type: float
+        description: Observed cpu interrupt percent at collection time.
+        unit: percent
+      memory_used_percent:
+        type: float
+        description: Observed memory used percent at collection time.
+        unit: percent
+      temperature_celsius:
+        type: float
+        description: Observed temperature at collection time.
+        unit: celsius
+      cpu_temperature_celsius:
+        type: float
+        description: Observed temperature at collection time.
+        unit: celsius
+      load_one:
+        type: float
+        description: Reported load average at collection time.
+      load_five:
+        type: float
+        description: Reported load average at collection time.
+      load_fifteen:
+        type: float
+        description: Reported load average at collection time.
+  ForwardingEngine:
+    description: Installed FPC identity/capacity and state at NETCONF collection time; empty slots are excluded.
+    platforms:
+    - junos
+    fields:
+      name:
+        type: str
+        description: Reported FPC slot text.
+      slot:
+        type: int
+        description: Reported FPC slot number.
+      status:
+        type: str
+        description: Observed FPC state.
+      memory_bytes:
+        type: int
+        description: Reported FPC DRAM capacity.
+        unit: byte
+      temperature_celsius:
+        type: float
+        description: Observed FPC temperature.
+        unit: celsius
+      cpu_total_percent:
+        type: float
+        description: Observed FPC utilization at collection time.
+        unit: percent
+      cpu_interrupt_percent:
+        type: float
+        description: Observed FPC utilization at collection time.
+        unit: percent
+      memory_heap_percent:
+        type: float
+        description: Observed FPC utilization at collection time.
+        unit: percent
+      memory_buffer_percent:
+        type: float
+        description: Observed FPC utilization at collection time.
+        unit: percent
+  EnvironmentObservation:
+    description: Environmental component observations at collection time; not fresh monitoring.
+    platforms:
+    - junos
+    fields:
+      name:
+        type: str
+        description: Reported environmental component name.
+        required: true
+        constructor_required: true
+      category:
+        type: str
+        description: Reported class such as Power, Fans or Temp.
+      status:
+        type: str
+        description: Reported component status.
+      temperature_celsius:
+        type: float
+        description: Observed component temperature.
+        unit: celsius
+      comment:
+        type: str
+        description: Reported component detail, including fan speed when present.
+  DeviceAlarm:
+    description: Chassis alarms observed at collection time; source timestamps and severity are preserved.
+    platforms:
+    - junos
+    fields:
+      description:
+        type: str
+        description: Reported alarm description.
+        required: true
+        constructor_required: true
+      severity:
+        type: str
+        description: Reported alarm severity.
+      category:
+        type: str
+        description: Reported alarm category.
+      since:
+        type: str
+        description: Source-formatted alarm start time.
+      since_epoch_seconds:
+        type: int
+        description: Alarm start time from Junos seconds attribute.
+        unit: second
+  FilesystemInventory:
+    description: Observed Junos filesystems; not physical disks and not evidence of ZFS or RAID membership.
+    platforms:
+    - junos
+    fields:
+      device:
+        type: str
+        description: Reported filesystem device.
+        required: true
+        constructor_required: true
+      mount:
+        type: str
+        description: Reported local mount point.
+      total_blocks:
+        type: int
+        description: Reported filesystem block count.
+      used_blocks:
+        type: int
+        description: Reported filesystem block count.
+      available_blocks:
+        type: int
+        description: Reported filesystem block count.
+      used_percent:
+        type: float
+        description: Observed filesystem usage.
+        unit: percent
+  NeighborTableEntry:
+    description: ARP or IPv6 neighbor observation on the reporting switch; not ownership or a direct physical link.
+    platforms:
+    - junos
+    fields:
+      address:
+        type: ip
+        description: Observed neighbor IP address.
+        required: true
+        constructor_required: true
+      mac:
+        type: mac
+        description: Observed link-layer address.
+      interface:
+        type: str
+        description: Reported local interface.
+      state:
+        type: str
+        description: Reported neighbor state.
+      flags:
+        type: list[str]
+        description: Reported neighbor flags.
+  MacTableEntry:
+    description: Observed forwarding database entry on the reporting switch; not a confirmed LLDP edge.
+    platforms:
+    - junos
+    require_one_of: [[mac, reported_mac]]
+    fields:
+      reported_mac: {type: str, description: "Original forwarding address or wildcard; a flood wildcard is not a host MAC."}
+      interfaces: {type: 'list[str]', description: "Every reported forwarding interface; All-members is retained as a flood scope."}
+      instance: {type: str, description: "Reported switching instance."}
+      vlan_tag: {type: int, description: "Reported VLAN ID."}
+      mac:
+        type: mac
+        description: Observed forwarding MAC address.
+      vlan:
+        type: str
+        description: Reported VLAN name or tag.
+      interface:
+        type: str
+        description: Reported forwarding interface.
+      flags:
+        type: str
+        description: Reported forwarding entry flags/type.
+      age:
+        type: str
+        description: Source-reported age text.
+  VlanObservation:
+    description: One source VLAN observation retaining routing-instance context and active-member markers.
+    platforms:
+    - junos
+    fields:
+      source_context: {type: str, description: "Explicit source Routing Engine context."}
+      tag:
+        type: str
+        description: Reported VLAN tag text.
+      name:
+        type: str
+        description: Reported VLAN name.
+      instance:
+        type: str
+        description: Reported routing/switching instance; absent stays unknown.
+      members:
+        type: list[str]
+        description: Explicit member interface names; Junos active marker removed.
+      active_members:
+        type: list[str]
+        description: Members explicitly marked active by Junos.
+      l3_interface:
+        type: str
+        description: Reported VLAN L3 interface.
+      status:
+        type: str
+        description: Reported VLAN status.
+      owner:
+        type: str
+        description: Reported VLAN owner.
+  LacpObservation:
+    description: LACP Actor, Partner or Protocol observation for an explicit member at collection time.
+    platforms:
+    - junos
+    fields:
+      interface:
+        type: str
+        description: Reported LACP member interface.
+        required: true
+        constructor_required: true
+      role:
+        type: str
+        description: Reported LACP role.
+      activity:
+        type: str
+        description: Reported LACP activity.
+      timeout:
+        type: str
+        description: Reported LACP timeout.
+      receive_state:
+        type: str
+        description: Reported LACP receive state.
+      transmit_state:
+        type: str
+        description: Reported LACP transmit state.
+      mux_state:
+        type: str
+        description: Reported LACP mux state.
+      expired:
+        type: bool
+        description: Reported LACP expired flag.
+      defaulted:
+        type: bool
+        description: Reported LACP defaulted flag.
+      distributing:
+        type: bool
+        description: Reported LACP distributing flag.
+      collecting:
+        type: bool
+        description: Reported LACP collecting flag.
+      synchronization:
+        type: bool
+        description: Reported LACP synchronization flag.
+      aggregation:
+        type: bool
+        description: Reported LACP aggregation flag.
+  InterfaceCounters:
+    description: Counters/rates observed at NETCONF collection time; never presented as current throughput.
+    platforms:
+    - junos
+    fields:
+      input_bytes:
+        type: int
+        description: Reported input bytes at collection time.
+      output_bytes:
+        type: int
+        description: Reported output bytes at collection time.
+      input_packets:
+        type: int
+        description: Reported input packets at collection time.
+      output_packets:
+        type: int
+        description: Reported output packets at collection time.
+      input_errors:
+        type: int
+        description: Reported input errors at collection time.
+      output_errors:
+        type: int
+        description: Reported output errors at collection time.
+      input_drops:
+        type: int
+        description: Reported input drops at collection time.
+      output_drops:
+        type: int
+        description: Reported output drops at collection time.
+      input_bps:
+        type: int
+        description: Reported input bps at collection time.
+      output_bps:
+        type: int
+        description: Reported output bps at collection time.
+      input_pps:
+        type: int
+        description: Reported input pps at collection time.
+      output_pps:
+        type: int
+        description: Reported output pps at collection time.
+  OpticsChannel:
+    description: One optical lane observation at collection time; absent lane index denotes a single-channel module.
+    platforms:
+    - junos
+    fields:
+      lane:
+        type: int
+        description: Reported optical lane index; zero is a valid lane.
+      bias_current_ma:
+        type: float
+        description: Observed laser bias current.
+        unit: milliampere
+      tx_power_dbm:
+        type: float
+        description: Observed transmit optical power.
+        unit: decibel_milliwatt
+      rx_power_dbm:
+        type: float
+        description: Observed receive optical power.
+        unit: decibel_milliwatt
+  OpticsObservation:
+    description: DOM readings at NETCONF collection time; not current optical health.
+    platforms:
+    - junos
+    fields:
+      temperature_celsius:
+        type: float
+        description: Observed module temperature.
+        unit: celsius
+      voltage_volts:
+        type: float
+        description: Observed module voltage.
+        unit: volt
+      channels:
+        type: list[OpticsChannel]
+        description: Reported per-lane power and bias values.
+      active_alarms:
+        type: list[str]
+        description: Explicitly active optical warning/alarm flags.
+  VirtualChassisMember:
+    description: Explicit virtual-chassis member identity and observed role.
+    platforms:
+    - junos
+    fields:
+      name:
+        type: str
+        description: Reported virtual-chassis member ID.
+      model:
+        type: str
+        description: Reported member model.
+      serial:
+        type: str
+        description: Reported member serial.
+      role:
+        type: str
+        description: Observed member role.
+      status:
+        type: str
+        description: Observed member status.
+      priority:
+        type: int
+        description: Reported member priority.
+
+  UptimeObservation:
+    description: Boot and uptime values observed at NETCONF collection time; not a current uptime clock.
+    platforms: [junos]
+    fields:
+      uptime_seconds: {type: int, unit: second, description: Uptime from the Junos seconds attribute.}
+      boot_time: {type: str, description: Source-formatted boot time.}
+      last_configured: {type: str, description: Source-formatted last configuration time.}

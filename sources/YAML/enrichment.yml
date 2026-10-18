@@ -99,40 +99,261 @@ sources:
   netconf:
     adapter: nerdush.topology2.collector_adapters:NetconfAdapter
     phase: remote
-    methods: [junos]
-    requires: [netconf]
-    enabled_settings: [juniper_netconf_enabled]
+    methods:
+    - junos
+    requires:
+    - netconf
+    enabled_settings:
+    - juniper_netconf_enabled
     probes:
-      - {name: netconf, protocol: tcp, enabled_setting: juniper_netconf_enabled, port_setting: juniper_netconf_port}
-    groups: [juniper_netconf, junos, juniper]
-    platforms: [junos]
+    - name: netconf
+      protocol: tcp
+      enabled_setting: juniper_netconf_enabled
+      port_setting: juniper_netconf_port
+    groups:
+    - juniper_netconf
+    - junos
+    - juniper
+    platforms:
+    - junos
     system_reply: nerdush-system-information
     system_fields:
-      ansible_net_hostname: {field: host-name}
-      ansible_net_model: {field: hardware-model}
-      ansible_net_serialnum: {field: serial-number}
-      ansible_net_system: {field: os-name, fallback: Junos}
-      ansible_net_version: {field: os-version}
+      ansible_net_hostname:
+        field: host-name
+      ansible_net_model:
+        field: hardware-model
+      ansible_net_serialnum:
+        field: serial-number
+      ansible_net_system:
+        field: os-name
+        fallback: Junos
+      ansible_net_version:
+        field: os-version
     reply_parsers:
-      - {message_id: nerdush-chassis-inventory, parser: _parse_chassis_inventory, destination: ansible_net_chassis_inventory, branch: hardware.modules}
-      - {message_id: nerdush-interface-information, parser: _parse_interfaces, destination: '', branch: network}
-      - {message_id: nerdush-lldp-neighbors, parser: _parse_lldp_neighbors, destination: ansible_net_neighbors, branch: lldp}
+    - message_id: nerdush-chassis-inventory
+      parser: _parse_chassis_inventory
+      destination: ansible_net_chassis_inventory
+      branch: hardware.modules
+    - message_id: nerdush-interface-information
+      parser: _parse_interfaces
+      destination: ''
+      branch: network.interfaces
+      branches:
+      - network.interfaces
+      - hardware.ports
+    - message_id: nerdush-lldp-neighbors
+      parser: _parse_lldp_neighbors
+      destination: ansible_net_neighbors
+      branch: lldp
+    - message_id: nerdush-lacp
+      parser: parse_lacp
+      destination: ''
+      branch: network.aggregates
+    - message_id: nerdush-vlans
+      parser: parse_vlans
+      destination: ''
+      branch: network.vlans
+    - message_id: nerdush-routing-engine
+      parser: parse_routing_engines
+      destination: ''
+      branch: hardware.routing_engines
+    - message_id: nerdush-fpc
+      parser: parse_fpc
+      destination: ''
+      branch: hardware.forwarding_engines
+    - message_id: nerdush-environment
+      parser: parse_environment
+      destination: ''
+      branch: hardware.environment
+    - message_id: nerdush-alarms
+      parser: parse_alarms
+      destination: ''
+      branch: hardware.alarms
+    - message_id: nerdush-uptime
+      parser: parse_uptime
+      destination: ''
+      branch: os.uptime
+    - message_id: nerdush-storage
+      parser: parse_filesystems
+      destination: ''
+      branch: storage.filesystem_inventory
+    - message_id: nerdush-arp
+      parser: parse_neighbors
+      destination: ''
+      branch: network.neighbor_table
+    - message_id: nerdush-mac-table
+      parser: parse_mac_table
+      destination: ''
+      branch: network.mac_table
+    - message_id: nerdush-routes
+      parser: parse_routes
+      destination: ''
+      branch: network.routes
+    - message_id: nerdush-virtual-chassis
+      parser: parse_virtual_chassis
+      destination: ''
+      branch: hardware.virtual_chassis_members
     requests:
-      - {message_id: nerdush-system-information, body: '<get-system-information/>'}
-      - {message_id: nerdush-chassis-inventory, body: '<get-chassis-inventory/>'}
-      - {message_id: nerdush-interface-information, body: '<get-interface-information><terse/></get-interface-information>'}
-      - {message_id: nerdush-lldp-neighbors, body: '<get-lldp-neighbors-information/>'}
+    - message_id: nerdush-system-information
+      body: <get-system-information/>
+    - message_id: nerdush-chassis-inventory
+      body: <get-chassis-inventory/>
+    - message_id: nerdush-interface-information
+      body: <get-interface-information><detail/></get-interface-information>
+    - message_id: nerdush-lldp-neighbors
+      body: <get-lldp-neighbors-information/>
+    - message_id: nerdush-lacp
+      body: <get-lacp-interface-information/>
+    - message_id: nerdush-vlans
+      body: <get-vlan-information/>
+    - message_id: nerdush-routing-engine
+      body: <get-route-engine-information/>
+    - message_id: nerdush-fpc
+      body: <get-fpc-information/>
+    - message_id: nerdush-environment
+      body: <get-environment-information/>
+    - message_id: nerdush-alarms
+      body: <get-alarm-information/>
+    - message_id: nerdush-uptime
+      body: <get-system-uptime-information/>
+    - message_id: nerdush-storage
+      body: <get-system-storage/>
+    - message_id: nerdush-arp
+      body: <get-arp-table-information><no-resolve/></get-arp-table-information>
+    - message_id: nerdush-mac-table
+      body: <get-ethernet-switching-table-information/>
+    - message_id: nerdush-routes
+      body: <get-route-information/>
+    - message_id: nerdush-virtual-chassis
+      body: <get-virtual-chassis-information/>
+    followup_requests:
+    - message_id: nerdush-optics
+      from: netconf_interfaces
+      where: physical_evidence
+      parser: parse_optics
+      body: '<get-interface-optics-diagnostics-information><interface-name>{interface}</interface-name></get-interface-optics-diagnostics-information>'
     projections:
-      hardware.chassis: {kind: Chassis, profile: netconf.chassis}
-      os: {kind: Os, profile: netconf.os}
-      hardware.modules: {kind: Module, profile: netconf.module, mode: rows, from: ansible_net_chassis_inventory, key: path}
-      network.interfaces: {kind: Interface, profile: netconf.interface, mode: interfaces}
+      hardware.memory: {kind: Memory, profile: netconf.memory, from: netconf_memory}
+      hardware.chassis:
+        kind: Chassis
+        profile: netconf.chassis
+      os.uptime: {kind: UptimeObservation, profile: netconf.uptime, from: netconf_uptime, scope: branch}
+      os:
+        kind: Os
+        profile: netconf.os
+      hardware.modules:
+        kind: Module
+        profile: netconf.module
+        mode: rows
+        from: ansible_net_chassis_inventory
+        key: path
+      network.interfaces:
+        kind: Interface
+        profile: netconf.interface
+        mode: rows
+        from: netconf_interfaces
+        key: name
+        scope: branch
+        allow_unknown_prefix: true
       network.interfaces.*.lldp_neighbors:
         kind: LldpNeighbor
         profile: inventory.lldp
         mode: lldp
         from: ansible_net_neighbors
-        fields: {local_port: local_interface, neighbor_name: remote_system, neighbor_id: remote_chassis_id, neighbor_port: remote_port_id, neighbor_port_label: remote_port_description}
+        fields:
+          neighbor_address: remote_management_address
+          source_context: source_context
+          local_parent: parent_interface
+          system_description: remote_system_description
+          reported_chassis_subtype: remote_chassis_subtype
+          reported_port_subtype: remote_port_subtype
+          local_port: local_interface
+          neighbor_name: remote_system
+          neighbor_id: remote_chassis_id
+          neighbor_port: remote_port_id
+          neighbor_port_label: remote_port_description
+      hardware.routing_engines:
+        kind: RoutingEngine
+        profile: netconf.routing_engine
+        mode: rows
+        from: netconf_routing_engines
+        key: name
+        scope: branch
+      hardware.forwarding_engines:
+        kind: ForwardingEngine
+        profile: netconf.forwarding_engine
+        mode: rows
+        from: netconf_forwarding_engines
+        key: name
+        scope: branch
+      hardware.environment:
+        kind: EnvironmentObservation
+        profile: netconf.environment
+        mode: list
+        from: netconf_environment
+        key: name
+        scope: branch
+      hardware.alarms:
+        kind: DeviceAlarm
+        profile: netconf.alarm
+        mode: list
+        from: netconf_alarms
+        key: description
+        scope: branch
+      hardware.virtual_chassis_members:
+        kind: VirtualChassisMember
+        profile: netconf.virtual_chassis_member
+        mode: rows
+        from: netconf_virtual_chassis
+        key: name
+        scope: branch
+      storage.filesystem_inventory:
+        kind: FilesystemInventory
+        profile: netconf.filesystem
+        mode: list
+        from: netconf_filesystems
+        key: mount
+        scope: branch
+      network.aggregates:
+        kind: Aggregate
+        profile: netconf.aggregate
+        mode: rows
+        from: netconf_aggregates
+        key: name
+        scope: branch
+      network.vlans:
+        kind: Vlan
+        profile: netconf.vlan
+        mode: rows
+        from: netconf_vlans
+        key: tag
+        scope: branch
+      network.neighbor_table:
+        kind: NeighborTableEntry
+        profile: netconf.neighbor
+        mode: list
+        from: netconf_neighbors
+        key: address
+        scope: branch
+      network.mac_table:
+        kind: MacTableEntry
+        profile: netconf.mac_entry
+        mode: list
+        from: netconf_mac_table
+        key: mac
+        scope: branch
+      network.routes:
+        kind: Route
+        profile: netconf.route
+        mode: list
+        from: netconf_routes
+        key: destination
+        scope: branch
+    raw_selection: declared
+    raw_roots:
+    - netconf_replies
+    - netconf_optics
+    - netconf_memory
   snmp:
     adapter: nerdush.topology2.collector_adapters:SnmpAdapter
     phase: remote

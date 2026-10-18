@@ -15,6 +15,7 @@ import tempfile
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 
 import yaml
 
@@ -52,9 +53,14 @@ def load_standard(path: str, declaration) -> dict:
             if not profile or projection["kind"] not in profile["kinds"]:
                 raise ValueError(f"{source}: projection needs a matching normalization profile")
             if projection.get("mode", "record") not in {
-                "record", "map", "devices", "interfaces", "rows", "modules", "chassis", "root_mount", "lldp",
+                "record", "map", "devices", "interfaces", "rows", "list", "modules", "chassis", "root_mount", "lldp",
             }:
                 raise ValueError(f"{source}: unsupported projection mode")
+            if "scope" in projection and projection["scope"] != "branch":
+                raise ValueError(f"{source}: unsupported projection scope")
+            if "allow_unknown_prefix" in projection and (projection["kind"] != "Interface"
+                    or type(projection["allow_unknown_prefix"]) is not bool):
+                raise ValueError(f"{source}: invalid interface prefix policy")
             if "address_only_fields" in projection and (
                     projection.get("mode") != "interfaces" or not isinstance(projection["address_only_fields"], list)
                     or not projection["address_only_fields"]
@@ -199,38 +205,85 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
 
 
 def collect_netconf(target: ConnectionTarget, settings, standard: dict, source="netconf") -> dict:
-    """Adapt the old Junos parser to the new YAML-declared fixed RPC set."""
+    """Acquire the YAML-declared read-only Junos RPC set in one SSH session."""
     connection = netconf.target_from_inventory(settings.runtime_inventory_path, target.inventory_name)
     if connection is None:
         raise RuntimeError("NETCONF target is absent from validated runtime inventory")
     if not Path(connection.private_key_file).is_file():
         raise RuntimeError("configured NETCONF key file does not exist")
-    requests = tuple(netconf.NetconfRequest(**item) for item in standard["sources"][source]["requests"])
+    started = monotonic()
+    spec = standard["sources"][source]
+    requests = tuple(netconf.NetconfRequest(**item) for item in spec["requests"])
     replies = netconf.execute_netconf_requests(connection, requests,
         ssh_binary=settings.juniper_netconf_ssh_binary,
         ssh_common_args=settings.juniper_netconf_ssh_common_args,
         timeout_seconds=min(settings.juniper_netconf_timeout_seconds, settings.enrichment.host_timeout_seconds))
-    spec = standard["sources"][source]
-    system = netconf._required_reply(replies, spec["system_reply"])
-    facts = {key: value for key, field in spec["system_fields"].items()
-             if (value := netconf._first_text(system, field["field"]) or field.get("fallback"))}
+    facts = parse_netconf_replies(replies, spec)
+    from collections import Counter
+    from nerdush.discovery.netconf_inventory import PARSERS, assemble
+    for operation in spec.get("followup_requests", []):
+        rows = facts.get(operation["from"], [])
+        counts = Counter(row.get("name") for row in rows)
+        names = [row["name"] for row in rows if row.get(operation["where"]) is True and counts[row["name"]] == 1]
+        requests = tuple(netconf.NetconfRequest(f"{operation['message_id']}-{index}",
+            operation["body"].format(interface=netconf._xml_text(name))) for index, name in enumerate(names))
+        if not requests:
+            continue
+        remaining = settings.enrichment.host_timeout_seconds - (monotonic() - started)
+        try:
+            followups = netconf.execute_netconf_requests(connection, requests,
+                ssh_binary=settings.juniper_netconf_ssh_binary,
+                ssh_common_args=settings.juniper_netconf_ssh_common_args,
+                timeout_seconds=max(0.001, min(settings.juniper_netconf_timeout_seconds, remaining))) if remaining > 0 else {}
+        except (RuntimeError, OSError):
+            followups = {}
+        for name, request in zip(names, requests, strict=True):
+            errors = []
+            reply = netconf._optional_reply(followups, request.message_id, errors)
+            path = f"hardware.ports.{name}.optics"
+            facts["_branch_complete"][path] = reply is not None
+            if reply is None:
+                facts["_branch_issues"][path] = ["NETCONF optics: " + errors[0]["error"]]
+                continue
+            facts["netconf_replies"][request.message_id] = netconf.xml_reply_data(reply)
+            for key, value in PARSERS[operation["parser"]](reply).items():
+                facts.setdefault(key, []).extend(value)
+    return assemble(facts)
+
+
+def parse_netconf_replies(replies: dict, spec: dict) -> dict:
+    """Share the real acquisition-to-projection path with archived RPC examples."""
+    from nerdush.discovery.netconf_inventory import PARSERS, assemble
+
     errors = []
-    coverage = {"hardware.chassis": True, "os": True}
-    for item in standard["sources"][source]["reply_parsers"]:
+    system = netconf._optional_reply(replies, spec["system_reply"], errors)
+    facts = {key: value for key, field in spec["system_fields"].items()
+             if system is not None and (value := netconf._first_text(system, field["field"]) or field.get("fallback"))}
+    coverage = {"hardware.chassis": system is not None, "os": system is not None}
+    raw = {spec["system_reply"]: netconf.xml_reply_data(system)} if system is not None else {}
+    issues = {}
+    for item in spec["reply_parsers"]:
         message, destination, branch = item["message_id"], item["destination"], item["branch"]
-        parser = getattr(netconf, item["parser"])
+        parser = PARSERS.get(item["parser"]) or getattr(netconf, item["parser"])
         reply = netconf._optional_reply(replies, message, errors)
-        coverage[branch] = reply is not None
-        if branch == "network":
-            coverage["hardware.ports"] = reply is not None
+        for path in item.get("branches", [branch]):
+            coverage[path] = reply is not None
+            if reply is None:
+                issues.setdefault(path, []).append("NETCONF " + message + ": " + errors[-1]["error"])
         if reply is not None:
+            raw[message] = netconf.xml_reply_data(reply)
             value = parser(reply)
             if destination:
                 facts[destination] = value
             else:
                 facts.update(value)
+    if not raw:
+        raise RuntimeError("no successful NETCONF inventory replies")
+    assemble(facts)
+    facts["netconf_replies"] = raw
     facts["_complete"] = not errors
     facts["_branch_complete"] = coverage
+    facts["_branch_issues"] = issues
     return facts
 
 
