@@ -425,7 +425,7 @@ async def test_documented_saved_left_and_anti_joins(service):
 
 
 @pytest.mark.asyncio
-async def test_read_only_tool_publishes_complete_schema_and_forwards_parameters(service):
+async def test_read_only_tool_indexes_complete_schema_and_forwards_parameters(service):
     import json
     from unittest.mock import AsyncMock
     from nerdush.agent.infrastructure_tool import register_infrastructure_tool
@@ -435,8 +435,9 @@ async def test_read_only_tool_publishes_complete_schema_and_forwards_parameters(
     tool=register_infrastructure_tool(service,tool_logging=ToolLoggingSettings(enabled=False),tool_result_encoding='json',standard=service.standard,declaration=service.declaration)
     for kind,definition in service.graph.schema.kinds.items():
         assert kind in tool.description
-        for name in definition['fields']:
-            assert name+':' in tool.description
+    catalogue=await service.query('CALL topology.catalog()',scope='schema-index')
+    for kind,definition in service.graph.schema.kinds.items():
+        assert set(definition['fields']) <= set(catalogue['catalog']['kinds'][kind]['fields'])
     assert 'SourcePatch' in tool.description and 'LLDP' in tool.description
     assert set(tool.args_schema.model_fields)=={'query','parameters','freshness'}
     with tool_request_scope('cypher-tool',interface_standard=service.standard):

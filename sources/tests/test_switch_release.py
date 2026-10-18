@@ -114,7 +114,7 @@ def test_documented_switch_projection_preserves_same_name_remote_port_identities
         LldpNeighbor(system="beta", port="b1"), LldpNeighbor(system="beta", port="b2")])}
     second.hardware.ports = {"b1": Port(name="same"), "b2": Port(name="same")}
     guide = yaml.safe_load((Path(__file__).parents[1] / 'YAML/prompts/e0_contract.yml').read_text())
-    query = next(line.split(': ', 1)[1] for line in guide['tools']['query_infrastructure']['description'].splitlines()
+    query = next(line.split(': ', 1)[1] for line in guide['query_guides']['switch_inventory'].splitlines()
                  if line.startswith('Example active switch ports:'))
     result = evaluate(environment, query, {'host': 'alpha'})
     assert len(result['rows']) == 1

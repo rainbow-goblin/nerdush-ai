@@ -1,4 +1,27 @@
 version: nerdush-interface/v1
+quantities:
+  bytes: {symbol: B, dimension: storage, scale: 1, aliases: [byte]}
+  percent: {symbol: '%', dimension: ratio, scale: 0.01}
+  ratio: {symbol: '', dimension: ratio, scale: 1}
+  second: {symbol: s, dimension: time, scale: 1, aliases: [s]}
+  millisecond: {symbol: ms, dimension: time, scale: 0.001}
+  minute: {symbol: min, dimension: time, scale: 60}
+  hour: {symbol: h, dimension: time, scale: 3600}
+  celsius: {symbol: °C, dimension: temperature, scale: 1, aliases: [degree_celsius]}
+  volt: {symbol: V, dimension: voltage, scale: 1}
+  millivolt: {symbol: mV, dimension: voltage, scale: 0.001}
+  ampere: {symbol: A, dimension: current, scale: 1}
+  milliampere: {symbol: mA, dimension: current, scale: 0.001}
+  watt: {symbol: W, dimension: power, scale: 1}
+  milliwatt: {symbol: mW, dimension: power, scale: 0.001}
+  decibel_milliwatt: {symbol: dBm, dimension: logarithmic_power, scale: 1}
+  count: {symbol: '', dimension: count, scale: 1}
+  hertz: {symbol: Hz, dimension: frequency, scale: 1}
+  byte_per_second: {symbol: B/s, dimension: storage_rate, scale: 1}
+  checkmk_native: {symbol: '', dimension: source_native, scale: 1}
+  load_average: {symbol: '', dimension: load, scale: 1}
+  unix_second: {symbol: '', dimension: epoch, scale: 1}
+  unix_millisecond: {symbol: '', dimension: epoch, scale: 0.001}
 enums:
   dns_mode: [forward, reverse, cross]
   dns_record_type: [A, AAAA, PTR, CNAME, MX, NS, SOA, SRV, TXT]

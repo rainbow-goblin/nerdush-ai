@@ -1,4 +1,4 @@
-# Cypher infrastructure queries (1.0.92)
+# Cypher infrastructure queries (1.1.24)
 
 The public `query_infrastructure` interface accepts `query`, `parameters` and
 `freshness`. It executes a documented **read-only Cypher subset** on resident
@@ -53,7 +53,7 @@ semantics inform `facts.known`; distinct values retain the original enum values.
 and saved-result projections for coverage and localized display. Source rows
 remain unchanged. Historical retained results keep their original metadata.
 
-Full model inputs, including this tool description and its generated schema,
+Full model inputs, including this tool description and its capability index,
 can be inspected with [prompt diagnostics](prompt-logging.md).
 
 ## Tool result cache
@@ -105,10 +105,13 @@ budget, so cache expiry can trigger another acquisition in the same turn.
 
 The authoritative executable guide and query examples live in
 [`YAML/prompts/e0_contract.yml`](../YAML/prompts/e0_contract.yml), under
-`tools.query_infrastructure.description`. Registration appends all generated
-types, fields, enum choices, SourcePatch fields, relationship paths and installed
-collector collections from the same declaration used for validation. This document
-does not maintain another copy of that prompt.
+`tools.query_infrastructure.description` and `query_guides`. Registration appends
+an index of every generated type, relationship and installed collector collection.
+`topology.schema(type)` or `topology.schema([types])` returns the full fields, units,
+enums and relationship paths; `topology.catalog()` still returns everything.
+`infrastructure.capabilities()` describes source state/options and discoverable
+recipes; `infrastructure.guide(topic)` loads the configured domain instructions.
+No schema field or collected observation is excluded to reduce prompt size.
 
 The [shared final-answer declaration](../YAML/standards/interface.yml) owns the
 transport structure. [`YAML/prompts/answer.yml`](../YAML/prompts/answer.yml) owns
@@ -225,8 +228,8 @@ is independent from presentation.delivery=all.
 - `topology2/cypher_runtime.py`: preflight validation, pipeline/expression execution.
 - `infrastructure_query/cypher.py`: explicit procedures, source/result lifecycle,
   original observation lineage and read-only public boundary.
-- `YAML/prompts/e0_contract.yml`: executable model guide; registration adds the
-  generated full catalogue.
+- `YAML/prompts/e0_contract.yml`: compact model guide and detailed recipes;
+  registration adds the generated capability index.
 - `YAML/standards/interface.yml`: one argument schema for model and tool runtime.
 - `YAML/standards/actions.yml`: deterministic actions and /live_crit use Cypher.
 
@@ -240,13 +243,15 @@ Unsupported Cypher features (including writes, APOC, shortestPath, schema DDL,
 advanced pattern comprehensions and arbitrary procedures) produce an explicit
 error. This release does not claim full Neo4j Cypher compatibility.
 
-## Declared numeric measurements (1.0.97)
+## Declared numeric measurements
 
 `CALL infrastructure.metricSchema() YIELD row RETURN row` exposes the shared
 semantic catalogue's metric key, semantic field, family, source service bindings,
 unit scaling and observation window. Definitions live in
-`YAML/semantic-fields.yml`; another metric family requires catalogue declarations,
-not another question route.
+`YAML/semantic-fields.yml` and the existing component declarations in
+`YAML/queries.yml`. Numeric performance fields of CPU, memory, GPU, disk I/O,
+filesystems, interfaces and sensors generate public IDs, columns, selectors and
+units. Another metric family requires catalogue declarations, not a question route.
 
 ```cypher
 CALL infrastructure.metrics($metrics, {hosts:$hosts, freshness:'live'}) YIELD row
@@ -261,6 +266,73 @@ and check time. It does not read sources again. Missing targets in retained inpu
 are not treated as source-proved absence. `metric_coverage` retains explicit gaps;
 `column_semantics.measurement` retains metric identity and source proof through
 aliases. Unknown source units become gaps rather than mislabelled numbers.
+Host selectors resolve through the shared identity resolver before row matching.
+Aliases/IPs of one asset share a target; an ambiguous target never causes a fleet
+read. `target_resolutions` retains each requested selector's resolution; the existing `target_coverage` remains a list of canonical targets. Component
+metrics retain device identity, service, check time, original unit and quality
+issues. Checks observed at different times remain separate rows.
+
+## Source acquisition and time windows
+
+`infrastructure.collection` accepts `host` or `hosts` (mutually exclusive),
+`columns`, `freshness`, `time_range`, `selector` and `table` where applicable.
+Verified duplicate targets are collected once; unresolved targets retain their
+own issues while successful targets remain available. Existing configured
+target/source budgets continue to apply. Selectors reach the retained validated
+backend, never an arbitrary command or RPC.
+
+The configured collector catalogue exposes the existing Linux diagnostic
+operations, fixed NETCONF operations, sanitized pfSense sections and network
+probes. These source observations do not mutate the pinned graph. Nested raw RPC
+text requires explicit conversion before arithmetic; canonical graph quantities
+already have declared types and units. pfSense firewall/NAT/aliases remain passive
+configuration, without inferred host ownership or service roles.
+
+Livestatus `log` supports the declared integer Unix-second event-time binding.
+`time_range:'today'` uses `agent.infrastructure_query.timezone`; `1h`/`2d` use exact
+elapsed bounds. The source receives both bounds and the canonical host constraint.
+Saved results retain the queried window. Other tables reject time windows without
+an event-time binding; SSH syslog remains a distinct bounded/deduplicated source.
+
+## Time, statistics and quantities
+
+`infrastructure.functions()` reports executable names, arities and aggregate
+status from the runtime registry. `datetime`, `date`, `timestamp`, `duration` and
+`duration.between` return documented serializable temporal maps. A query pins one
+clock, and elapsed duration respects timezone offsets and DST. Months do not imply
+an invented number of seconds. Use `.epochSeconds`, `.epochMillis` or
+`.totalSeconds` explicitly.
+
+`percentileCont(value,fraction)` interpolates and `percentileDisc` chooses an
+observed value, ignoring nulls while preserving missing-source coverage. The
+fraction must be constant/parameter based in `[0,1]`. This computes statistics over
+the acquired observations, not an unsampled historical time series. `log`,
+`log10`, `exp`, `infra.percent(numerator,denominator)`, `infra.dbm(milliwatts)` and
+`infra.milliwatts(dbm)` support numeric calculations. Nonpositive logarithms,
+zero percentage denominators and nonpositive optical power return unknown.
+
+Compatible arithmetic and aggregates retain units and source-backed operands,
+without relabelling derived results as an original host field. Aliases and saved
+result reuse retain that metadata. The shared quantity registry in
+`YAML/standards/interface.yml` defines time, percent/ratio, temperature, current,
+voltage, power and dBm display/conversion. It cannot infer a unit from a caption.
+
+## Conservative predicate pushdown
+
+`agent.infrastructure_query.predicate_pushdown_enabled` controls transport
+optimization. The compiler reads the existing Cypher WHERE AST; it does not
+recognize questions or invent filters. The original WHERE still executes locally.
+Only a sole live native collection with an explicit projection entirely made of
+declared non-null required native identifiers qualifies. Predicates must consist
+entirely of equivalent string equality with AND/OR. Host normalization, time
+windows, mixed providers and arbitrary expressions use the original path.
+
+Numeric/optional columns do not acquire a non-null guarantee from their declared
+type. For example, states `[2,null,0]` filtered with `state=2` must retain unknown
+predicate coverage and partial completeness; this condition stays local. Nullable
+projected fields also prevent optimization, since excluding a false row could
+otherwise erase an acquisition diagnostic. Unsupported conditions fall back
+without limiting or discarding the selection. Source failures remain visible.
 
 Executable typed collections are entry lists: `UNWIND i.addresses AS a` followed
 by `a.key` and `a.prefix`. The catalogue also retains storage_type for typed maps.

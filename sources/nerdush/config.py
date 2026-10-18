@@ -1514,6 +1514,7 @@ class PresentationSettings(BaseModel):
     field_labels: dict[str, dict[str, str]] = Field(default_factory=dict)
     value_labels: dict[str, dict[str, dict[str, str]]] = Field(default_factory=dict)
     record_overviews: dict[str, list[RecordOverviewField]] = Field(default_factory=dict)
+    quantity_units: dict[str, Any] = Field(default_factory=dict, exclude=True, repr=False)
     card_max_rows: int = Field(default=3, ge=1, le=20)
 
 
@@ -1536,6 +1537,7 @@ class InfrastructureQuerySettings(BaseModel):
     max_targeted_hosts: int = Field(ge=1)
     log_window_minutes: int = Field(ge=1)
     log_max_events: int = Field(ge=1)
+    predicate_pushdown_enabled: bool = True
     protocol: dict[str, Any] = Field(default_factory=dict, exclude=True, repr=False)
     collector_catalog: dict[str, Any] = Field(default_factory=dict, exclude=True, repr=False)
 
@@ -2101,6 +2103,7 @@ def load_settings(path: str | Path | None = None) -> Settings:
     ).hexdigest()
 
     settings = Settings.model_validate(data)
+    settings.agent.e0.presentation.quantity_units = declaration.standard.quantities
     from nerdush.presentation.overview import validate_record_overviews
     validate_record_overviews(settings.agent.e0.presentation, QuerySchema(default_catalogue()))
     return settings

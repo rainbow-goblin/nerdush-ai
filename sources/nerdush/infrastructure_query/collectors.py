@@ -10,17 +10,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-import math
-import re
 from collections.abc import Mapping
 from copy import copy
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
-from zoneinfo import ZoneInfo
 
 from nerdush.observations.adapters import SCHEMA, assess_groups
 from nerdush.observations.records import Origin, timestamp
+from .windows import time_window
 
 
 def _get(document: Any, path: str) -> Any:
@@ -99,6 +97,7 @@ class FixedCollectorAdapter:
         self, collection: str, fields: tuple[str, ...], *,
         filters: tuple[str, ...] = (), identities: list[dict] | None = None,
         time_range: str | None = None, freshness: str | None = None, scope: str | None = None,
+        options: dict | None = None,
     ) -> dict:
         """Acquire target data; LQL filters remain the engine's responsibility.
 
@@ -107,6 +106,9 @@ class FixedCollectorAdapter:
         sweep is performed to turn an unconstrained request into targets.
         """
         spec = self._collection(collection)
+        options = options or {}
+        if set(options) - {'Selector', 'Table'}:
+            return self._failure('unsupported_collector_options', ', '.join(options))
         if spec is None or not self.supports(collection):
             return self._failure("unsupported_collection", collection)
         if not identities:
@@ -127,7 +129,7 @@ class FixedCollectorAdapter:
             except ValueError as exc:
                 return self._failure("invalid_time_range", str(exc))
         outcomes = await asyncio.gather(*(
-            self._read_identity(spec, requested, identity, time_range, freshness, window)
+            self._read_identity(spec, requested, identity, time_range, freshness, window, options)
             for identity in identities
         ))
         rows, groups, overrides, issues = [], {}, {}, []
@@ -173,6 +175,7 @@ class FixedCollectorAdapter:
         self, spec: dict, fields: tuple[str, ...], identity: dict,
         time_range: str | None, freshness: str | None,
         window: tuple[int, datetime, datetime] | None,
+        options: dict,
     ) -> dict:
         """Join a host's fixed-operation replies while retaining per-cell origins."""
         empty = {"rows": [], "groups": {}, "overrides": {}, "issues": [], "complete": False}
@@ -185,7 +188,7 @@ class FixedCollectorAdapter:
         # Concurrent calls allow LinuxProcService to coalesce hardware, memory
         # and kernel reads into its existing single SSH execution batch.
         replies = await asyncio.gather(*(
-            self._collect(operation, identity, time_range, freshness, window)
+            self._collect(operation, identity, time_range, freshness, window, options)
             for operation in operation_ids
         ))
         results = dict(zip(operation_ids, replies, strict=True))
@@ -193,7 +196,7 @@ class FixedCollectorAdapter:
         complete = True
         for operation, result in results.items():
             error = result.get("error")
-            observed = timestamp(result.get("collected_at") or result.get("collected_epoch"))
+            observed = timestamp(result.get("collected_at") or result.get("collected_epoch") or result.get('observed_at'))
             origin = Origin(
                 evidence_id="obs:" + uuid4().hex, source=self.name,
                 attempted_at=attempted_at,
@@ -223,7 +226,7 @@ class FixedCollectorAdapter:
                 issues.append(_issue(self.name, "collector_partial", "Source coverage is incomplete",
                                      host=canonical, operation=operation, coverage=coverage))
             data = result.get("data", {})
-            if isinstance(data, Mapping) and data.get("truncated"):
+            if result.get('truncated') or isinstance(data, Mapping) and data.get("truncated"):
                 complete = False
                 issues.append(_issue(self.name, "collector_limit_reached", "Source output is bounded",
                                      host=canonical, operation=operation))
@@ -309,8 +312,10 @@ class FixedCollectorAdapter:
     async def _collect(
         self, operation_id: str, identity: dict, time_range: str | None, freshness: str | None,
         window: tuple[int, datetime, datetime] | None,
+        options: dict | None = None,
     ) -> dict:
         """Dispatch fixed operations to retained services without exposing commands."""
+        options = options or {}
         spec = self.operations[operation_id]
         platform = identity.get("platform_family")
         if spec.get("platforms") and platform not in spec["platforms"]:
@@ -321,7 +326,7 @@ class FixedCollectorAdapter:
             return {"error": "collector_backend_unavailable"}
         locators = identity.get("locators") or {}
         canonical = identity["canonical_name"]
-        if backend in {"linux", "netconf"} and locators.get("inventory_path"):
+        if backend in {"linux", "netconf", "pfsense", 'probe'} and locators.get("inventory_path"):
             # Keep the retained service's Redis state and concurrency controls,
             # while resolving connections against this graph's immutable file.
             service = copy(service)
@@ -333,10 +338,17 @@ class FixedCollectorAdapter:
                 service.settings.runtime_inventory_path = locators["inventory_path"]
         try:
             if backend == "linux":
+                if 'Table' in options:
+                    return {'error': 'table_option_requires_netconf'}
                 inventory = locators.get("inventory_host")
                 if not inventory:
                     return {"error": "inventory_locator_unavailable"}
                 selector = dict(spec.get("selector", {}))
+                if options.get('Selector'):
+                    supplied = json.loads(options['Selector'])
+                    if not isinstance(supplied, dict):
+                        return {'error': 'linux_selector_requires_json_object'}
+                    selector.update(supplied)
                 if spec.get("time_window"):
                     selector["since_minutes"] = window[0] if window else self.query_settings.log_window_minutes
                     selector["max_events"] = self.query_settings.log_max_events
@@ -357,7 +369,24 @@ class FixedCollectorAdapter:
                 if not inventory:
                     return {"error": "inventory_locator_unavailable"}
                 return await service.query(str(inventory), spec["operation"],
+                                           **({'selector': options['Selector']} if 'Selector' in options else {}),
+                                           **({'table': options['Table']} if 'Table' in options else {}),
                                            force_refresh=freshness == "live")
+            if backend == 'pfsense':
+                if 'Table' in options:
+                    return {'error': 'table_option_requires_netconf'}
+                return await service.query(str(locators.get('inventory_host') or canonical), spec['operation'],
+                    selector=options.get('Selector', ''), force_refresh=freshness == 'live')
+            if backend == 'probe':
+                if 'Table' in options:
+                    return {'error':'table_option_requires_netconf'}
+                arguments = json.loads(options.get('Selector') or '{}')
+                if not isinstance(arguments,dict) or set(arguments)-{'source','port','path','scheme','count'}:
+                    return {'error':'unsupported_probe_options'}
+                return await service.query(str(locators.get('address') or canonical), spec['operation'],
+                    **arguments, force_refresh=freshness=='live')
+            if options:
+                return {'error': 'unsupported_collector_options'}
             address = locators.get("address")
             if not address:
                 return {"error": "snmp_address_unavailable"}
@@ -374,17 +403,7 @@ class FixedCollectorAdapter:
 
     def _time_window(self, time_range: str) -> tuple[int, datetime, datetime]:
         """Capture exact bounds once; minute rounding applies only to source scanning."""
-        now = datetime.now(UTC)
-        if time_range == "today":
-            local = now.astimezone(ZoneInfo(self.query_settings.timezone))
-            start = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
-            minutes = max(1, math.ceil((now - start).total_seconds() / 60))
-            return minutes, start, now
-        match = re.fullmatch(r"([1-9][0-9]*)(m|h|d)", time_range)
-        if match is None:
-            raise ValueError("TimeRange must be today or an integer followed by m, h or d")
-        minutes = int(match[1]) * {"m": 1, "h": 60, "d": 1440}[match[2]]
-        return minutes, now - timedelta(minutes=minutes), now
+        return time_window(time_range, self.query_settings.timezone, now=datetime.now(UTC))
 
 
 def build_collectors(settings: Any, repository: Any, redis_client: Any, catalogue: Mapping[str, Any]) -> list:
@@ -401,6 +420,12 @@ def build_collectors(settings: Any, repository: Any, redis_client: Any, catalogu
         from nerdush.discovery.linux_proc_tools import LinuxProcService
 
         services["linux"] = LinuxProcService(redis_client, topology)
+    if topology.pfsense_config_enabled:
+        from nerdush.discovery.pfsense_config import PfSenseConfigService
+        services['pfsense'] = PfSenseConfigService(redis_client, topology)
+    if topology.network_probe_tools_enabled:
+        from nerdush.discovery.network_probe_tools import NetworkProbeService
+        services['probe'] = NetworkProbeService(redis_client, topology, settings.network_discovery)
     if "ssh" in catalogue["sources"] and services:
         adapters.append(FixedCollectorAdapter(
             "ssh", catalogue["sources"]["ssh"], services, topology_settings=topology,

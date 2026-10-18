@@ -32,6 +32,9 @@ PROCEDURES = {
     "infrastructure.collection": "Complete source selection: collection, optional options map.",
     "infrastructure.problems": "Current monitoring problems; optional options map.",
     "infrastructure.metricSchema": "Declared numeric metrics, source bindings and time windows; no source I/O.",
+    "infrastructure.capabilities": "Compact generated index of types, functions, installed collections and acquisition options.",
+    "infrastructure.guide": "Configured query recipes; optional topic, no source I/O.",
+    "infrastructure.functions": "Every executable function and aggregate; no source I/O.",
     "infrastructure.metrics": "Numeric metric projection for every requested host; metric list and optional hosts/freshness map.",
     "topology.result": "Complete retained selection in this scope; result reference required.",
 }
@@ -63,16 +66,18 @@ def options_map(value, allowed):
 
 def catalog(service, schema, kind=None):
     """Generate the public language contract from the executable declaration."""
-    if kind is not None:
-        if not isinstance(kind, str):
-            raise QueryError("schema_type_requires_string")
-        schema.label(kind)
-    result = schema.document([kind] if kind else None)
+    kinds = [kind] if isinstance(kind, str) else kind
+    if kinds is not None:
+        if not isinstance(kinds, list) or not kinds or any(not isinstance(k, str) for k in kinds):
+            raise QueryError("schema_type_requires_string_or_nonempty_list")
+        for label in kinds:
+            schema.label(label)
+    result = schema.document(kinds)
     result["query_language"] = "cypher"
     result["relationships"] = {name: [{"start": start, "path": list(path), "end": end}
-        for start, path, end in entries if not kind or start == kind or end == kind]
+        for start, path, end in entries if not kinds or start in kinds or end in kinds]
         for name, entries in schema.relationships.items()
-        if not kind or any(start == kind or end == kind for start, _, end in entries)}
+        if not kinds or any(start in kinds or end in kinds for start, _, end in entries)}
     result["procedures"] = PROCEDURES
     result["collector_collections"] = sorted({name for adapter in service.adapters.values()
         for name in getattr(adapter, "collections", {})})
@@ -181,15 +186,32 @@ class CypherRequest:
         executor = Executor(self.view, self.parameters)
         return [executor.evaluate(expr, Frame()) for expr in expressions]
 
-    async def acquire(self, name, args):
+    async def acquire(self, name, args, *, source_filters=()):
         """Call configured acquisition methods with validated, narrow projections."""
         service = self.service
+        if name in {'infrastructure.capabilities', 'infrastructure.functions', 'infrastructure.guide'}:
+            from .capabilities import document
+            if len(args) > (1 if name == 'infrastructure.guide' else 0):
+                raise QueryError('invalid_procedure_arity')
+            detail = document(service, self.schema)
+            if name == 'infrastructure.functions':
+                from nerdush.topology2.cypher_runtime import FUNCTION_ARITIES
+                detail = {'functions': {function: {'min_arguments':bounds[0], 'max_arguments':bounds[1],
+                    'aggregate':function in detail['aggregates']} for function,bounds in sorted(FUNCTION_ARITIES.items())}}
+                detail['reference'] = 'infrastructure.guide("query_grammar") and infrastructure.guide("time_and_quantities")'
+            if name == 'infrastructure.guide':
+                guides = getattr(service.declaration, 'query_guides', {})
+                if args and (not isinstance(args[0], str) or args[0] not in guides):
+                    raise QueryError('unknown_guide_topic: ' + ', '.join(sorted(guides)))
+                detail = {'topic': args[0], 'text': guides[args[0]]} if args else {'topics': sorted(guides)}
+            self.catalog_result = detail
+            return {'rows':[{'catalog':detail}], 'columns':['catalog'], 'query_complete':True,
+                    'coverage':{'objects':'complete','fields':'complete','predicates':'complete'}}
         if name == "infrastructure.metricSchema":
             if args:
                 raise QueryError("invalid_procedure_arity")
-            from nerdush.semantic_catalog import metric_definitions
-            self.catalog_result = {key: {"description": definition.description, "unit": definition.unit,
-                                        **definition.performance.model_dump()} for key, definition in metric_definitions().items()}
+            from .metric_catalog import document
+            self.catalog_result = document()
             return {"rows": [{"catalog": self.catalog_result}], "columns": ["catalog"], "query_complete": True}
         if name == "infrastructure.metrics":
             from .metrics import read_metrics
@@ -251,13 +273,22 @@ class CypherRequest:
         if not 1 <= len(args) <= 2 or not isinstance(args[0], str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", args[0]):
             raise QueryError("infrastructure.collection_requires_collection")
         collection = args[0]
-        options = options_map(args[1] if len(args) == 2 else {}, {"freshness", "host", "time_range", "columns"})
+        options = options_map(args[1] if len(args) == 2 else {}, {"freshness", "host", "hosts", "time_range", "columns", 'selector', 'table'})
         freshness = options.get("freshness", self.freshness)
         if freshness not in {"auto", "snapshot", "live"}:
             raise QueryError("invalid_freshness")
         host, time_range = options.get("host"), options.get("time_range")
         self.target(host)
         self.target(time_range)
+        hosts = options.get('hosts')
+        if hosts is not None:
+            if host is not None or not isinstance(hosts, list) or not hosts:
+                raise QueryError('hosts_requires_nonempty_list_without_host')
+            for target in hosts:
+                self.target(target)
+                if not target:
+                    raise QueryError('hosts_requires_nonempty_target')
+            hosts = list(dict.fromkeys(hosts))
         fields = options.get("columns")
         if fields is None:
             declared = await service._schema(Request("schema", "GET schema", (), freshness, schema_scope=collection))
@@ -269,12 +300,86 @@ class CypherRequest:
                 not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", field) for field in fields):
             raise QueryError("columns_require_declared_field_path_list")
         lines = [f"GET {collection}", "Columns: " + ", ".join(fields), f"Freshness: {freshness}"]
-        if host:
-            lines.append("Host: " + host)
+        native = service.adapters.get('checkmk')
+        non_null = set(native.capability.get('predicate_pushdown', {}).get('non_nullable_fields', {}).get(collection, [])) if native else set()
+        if (freshness=='live' and non_null and all(field in non_null for field in fields)
+                and not set(options).intersection({'host','hosts','selector','table','time_range'})):
+            # Use the same native acquisition path with optimization on or off.
+            # Otherwise the local source merger may canonicalize raw identifiers
+            # or add unrelated host-resolution diagnostics before WHERE.
+            lines[1] = 'Columns: ' + ' '.join(fields)
         if time_range:
             lines.append("TimeRange: " + time_range)
-        result = await service._query_legacy("\n".join(lines), scope=self.scope)
-        result.setdefault("columns", fields)
+        for option in ('selector','table'):
+            if option in options:
+                value = options[option]
+                if isinstance(value, dict) and option == 'selector':
+                    import json
+                    value = json.dumps(value, sort_keys=True)
+                self.target(value)
+                if value:
+                    lines.append(option.title() + ': ' + value)
+        lines.extend(f'{header}: {value}' for header, value in source_filters)
+        inputs = []
+        targets = hosts if hosts is not None else [host]
+        target_resolutions = {}
+        if hosts is not None:
+            targets = []
+            for selector in hosts:
+                self.budget.check()
+                identity = await service.resolve_identity(selector)
+                target_resolutions[selector] = {'status': identity.get('status','unknown'),
+                    'canonical_name': identity.get('canonical_name')}
+                if identity.get('status') == 'verified':
+                    if identity['canonical_name'] not in targets:
+                        targets.append(identity['canonical_name'])
+                else:
+                    from .engine import issue
+                    inputs.append(service._failure(issue('identity','unresolved_identity',selector,
+                        stage='resolve',resolution=identity)))
+            if len(targets) > service.settings.max_targeted_hosts:
+                raise QueryError('max_targeted_hosts_exceeded')
+        for target in targets:
+            result = await service._query_legacy('\n'.join([*lines, *(['Host: '+target] if target else [])]), scope=self.scope)
+            if result.get('result_ref'):
+                result = service.result(result['result_ref'], scope=self.scope)
+            inputs.append(result)
+        result = inputs[0]
+        if len(inputs) > 1:
+            from nerdush.observations.adapters import compose_observations
+            template = next((item for item in inputs if item.get('rows') or item.get('columns')), inputs[0])
+            result = {**template, 'rows': [row for item in inputs for row in item.get('rows', [])],
+                'source_backed': any(item.get('source_backed', item.get('source_attempts')) for item in inputs),
+                'issues': [issue for item in inputs for issue in item.get('issues',[])],
+                'query_complete': all(item.get('query_complete') for item in inputs),
+                'execution_status': 'partial' if any(item.get('execution_status')!='complete' for item in inputs) else 'complete',
+                'selection_limited': any(item.get('selection_limited') for item in inputs),
+                'source_attempts': list(dict.fromkeys(s for item in inputs for s in item.get('source_attempts',[]))),
+                'coverage': {dim: 'complete' if all(item.get('coverage',{}).get(dim)=='complete' for item in inputs) else 'partial'
+                             for dim in ('objects','fields','predicates')}}
+            result.pop('result_ref', None)
+            result.pop('observations', None)
+            result['source_dependencies'] = [{key: item[key] for key in
+                ('source','generation','source_dependencies','result_ref','collected_at','observed_at') if key in item}
+                for item in inputs]
+            generations = {generation for item in inputs for entry in [item,*item.get('source_dependencies',[])]
+                           if isinstance(entry,dict)
+                           for generation in ([entry['generation']] if entry.get('generation') else entry.get('generations',[]))}
+            if len(generations)>1:
+                result.pop('generation',None)
+                result['generations'] = sorted(generations)
+            if any(item.get('source_windows') for item in inputs):
+                result['source_windows'] = [window for item in inputs for window in item.get('source_windows',[])]
+            result = compose_observations(result, inputs,
+                [[(i,j)] for i,item in enumerate(inputs) for j in range(len(item.get('rows',[])))])
+        if source_filters:
+            result['predicate_pushdown'] = {'source':'checkmk', 'headers':list(source_filters), 'local_recheck':True}
+            result['source_result_ref'] = result.pop('result_ref',None)
+        if target_resolutions:
+            result['target_resolutions'] = target_resolutions
+            result['source_result_ref'] = result.pop('result_ref',None)
+        if not result.get('columns'):
+            result['columns'] = fields
         return result
 
     @staticmethod
@@ -300,12 +405,23 @@ class CypherRequest:
             root_columns = columns
         label = f"ProcedureRow{index}"
         inferred = row_schema(rows, root_columns, self.budget, prefix=label)
+        trusted = bool(result.get("source_backed", result.get("source_attempts")))
+        for kind_spec in inferred.kinds.values():
+            for field_name, field_spec in kind_spec['fields'].items():
+                field_spec.setdefault('column_semantics', {}).update(source_backed=trusted,field=field_name)
         for column, metadata in result.get("column_semantics", {}).items():
-            spec = inferred.kinds[label]["fields"].get(column)
+            kind_spec = inferred.kinds[label]
+            path = column.split('.') if clause.data[0]=='infrastructure.collection' else [column]
+            spec = None
+            for position, segment in enumerate(path):
+                spec = kind_spec['fields'].get(segment)
+                if spec is None:
+                    break
+                if position < len(path)-1:
+                    kind_spec = inferred.kinds.get(spec['type'], {'fields':{}})
             if spec is not None:
                 spec.update(column_semantics=metadata, unknown_values=metadata.get("unknown_values", []))
         self.schema.kinds.update({kind: spec for kind, spec in inferred.kinds.items() if kind != "Snapshot"})
-        trusted = bool(result.get("source_backed", result.get("source_attempts")))
         for column, spec in self.schema.kinds[label]["fields"].items():
             metadata = spec.setdefault("column_semantics", {})
             metadata.setdefault("source_backed", trusted)
@@ -331,7 +447,26 @@ class CypherRequest:
                 raise QueryError(f"unknown_procedure: {name}")
             args = self.arguments(expressions)
             self.stage = "acquire"
-            acquired = await self.acquire(name, args)
+            source_filters = ()
+            if (name == 'infrastructure.collection' and len(called) == 1 and not self.uses_resident
+                    and len(self.query.branches) == 1 and self.query.branches[0][0] is clause
+                    and args and getattr(self.service.settings, 'predicate_pushdown_enabled', False)):
+                options = args[1] if len(args)>1 and isinstance(args[1],dict) else {}
+                adapter = self.service.adapters.get('checkmk')
+                projection = options.get('columns')
+                non_null = set(adapter.capability.get('predicate_pushdown', {}).get('non_nullable_fields', {}).get(args[0], [])) if adapter else set()
+                # Auto may merge another provider. Optimize only a sole live
+                # native acquisition; neither resident rows nor joins qualify.
+                if (options.get('freshness', self.freshness)=='live' and adapter
+                        and isinstance(projection,list) and projection and all(field in non_null for field in projection)
+                        and not set(options).intersection({'host','hosts','selector','table','time_range'})
+                        and self.service.enabled('checkmk') and adapter.supports(args[0])
+                        and not any(a.name!='checkmk' and a.supports(args[0]) and self.service.enabled(a.name)
+                                    for a in self.service.adapters.values() if a.name!='cache')):
+                    from .pushdown import compile_predicate
+                    alias = next((alias for field,alias in clause.data[2] if field=='row'), None)
+                    source_filters = compile_predicate(clause.data[3], alias, args[0], adapter.capability, self.parameters)
+            acquired = await self.acquire(name, args, source_filters=source_filters)
             self.stage = "plan"
             self.materialize(clause, acquired)
             self.budget.check()
@@ -370,6 +505,16 @@ class CypherRequest:
              **({"generations": sorted(input_generations(item))} if len(input_generations(item)) > 1 else {})}
             for item in self.inputs]
         result["metric_coverage"] = {host: metrics for item in self.inputs for host, metrics in item.get("metric_coverage", {}).items()}
+        resolutions = {target: detail for item in self.inputs for target,detail in item.get('target_resolutions',{}).items()}
+        if resolutions:
+            result['target_resolutions'] = resolutions
+            result['target_coverage'] = list(dict.fromkeys([*result.get('target_coverage',[]),
+                *(detail['canonical_name'] for detail in resolutions.values()
+                  if detail.get('status')=='verified' and detail.get('canonical_name'))]))
+        if any(item.get('source_windows') for item in self.inputs):
+            result['source_windows'] = [window for item in self.inputs for window in item.get('source_windows',[])]
+        if any(item.get('predicate_pushdown') for item in self.inputs):
+            result['predicate_pushdown'] = [item['predicate_pushdown'] for item in self.inputs if item.get('predicate_pushdown')]
         if any(item.get("selection_reuse") for item in self.inputs):
             result["selection_reuse"] = {"kind": "session"}
         generations = set().union(*(input_generations(item) for item in self.inputs))

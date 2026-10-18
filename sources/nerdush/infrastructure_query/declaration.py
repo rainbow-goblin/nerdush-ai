@@ -38,6 +38,7 @@ class InfrastructureDeclaration(BaseModel):
     prompt: dict[str, Any]
     tools: dict[str, ToolDeclaration]
     runtime_messages: dict[str, str] = Field(default_factory=dict)
+    query_guides: dict[str, str] = Field(default_factory=dict)
     _standard: InterfaceStandard | None = PrivateAttr(default=None)
 
     @property

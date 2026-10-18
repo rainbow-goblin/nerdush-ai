@@ -47,6 +47,8 @@ headers:
   Freshness: {attribute: freshness, enum: requested_freshness, repeat: false}
   Host: {attribute: host, repeat: false}
   TimeRange: {attribute: time_range, repeat: false}
+  Selector: {attribute: option, repeat: false}
+  Table: {attribute: option, repeat: false}
   ResultRef: {attribute: result_ref, repeat: false}
   Combine: {attribute: combine, repeat: false}
   'On': {attribute: 'on', repeat: false}
@@ -69,7 +71,17 @@ source_capabilities:
     identity:
       hosts: {name: name}
       services: {name: host_name}
+      log: {name: host_name}
     observation_fields: {hosts: last_check, services: last_check}
+    time_windows:
+      log: {field: time, unit: unix_second}
+    predicate_pushdown:
+      # These identifiers are required native table keys. No numeric or
+      # optional column is assumed non-null from its type alone.
+      non_nullable_fields:
+        hosts: [name]
+        services: [host_name, description]
+      string_equality: anchored_regex
     native_headers: [Columns, Filter, And, Or, Negate, Stats, StatsAnd, StatsOr, StatsNegate, OrderBy]
     native_operators: ['=', '!=', '<', '<=', '>', '>=', '~', '~~', '!~', '!~~', '=~', '!=~']
     native_statistics: [sum, min, max, avg, std, suminv, avginv]

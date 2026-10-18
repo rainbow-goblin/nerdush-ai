@@ -11,6 +11,7 @@ import ipaddress
 import math
 from dataclasses import dataclass, field
 from decimal import Decimal
+from datetime import UTC, datetime
 
 import regex
 
@@ -22,7 +23,14 @@ from .query_schema import collection_type
 FUNCTIONS = frozenset({"coalesce", "size", "length", "head", "last", "keys", "properties", "labels", "type",
     "nodes", "relationships", "startnode", "endnode", "tolower", "toupper", "trim", "ltrim", "rtrim",
     "tostring", "tointeger", "tofloat", "toboolean", "abs", "ceil", "ceiling", "floor", "round", "sqrt",
-    "substring", "split", "replace", "reverse", "range", "elementid", "infra.incidr", "infra.perf", *AGGREGATES})
+    "substring", "split", "replace", "reverse", "range", "elementid", "infra.incidr", "infra.perf",
+    "datetime", "date", "timestamp", "duration", "duration.between", "log", "log10", "exp", "infra.percent",
+    'infra.dbm', 'infra.milliwatts', *AGGREGATES})
+FUNCTION_ARITIES = {name: (1,1) for name in FUNCTIONS} | {
+    'coalesce': (1,None), 'range':(2,3), 'substring':(2,3), 'round':(1,2),
+    'split':(2,2), 'replace':(3,3), 'infra.incidr':(2,2), 'infra.perf':(2,2), 'infra.percent':(2,2),
+    'datetime':(0,1), 'date':(0,1), 'timestamp':(0,0), 'duration.between':(2,2),
+    'percentilecont':(2,2), 'percentiledisc':(2,2)}
 
 STRING_TYPES = frozenset({"str", "text", "mac", "ipv4", "ipv6", "cidr", "ip", "ip_network", "path", "url", "iso8601", "enum"})
 
@@ -136,24 +144,36 @@ class Validator:
                 raise QueryError("DISTINCT_requires_aggregate")
             types = [self.expression(arg, variables) for arg in expr.args]
             if name in AGGREGATES:
-                if len(types) != 1 or (expr.args[0].op == "star" and name != "count"):
+                percentile = name in {'percentilecont', 'percentiledisc'}
+                if len(types) != (2 if percentile else 1) or (expr.args[0].op == "star" and name != "count"):
                     raise QueryError("aggregate_requires_one_argument; only count(*) accepts star")
                 if expr.op == "aggregate" and expr.args[0].op == "star":
                     raise QueryError("DISTINCT_requires_aggregate_value")
                 if any(aggregated(arg) for arg in expr.args):
                     raise QueryError("nested_aggregate_not_supported")
-                if name in {"sum", "avg", "stdev", "stdevp"} and types[0] not in {"int", "float", "decimal", "unknown"}:
+                if (name in {"sum", "avg", "stdev", "stdevp"} or percentile) and types[0] not in {"int", "float", "decimal", "unknown"}:
                     raise QueryError("aggregate_requires_numbers")
+                if percentile:
+                    if types[1] not in {'int', 'float', 'decimal', 'unknown'} or any(
+                            node.op in {'variable', 'property', 'aggregate', 'exists'} for node in walk(expr.args[1])):
+                        raise QueryError('percentile_requires_constant_or_parameter_fraction')
+                    fraction = expr.args[1].value if expr.args[1].op=='literal' else self.parameters.get(expr.args[1].value) if expr.args[1].op=='parameter' else None
+                    if expr.args[1].op in {'literal','parameter'} and (isinstance(fraction,bool)
+                            or not isinstance(fraction,(int,float,Decimal)) or not 0<=fraction<=1):
+                        raise QueryError('percentile_fraction_requires_0_to_1')
                 return "int" if name == "count" else f"list[{types[0]}]" if name == "collect" else types[0]
+            if name in {'datetime', 'date', 'duration', 'duration.between', 'timestamp'}:
+                bounds = FUNCTION_ARITIES[name]
+                if not bounds[0] <= len(types) <= bounds[1]:
+                    raise QueryError('invalid_function_arity: ' + name)
+                return 'int' if name == 'timestamp' else 'map'
             if name == "coalesce":
                 if not types:
                     raise QueryError("coalesce_requires_arguments")
                 return next((kind for kind in types if kind != "unknown"), "unknown")
             if not types:
                 raise QueryError(f"function_requires_arguments: {name}")
-            arities = {"range": (2, 3), "substring": (2, 3), "round": (1, 2),
-                       "split": (2, 2), "replace": (3, 3), "infra.incidr": (2, 2), "infra.perf": (2, 2)}
-            minimum, maximum = arities.get(name, (1, 1))
+            minimum, maximum = FUNCTION_ARITIES[name]
             if not minimum <= len(types) <= maximum:
                 raise QueryError(f"invalid_function_arity: {name}; expected {minimum}..{maximum}")
             if name in {"keys", "properties"} and types[0] not in {"map", "unknown", "node", "relationship", *self.graph.kinds} and not types[0].startswith("map["):
@@ -404,6 +424,7 @@ class Executor:
         self.aggregate_coverage = {}
         self._matched_frames = []
         self.dependency_reads, self.scanned_labels = set(), set()
+        self.query_time = graph.budget.cache.setdefault('query_time', datetime.now(UTC))
 
     def evaluate(self, expr, frame, group=None):
         """Evaluate pure expressions with explicit null and type semantics."""
@@ -605,6 +626,10 @@ class Executor:
             if name in AGGREGATES:
                 if group is None:
                     raise QueryError("aggregate_outside_projection")
+                if name in {'percentilecont','percentiledisc'}:
+                    fraction = self.evaluate(expr.args[1], frame)
+                    if isinstance(fraction,bool) or not isinstance(fraction,(int,float,Decimal)) or not 0<=fraction<=1:
+                        raise QueryError('percentile_fraction_requires_0_to_1')
                 values = []
                 for row in group:
                     self.budget.check()
@@ -640,6 +665,15 @@ class Executor:
                     raise QueryError("aggregate_requires_numbers")
                 if any(isinstance(value, Decimal) for value in values):
                     values = [Decimal(str(value)) for value in values]
+                if name in {'percentilecont', 'percentiledisc'}:
+                    values.sort()
+                    if name == 'percentiledisc':
+                        return values[max(0, math.ceil(fraction * len(values)) - 1)]
+                    position = float(fraction) * (len(values) - 1)
+                    lower = math.floor(position)
+                    upper = math.ceil(position)
+                    weight = Decimal(str(position - lower)) if isinstance(values[lower], Decimal) else position - lower
+                    return values[lower] + (values[upper] - values[lower]) * weight
                 total = sum(values)
                 if name == "sum":
                     return total
@@ -664,7 +698,23 @@ class Executor:
             return next((value for value in args if value is not None), None)
         if any(value is None for value in args):
             return None
+        if name in {'datetime', 'date', 'duration', 'duration.between', 'timestamp'}:
+            from .cypher_temporal import temporal
+            return temporal(name, args, self.query_time)
         value = args[0]
+        if name in {'infra.dbm','infra.milliwatts'}:
+            if isinstance(value,bool) or not isinstance(value,(int,float,Decimal)):
+                raise ValueError('optical power requires a number in the declared input unit')
+            if name=='infra.dbm':
+                return 10*math.log10(value) if value>0 else None
+            try:
+                return 10**(float(value)/10)
+            except OverflowError:
+                return None
+        if name == 'infra.percent':
+            if any(not isinstance(x, (int, float, Decimal)) or isinstance(x, bool) for x in args):
+                raise ValueError('infra.percent requires numbers')
+            return value / args[1] * 100 if args[1] != 0 else None
         if name == "size":
             return len(value)
         if name == "length":
@@ -710,11 +760,14 @@ class Executor:
                 return value if type(value) is bool else {"true": True, "false": False}.get(str(value).lower())
             except (ValueError, TypeError):
                 return None
-        if name in {"abs", "ceil", "ceiling", "floor", "sqrt", "round"}:
+        if name in {"abs", "ceil", "ceiling", "floor", "sqrt", "round", 'log', 'log10', 'exp'}:
             if not isinstance(value, (int, float, Decimal)) or isinstance(value, bool):
                 raise QueryError("numeric_function_requires_number")
+            if name in {'log','log10'} and value <= 0 or name=='sqrt' and value < 0:
+                return None
             return round(value, args[1] if len(args) > 1 else 0) if name == "round" else {
-                "abs": abs, "ceil": math.ceil, "ceiling": math.ceil, "floor": math.floor, "sqrt": math.sqrt}[name](value)
+                "abs": abs, "ceil": math.ceil, "ceiling": math.ceil, "floor": math.floor, "sqrt": math.sqrt,
+                'log': math.log, 'log10': math.log10, 'exp': math.exp}[name](value)
         if name == "substring":
             return value[args[1]:args[1]+args[2]] if len(args) == 3 else value[args[1]:]
         if name == "split":
@@ -777,6 +830,15 @@ class Executor:
         if expression.op in {"call", "aggregate"} and str(expression.value).lower() == "collect":
             return {**self.column_metadata(expression.args[0], frame), "derived": True,
                     "map_values": any(node.op == "map" for node in walk(expression.args[0]))}
+        if expression.op in {'call', 'aggregate'} and str(expression.value).lower() in AGGREGATES:
+            source = self.column_metadata(expression.args[0], frame)
+            result = {'derived': True, 'source_backed': bool(source.get('source_backed')),
+                      'aggregation': {'function': str(expression.value).lower(),
+                                      'input_field': source.get('field')},
+                      'operands': [source]}
+            if source.get('unit'):
+                result['unit'] = source['unit']
+            return result
         if expression.op == "variable":
             return frame.semantics.get(expression.value, {})
         if expression.op == "property":
@@ -790,6 +852,16 @@ class Executor:
                 if owner.origin is None and owner.host is not None:
                     metadata.setdefault("source_backed", True)
                 return metadata
+            parent = expression.args[0]
+            result = self.column_metadata(parent, frame)
+            if result.get('temporal_type') in {'datetime','date','duration','duration.between'}:
+                result = dict(result)
+                unit = ('second' if expression.value in {'seconds', 'totalSeconds'} else
+                        'unix_second' if expression.value == 'epochSeconds' else
+                        'unix_millisecond' if expression.value == 'epochMillis' else None)
+                if unit:
+                    result['unit'] = unit
+                return result
         if expression.op == "call" and str(expression.value).lower() == "infra.perf":
             metric = self.evaluate(expression.args[1], frame)
             if isinstance(metric, str):
@@ -803,7 +875,56 @@ class Executor:
                 unit = observation.get("unit") if isinstance(observation, dict) else getattr(observation, "unit", None)
                 return {"measurement": {"metric": metric, "source_unit": unit,
                                         "source_backed": bool(source.get("source_backed")) and source.get("field") == "perf_data"}}
-        return {"source_backed": False, "derived": True}
+        return self.derived_metadata(expression, frame)
+
+    def derived_metadata(self, expression, frame):
+        """Describe arithmetic operands without assigning source-field identity."""
+        def children(value):
+            if isinstance(value,Expr):
+                yield value
+            elif isinstance(value,tuple):
+                for child in value:
+                    yield from children(child)
+        arguments = list(children(expression.args))
+        operands = [self.column_metadata(arg, frame) for arg in arguments]
+        result = {'source_backed': any(x.get('source_backed') for x in operands), 'derived': True}
+        if operands:
+            result['operands'] = [{key: value for key, value in operand.items() if key != 'operands'}
+                                  for operand in operands]
+        units = [x.get('unit') or x.get('measurement', {}).get('unit') for x in operands]
+        units = ['byte' if x=='bytes' else 'second' if x=='s' else x for x in units]
+        unit = None
+        if expression.op == 'binary' and expression.value in {'+', '-'}:
+            known = {x for x in units if x}
+            if len(known) == 1 and all(unit or argument.op=='literal' for unit,argument in zip(units,arguments,strict=True)):
+                unit = next(iter(known))
+        elif expression.op == 'binary' and expression.value in {'*', '/'} and len(units) == 2:
+            left, right = units
+            if expression.value == '*':
+                unit = left if not right else right if not left else None
+            elif left and left == right:
+                unit = 'ratio'
+            elif left and not right:
+                unit = left
+            elif left in {'byte', 'bytes', 'bit'} and right in {'second', 's'}:
+                unit = ('byte' if left == 'bytes' else left) + '_per_second'
+        elif expression.op == 'unary' and expression.value in {'+', '-'} and units:
+            unit = units[0]
+        elif expression.op == 'call':
+            name = str(expression.value).lower()
+            if name in {'abs','ceil','ceiling','floor','round','tointeger','tofloat','head','last'} and units:
+                unit = units[0]
+            if name == 'infra.percent':
+                unit = 'percent'
+            if name == 'timestamp':
+                unit = 'unix_millisecond'
+            if name in {'datetime','date','duration','duration.between'}:
+                result['temporal_type'] = name
+            if name in {'infra.dbm','infra.milliwatts'}:
+                unit = 'decibel_milliwatt' if name=='infra.dbm' else 'milliwatt'
+        if unit:
+            result['unit'] = unit
+        return result
 
     def filter(self, frames, predicate):
         """Treat null as unselected and report predicate uncertainty separately."""

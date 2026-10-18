@@ -44,7 +44,8 @@ async def test_documented_network_query_from_raw_facts_to_retained_table(runtime
     snapshot = build(RawData(hosts={'guest': {'name': 'guest', 'labels': {'cmk/os_family': 'linux'}}}), enrichment=enrichment)
     snapshot.source_failures['dns'] = 'unrelated enrichment timeout'
     graph.repository._resident = ResidentGraph(snapshot, 'network-fixture', 'publication-time')
-    guide = yaml.safe_load((root / 'YAML/prompts/e0_contract.yml').read_text())['tools']['query_infrastructure']['description']
+    guide = yaml.safe_load((root / 'YAML/prompts/e0_contract.yml').read_text())['query_guides']
+    guide = '\n'.join(guide.values())
     query = next(line.split(': ', 1)[1] for line in guide.splitlines() if line.startswith('Example physical adapter selection:'))
     graph.begin_scope('network-source')
     result = await agent.infrastructure_service.query(query, parameters={'host': 'guest'}, scope='network-source')
@@ -89,7 +90,8 @@ async def test_documented_network_join_preserves_duplicate_source_labels(runtime
     generation, _ = snapshot(tree(interfaces=[
         {'description': 'eno1', 'index': index, 'phys_address': '02:00:00:00:00:01'} for index in (1, 2)]))
     graph.repository._resident = ResidentGraph(generation, 'duplicate-names', 'publication-time')
-    guide = yaml.safe_load((Path(__file__).parents[1] / 'YAML/prompts/e0_contract.yml').read_text())['tools']['query_infrastructure']['description']
+    guide = yaml.safe_load((Path(__file__).parents[1] / 'YAML/prompts/e0_contract.yml').read_text())['query_guides']
+    guide = '\n'.join(guide.values())
     query = next(line.split(': ', 1)[1] for line in guide.splitlines() if line.startswith('Example physical adapter selection:'))
     graph.begin_scope('network-duplicates')
     result = await agent.infrastructure_service.query(query, parameters={'host': 'node'}, scope='network-duplicates')
