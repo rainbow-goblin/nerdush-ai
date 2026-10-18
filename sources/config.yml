@@ -127,6 +127,14 @@ network_discovery:
   nmap_reverse_dns: true
   nmap_dns_servers: []
   networks:
+    - id: NET8
+      name: NET8
+      cidr: 192.168.8.0/22
+      role_hint: null
+      # evo.corp; the resolver is reachable outside the served subnet.
+      dns_servers:
+        - 192.168.114.1
+
     - id: NET52
       name: NET52
       cidr: 192.168.52.0/22
