@@ -268,7 +268,7 @@ are not treated as source-proved absence. `metric_coverage` retains explicit gap
 aliases. Unknown source units become gaps rather than mislabelled numbers.
 Host selectors resolve through the shared identity resolver before row matching.
 Aliases/IPs of one asset share a target; an ambiguous target never causes a fleet
-read. `target_coverage` retains each requested selector's resolution. Component
+read. `target_resolutions` retains each requested selector's resolution; the existing `target_coverage` remains a list of canonical targets. Component
 metrics retain device identity, service, check time, original unit and quality
 issues. Checks observed at different times remain separate rows.
 

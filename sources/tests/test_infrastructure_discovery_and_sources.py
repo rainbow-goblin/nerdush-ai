@@ -133,8 +133,9 @@ async def test_bulk_collection_deduplicates_canonical_targets_and_retains_unreso
         "columns:['host_name','description'],freshness:'live'}) YIELD row RETURN row.host_name AS host",scope='metrics')
     full = graph.result(r['result_ref'],scope='metrics')
     assert full['rows']==[{'host':'alpha'}] and not full['query_complete']
-    assert full['target_coverage']['shared']['status']=='ambiguous'
-    assert full['target_coverage']['192.0.2.1']['canonical_name']=='alpha'
+    assert full['target_resolutions']['shared']['status']=='ambiguous'
+    assert full['target_resolutions']['192.0.2.1']['canonical_name']=='alpha'
+    assert full['target_coverage']==['alpha']
     assert any(i['code']=='unresolved_identity' for i in full['issues'])
 
 
@@ -144,7 +145,8 @@ async def test_only_ambiguous_bulk_targets_keep_a_typed_empty_selection_without_
     r = await service.query("CALL infrastructure.collection('services',{hosts:['shared'],columns:['host_name'],freshness:'live'}) "
                             'YIELD row RETURN row.host_name AS host',scope='metrics')
     assert r['rows']==[] and not r['query_complete'] and r['result_ref'], r
-    assert r['target_coverage']['shared']['status']=='ambiguous' and not source.calls
+    assert r['target_resolutions']['shared']['status']=='ambiguous' and not source.calls
+    assert r['target_coverage']==[]
 
 
 async def test_live_log_window_uses_event_time_and_declared_host_binding(metric_runtime):

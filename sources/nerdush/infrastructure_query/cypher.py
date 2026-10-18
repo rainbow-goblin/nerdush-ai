@@ -322,13 +322,13 @@ class CypherRequest:
         lines.extend(f'{header}: {value}' for header, value in source_filters)
         inputs = []
         targets = hosts if hosts is not None else [host]
-        target_coverage = {}
+        target_resolutions = {}
         if hosts is not None:
             targets = []
             for selector in hosts:
                 self.budget.check()
                 identity = await service.resolve_identity(selector)
-                target_coverage[selector] = {'status': identity.get('status','unknown'),
+                target_resolutions[selector] = {'status': identity.get('status','unknown'),
                     'canonical_name': identity.get('canonical_name')}
                 if identity.get('status') == 'verified':
                     if identity['canonical_name'] not in targets:
@@ -375,8 +375,8 @@ class CypherRequest:
         if source_filters:
             result['predicate_pushdown'] = {'source':'checkmk', 'headers':list(source_filters), 'local_recheck':True}
             result['source_result_ref'] = result.pop('result_ref',None)
-        if target_coverage:
-            result['target_coverage'] = target_coverage
+        if target_resolutions:
+            result['target_resolutions'] = target_resolutions
             result['source_result_ref'] = result.pop('result_ref',None)
         if not result.get('columns'):
             result['columns'] = fields
@@ -505,7 +505,12 @@ class CypherRequest:
              **({"generations": sorted(input_generations(item))} if len(input_generations(item)) > 1 else {})}
             for item in self.inputs]
         result["metric_coverage"] = {host: metrics for item in self.inputs for host, metrics in item.get("metric_coverage", {}).items()}
-        result['target_coverage'] = {target: detail for item in self.inputs for target,detail in item.get('target_coverage',{}).items()}
+        resolutions = {target: detail for item in self.inputs for target,detail in item.get('target_resolutions',{}).items()}
+        if resolutions:
+            result['target_resolutions'] = resolutions
+            result['target_coverage'] = list(dict.fromkeys([*result.get('target_coverage',[]),
+                *(detail['canonical_name'] for detail in resolutions.values()
+                  if detail.get('status')=='verified' and detail.get('canonical_name'))]))
         if any(item.get('source_windows') for item in self.inputs):
             result['source_windows'] = [window for item in self.inputs for window in item.get('source_windows',[])]
         if any(item.get('predicate_pushdown') for item in self.inputs):

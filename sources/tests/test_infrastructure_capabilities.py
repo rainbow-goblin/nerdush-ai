@@ -20,6 +20,8 @@ async def test_metric_ip_alias_uses_canonical_identity_before_matching_rows(metr
                             "YIELD row RETURN row.host AS host,row.load1 AS value", scope='metrics')
     assert r['rows'] == [{'host': 'alpha', 'value': 0.91}]
     assert r['query_complete'] and not r['issues']
+    assert r['target_coverage'] == ['alpha']
+    assert r['target_resolutions']['192.0.2.8']['canonical_name'] == 'alpha'
 
 
 async def test_ambiguous_metric_target_never_triggers_a_fleet_read(metric_runtime, monkeypatch):

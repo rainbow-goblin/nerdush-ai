@@ -41,11 +41,11 @@ async def read_metrics(service, names, *, hosts, freshness, scope, result_refs=N
         chosen[getattr(definition.performance, 'output_key', definition.performance.metric)] = (key, definition)
     requested_hosts = list(dict.fromkeys(hosts or []))
     identity_issues = []
-    target_coverage = {}
+    target_resolutions = {}
     canonical = []
     for selector in requested_hosts:
         identity = await service.resolve_identity(selector)
-        target_coverage[selector] = {'status':identity.get('status','unknown'),
+        target_resolutions[selector] = {'status':identity.get('status','unknown'),
                                      'canonical_name':identity.get('canonical_name')}
         if identity.get('status') != 'verified':
             identity_issues.append({'source': 'identity', 'code': 'unresolved_identity', 'stage': 'resolve',
@@ -180,7 +180,7 @@ async def read_metrics(service, names, *, hosts, freshness, scope, result_refs=N
                 for metric, (key, definition) in chosen.items()}
     output = {"rows": rows, "columns": ["host", "service", "last_check",
                                         *(['component_kind', 'component'] if components else []), *chosen],
-              "column_semantics": metadata, "metric_coverage": coverage, 'target_coverage': target_coverage, "source": "infrastructure",
+              "column_semantics": metadata, "metric_coverage": coverage, 'target_resolutions': target_resolutions, "source": "infrastructure",
               "source_backed": bool(inputs) and all(result.get("source_backed", bool(result.get("source_attempts"))) for result in inputs),
               "query_complete": complete, "execution_status": "complete" if complete else "partial",
               "coverage": {"objects": "complete" if complete else "partial",

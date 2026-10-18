@@ -230,7 +230,10 @@ class _Values:
                     )
                     # Never turn a positive observation into an apparent zero.
                     if amount and Decimal(rounded) == 0:
-                        rounded = format(amount, "f").rstrip("0").rstrip(".")
+                        if column.display_unit is None:
+                            unit, rounded = 'bytes', format(quantity, 'f')
+                        else:
+                            rounded = format(amount, "f").rstrip("0").rstrip(".")
                     displayed = self.formats.render(
                         "answers.quantity", value=rounded, unit=unit
                     )

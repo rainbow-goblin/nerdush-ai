@@ -38,7 +38,8 @@ async def test_all_model_visible_network_examples_execute_as_separate_results(ru
     host.network.dns_servers = ['192.0.2.53']
     host.network.dns_search = ['example.test']
     reindex(snapshot)
-    guide = yaml.safe_load((Path(__file__).parents[1] / 'YAML/prompts/e0_contract.yml').read_text())['tools']['query_infrastructure']['description']
+    guide = yaml.safe_load((Path(__file__).parents[1] / 'YAML/prompts/e0_contract.yml').read_text())['query_guides']
+    guide = '\n'.join(guide.values())
     examples = {name: next(line.split(': ', 1)[1] for line in guide.splitlines() if line.startswith('Example ' + name + ':'))
                 for name in ('physical adapter selection', 'IPv4 routes', 'configured DNS', 'resolved LLDP')}
     graph.begin_scope('network-examples')

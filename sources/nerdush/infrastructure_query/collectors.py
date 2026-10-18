@@ -312,9 +312,10 @@ class FixedCollectorAdapter:
     async def _collect(
         self, operation_id: str, identity: dict, time_range: str | None, freshness: str | None,
         window: tuple[int, datetime, datetime] | None,
-        options: dict,
+        options: dict | None = None,
     ) -> dict:
         """Dispatch fixed operations to retained services without exposing commands."""
+        options = options or {}
         spec = self.operations[operation_id]
         platform = identity.get("platform_family")
         if spec.get("platforms") and platform not in spec["platforms"]:

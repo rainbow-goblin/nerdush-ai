@@ -174,7 +174,8 @@ async def test_prompt_dns_examples_execute_and_collection_metadata_survives_reus
                 'dns': {'records': configured}}}}, 'metadata': {'observed_at': iso_time()}}}))
     reindex(snapshot)
     query = engine(settings, snapshot)
-    guide = yaml.safe_load((Path(__file__).parents[1] / 'YAML/prompts/e0_contract.yml').read_text())['tools']['query_infrastructure']['description']
+    guide = yaml.safe_load((Path(__file__).parents[1] / 'YAML/prompts/e0_contract.yml').read_text())['query_guides']
+    guide = '\n'.join(guide.values())
     examples = [line.split(': ', 1)[1] for line in guide.splitlines() if line.startswith('Example ') and ' DNS ' in line]
     assert len(examples) == 3
     for statement in examples:
