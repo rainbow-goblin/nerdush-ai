@@ -51,7 +51,6 @@ class ConnectionInventory:
     generation: str
     failures: dict = field(default_factory=dict)
     inventory_path: str | None = None
-    retired: set[str] = field(default_factory=set)
 
 
 def baseline_overrides(path: str, policy: dict) -> tuple[dict, set[str], dict]:
@@ -110,8 +109,6 @@ def candidates(raw, resolved: dict, settings, standard: dict, generation: str) -
     """Join active baseline declarations to connectable Checkmk candidates."""
     policy = standard["inventory"]
     overrides, disabled, declared_groups = baseline_overrides(settings.ansible_inventory_baseline, policy)
-    retired = {name.strip().casefold() for name in getattr(settings.enrichment, "retired_hosts", ()) if name.strip()}
-    disabled.update(retired)
     effective = resolved.get("_meta", {}).get("hostvars", {})
     memberships = inventory_memberships(resolved)
     for name, groups in declared_groups.items():
@@ -128,7 +125,7 @@ def candidates(raw, resolved: dict, settings, standard: dict, generation: str) -
         for name in matches or [locator]:
             baseline.setdefault(name, {})["nerdush_platform"] = platform
             memberships.setdefault(name, set()).add(platform)
-    plan = ConnectionInventory([], generation, retired=retired)
+    plan = ConnectionInventory([], generation)
     used, blocked = set(), set()
     for locator, variables in sorted(baseline.items()):
         if locator.casefold() in disabled:

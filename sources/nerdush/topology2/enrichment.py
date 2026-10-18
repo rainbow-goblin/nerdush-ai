@@ -120,7 +120,6 @@ class EnrichmentPass:
         self.backbone_source = next((name for name, spec in standard["sources"].items()
                                      if spec["phase"] == "static" and name in policy.source_priority), None)
         self.standard, self.policy, self.plan, self.previous = standard, policy, plan, previous
-        self.retired = plan.retired if plan else set()
         self.observations = {}
         self.previous_observations = {key: deepcopy(value) for key, value in previous.inventory_observations.items()
                                       if key[1] in policy.source_priority} if previous else {}
@@ -179,7 +178,7 @@ class EnrichmentPass:
 
     def candidate_rows(self, raw):
         """Add declared unmonitored candidates without fabricating Checkmk fields."""
-        rows = {name: row for name, row in raw.hosts.items() if name.casefold() not in self.retired}
+        rows = dict(raw.hosts)
         for name, target in self.selected.items():
             if not target.monitored:
                 rows[name] = {"_inventory_only": True}
@@ -679,10 +678,7 @@ class GraphEnricher:
         """Form targets first, then collect independent sources with bounded concurrency."""
         settings, policy = self.settings, self.policy
         if not any(True for _ in self.registry.phase("remote", settings)):
-            retired = {name.strip().casefold() for name in settings.enrichment.retired_hosts if name.strip()}
-            result = EnrichmentPass(self.standard, policy, previous=previous, declaration=self.declaration)
-            result.retired = retired
-            return result
+            return EnrichmentPass(self.standard, policy, previous=previous, declaration=self.declaration)
         try:
             resolved = await asyncio.to_thread(resolve_inventory, settings)
         except Exception as exc:
@@ -707,8 +703,6 @@ class GraphEnricher:
         collector_settings = settings.model_copy(update={"runtime_inventory_path": plan.inventory_path})
         logger.info("TOPOLOGY2 inventory prepared targets=%s unclassified=%s generation=%s",
                     len(plan.targets), sum(target.method == "unclassified" for target in plan.targets), plan.generation)
-        if plan.retired:
-            logger.info("TOPOLOGY2 inventory retirement policy hosts=%s", ",".join(sorted(plan.retired)))
         semaphore = asyncio.Semaphore(policy.concurrency)
 
         async def run(source, spec, adapter, selected):
