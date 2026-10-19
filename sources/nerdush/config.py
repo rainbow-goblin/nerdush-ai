@@ -1579,6 +1579,7 @@ class AgentSettings(BaseModel):
 
 class LLMLoggingSettings(BaseModel):
     enabled: bool = True
+    http_metrics_enabled: bool = False
     content: bool = False
     # Explicit verbosity takes precedence over the legacy content switch.
     verbosity: Literal["summary", "content", "full"] | None = None

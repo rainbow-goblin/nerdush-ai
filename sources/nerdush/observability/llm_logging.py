@@ -24,6 +24,27 @@ _usage: ContextVar["LLMTokenUsage | None"] = ContextVar(
 _prompt_components: ContextVar[tuple[dict, ...]] = ContextVar(
     "nerdush_prompt_components", default=()
 )
+_model_call: ContextVar[dict[str, int]] = ContextVar("nerdush_model_call", default={})
+
+HTTP_USAGE_COUNTERS = (
+    "http_requests", "http_measured_requests", "http_body_bytes",
+    "http_full_baseline_requests", "http_full_body_bytes", "http_continuation_requests",
+)
+
+
+@contextmanager
+def model_call_context(**fields: int) -> Iterator[None]:
+    """Correlate SDK HTTP attempts and callback events with the existing E0 call."""
+    token = _model_call.set(dict(fields))
+    try:
+        yield
+    finally:
+        _model_call.reset(token)
+
+
+def current_model_call() -> dict[str, int]:
+    """Return a copy of the current call's content-free correlation fields."""
+    return dict(_model_call.get())
 
 
 @contextmanager
@@ -69,10 +90,13 @@ class LLMTokenUsage:
     calls: int = 0
     prompt_tokens: int = 0
     cached_prompt_tokens: int = 0
+    cache_write_prompt_tokens: int = 0
+    cache_write_measured_calls: int = 0
     completion_tokens: int = 0
     total_tokens: int = 0
     last_prompt_tokens: int = 0
     last_cached_prompt_tokens: int = 0
+    last_cache_write_prompt_tokens: int | None = None
     last_completion_tokens: int = 0
     last_total_tokens: int = 0
     last_model: str = ""
@@ -81,6 +105,12 @@ class LLMTokenUsage:
     last_stable_prompt_bytes: int = 0
     last_dynamic_prompt_bytes: int = 0
     prompt_size_measured_calls: int = 0
+    http_requests: int = 0
+    http_measured_requests: int = 0
+    http_body_bytes: int = 0
+    http_full_baseline_requests: int = 0
+    http_full_body_bytes: int = 0
+    http_continuation_requests: int = 0
     delegation_usage: dict[str, dict[str, int | str]] = field(default_factory=dict)
 
     # Add the requested value.
@@ -102,6 +132,11 @@ class LLMTokenUsage:
         self.calls += 1
         self.prompt_tokens += prompt
         self.cached_prompt_tokens += cached
+        cache_write = normalized["cache_write_prompt_tokens"]
+        self.last_cache_write_prompt_tokens = cache_write
+        if cache_write is not None:
+            self.cache_write_prompt_tokens += cache_write
+            self.cache_write_measured_calls += 1
         self.completion_tokens += completion
         self.total_tokens += total
         self.last_prompt_tokens = prompt
@@ -149,10 +184,13 @@ class LLMTokenUsage:
             "calls": self.calls,
             "prompt_tokens": self.prompt_tokens,
             "cached_prompt_tokens": self.cached_prompt_tokens,
+            "cache_write_prompt_tokens": self.cache_write_prompt_tokens,
+            "cache_write_measured_calls": self.cache_write_measured_calls,
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.total_tokens,
             "last_prompt_tokens": self.last_prompt_tokens,
             "last_cached_prompt_tokens": self.last_cached_prompt_tokens,
+            "last_cache_write_prompt_tokens": self.last_cache_write_prompt_tokens,
             "last_completion_tokens": self.last_completion_tokens,
             "last_total_tokens": self.last_total_tokens,
             "last_model": self.last_model,
@@ -161,6 +199,7 @@ class LLMTokenUsage:
             "last_stable_prompt_bytes": self.last_stable_prompt_bytes,
             "last_dynamic_prompt_bytes": self.last_dynamic_prompt_bytes,
             "prompt_size_measured_calls": self.prompt_size_measured_calls,
+            **{name: getattr(self, name) for name in HTTP_USAGE_COUNTERS},
             "delegation_usage": {
                 key: dict(value) for key, value in self.delegation_usage.items()
             },
@@ -176,14 +215,14 @@ def _number(value: object) -> int:
 
 
 # Normalize usage.
-def _normalize_usage(usage: object) -> dict[str, int] | None:
+def _normalize_usage(usage: object) -> dict[str, int | None] | None:
     if not isinstance(usage, dict):
         return None
-    details = (
-        usage.get("prompt_tokens_details") or usage.get("input_token_details") or {}
-    )
-    if not isinstance(details, dict):
-        details = {}
+    details = {}
+    for name in ("input_token_details", "input_tokens_details", "prompt_tokens_details"):
+        part = usage.get(name)
+        if isinstance(part, dict):
+            details.update(part)
     prompt = _number(usage.get("prompt_tokens", usage.get("input_tokens")))
     completion = _number(usage.get("completion_tokens", usage.get("output_tokens")))
     cached = _number(
@@ -198,6 +237,10 @@ def _normalize_usage(usage: object) -> dict[str, int] | None:
     return {
         "prompt_tokens": prompt,
         "cached_prompt_tokens": cached,
+        "cache_write_prompt_tokens": next(
+            (_number(details[name]) for name in ("cache_write_tokens", "cache_creation", "cache_write")
+             if name in details and details[name] is not None), None
+        ),
         "completion_tokens": completion,
         "total_tokens": total,
     }
@@ -220,6 +263,23 @@ def record_llm_usage(
 def current_llm_usage() -> dict[str, object]:
     current = _usage.get()
     return current.as_dict() if current is not None else LLMTokenUsage().as_dict()
+
+
+def record_llm_http_request(
+    *, body_bytes: int | None, full_body_bytes: int | None, continuation: bool,
+) -> None:
+    """Accumulate actual HTTP attempts separately from successful model calls."""
+    usage = _usage.get()
+    if usage is None:
+        return
+    usage.http_requests += 1
+    if body_bytes is not None:
+        usage.http_measured_requests += 1
+        usage.http_body_bytes += body_bytes
+    if full_body_bytes is not None:
+        usage.http_full_baseline_requests += 1
+        usage.http_full_body_bytes += full_body_bytes
+    usage.http_continuation_requests += int(continuation)
 
 
 # Redact log content.
@@ -459,6 +519,7 @@ class LLMLoggingCallback(BaseCallbackHandler):
                     "profile": self.profile,
                     "provider": self.provider,
                     "model": self.model,
+                    **current_model_call(),
                     **fields,
                 },
                 ensure_ascii=False,
@@ -510,6 +571,16 @@ class LLMLoggingCallback(BaseCallbackHandler):
             pass
         if not usage and first_message is not None:
             usage = getattr(first_message, "usage_metadata", None)
+        if isinstance(usage, dict) and first_message is not None:
+            # LangChain's normalized usage may omit newer provider counters.
+            # Preserve raw details when the adapter supplies them, without
+            # counting the same completed call a second time.
+            raw = getattr(first_message, "response_metadata", {}).get("token_usage")
+            if isinstance(raw, dict):
+                usage = {**usage, **{
+                    key: raw[key] for key in ("input_tokens_details", "prompt_tokens_details")
+                    if isinstance(raw.get(key), dict)
+                }}
         if usage:
             fields["usage"] = usage
             if prompt_sizes is not None:

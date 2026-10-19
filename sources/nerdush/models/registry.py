@@ -463,12 +463,26 @@ class ModelRegistry:
             # Using one adapter keeps tool calling and provider request options
             # consistent across both supported cloud providers.
             from langchain_openai import ChatOpenAI
+            from nerdush.observability.http_logging import (
+                LLMHTTPMetricsCallback,
+                instrument_chat_http_clients,
+            )
 
-            return ChatOpenAI(
+            measure_http = self.llm_logging.enabled and self.llm_logging.http_metrics_enabled
+            if measure_http:
+                common["callbacks"].append(LLMHTTPMetricsCallback(
+                    profile=log_profile or f"{model_name}@{connection_name}",
+                    provider=connection.driver, model=model.model,
+                ))
+            chat = ChatOpenAI(
                 api_key=self._api_key(connection),
                 base_url=connection.base_url,
                 **common,
             )
+            if measure_http and not instrument_chat_http_clients(chat):
+                llm_logger.warning("LLM_HTTP_METRICS_UNAVAILABLE model=%s connection=%s",
+                                   model_name, connection_name)
+            return chat
         if connection.driver == "google":
             # Generic Gemini chat adapter. High-fidelity semantic synthesis uses
             # google_interactions_json() instead because its structured-output

@@ -92,3 +92,47 @@ prompt does not carry a second internal answer-field catalogue.
 from normal execution while retaining selected profiles and the `/persona` menu.
 Set it to `true` to include the full recognition catalogue; component logging
 tracks the exact chosen assembly in either mode.
+
+## Prepared HTTP request metrics
+
+`logging.llm.http_metrics_enabled: true`, together with `logging.llm.enabled`,
+adds content-free `llm_http_request` and `llm_http_response` events for the existing
+OpenAI/Fireworks SDK clients. It does not enable `previous_response_id`, change
+messages, replace HTTP clients, or alter their timeout, proxy, TLS or retry settings.
+Google/Ollama calls retain their existing model-boundary diagnostics; they do not
+produce these HTTP events.
+
+Each event includes the existing request/profile/model identifiers, LangChain
+`run_id`, an `http_request_id`, and E0 model/candidate/provider-attempt indices
+when available. SDK retries receive separate `http_attempt` values. Shared clients
+are instrumented once; active-call metadata remains task-local.
+
+- `http_body_bytes` is the prepared HTTP body length in bytes, before compression,
+  headers or TLS overhead. `http_body_sha256` identifies those exact bytes.
+- `sent_input_items` counts the transmitted `input`/`messages` items;
+  `sent_item_references` counts explicit Responses item references.
+- `previous_response_id_present` and its SHA-256 identify continuation without
+  logging the actual provider ID. `continuation_mode` is `full`,
+  `previous_response`, `conversation` or `unmeasured`.
+- `full_body_bytes` equals the observed body only when no response/conversation
+  continuation is present (`full_body_basis: sent_without_continuation`). For a
+  continuation it is **null**: this baseline release does not reconstruct the
+  hypothetical full request. `rebase_reason` is also null until an explicit
+  continuation controller supplies such decisions. Do not calculate a reduction
+  percentage from these incomplete comparison samples.
+- `llm_http_response` adds the HTTP status and `response_headers_ms`. This is
+  elapsed time to response headers, not complete model latency or time to first
+  generated token. Existing `llm_end.duration_ms` measures the complete model call.
+
+No HTTP bodies, URLs, headers, credentials or tool-result contents are logged by
+these hooks, even in full prompt verbosity. Unread streaming request bodies are
+reported as unmeasured; response streams are never consumed. Measurement errors
+do not replace a model response or start an extra request.
+
+HTTP request/byte/baseline/continuation counters are accumulated in the existing
+request usage object and persisted under the existing session metadata keys with
+the `llm_` prefix. They include HTTP retries, so they are distinct from model
+`calls`. Cache-write tokens and `cache_write_measured_calls` are also retained.
+An absent or null provider cache-write counter remains unknown rather than being
+reported as a measured zero. Existing prompt-size counters describe logical
+LangChain input; they are not HTTP byte counts or a promise of lower token costs.
