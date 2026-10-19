@@ -10,6 +10,7 @@ from langchain_core.messages import ToolMessage
 from pydantic import ValidationError
 
 from nerdush.presentation.answer import render_answer
+from nerdush.telegram.paging import PendingReply
 from nerdush.topology2.schema import Declaration, SchemaError
 from test_agent_service import runtime as runtime  # noqa: PLC0414
 from test_answer_contract import fleet
@@ -28,7 +29,8 @@ async def test_complete_inventory_has_compact_notices_from_all_78_rows(runtime):
     assert "Физический / виртуальный: не определено в 8 из 78 записей." in answer
     assert "Тип устройства: не указано в 4 из 78 записей." in answer
     assert "IP-адрес: не указано в 1 из 78 записей." in answer
-    assert "Неизвестно" in answer and "Физический" in answer and "Виртуальный" in answer
+    assert "Физический" in answer and "Виртуальный" in answer
+    assert agent.settings.e0.presentation.message_formats.unknown_value in answer
     for internal in ("coverage /", "matched_field_counts", "aggregate_operands", "device_type", "предварительном просмотре"):
         assert internal not in answer
     assert "давность исходных наблюдений неизвестна" not in answer
@@ -88,14 +90,14 @@ async def test_failed_query_without_reference_keeps_runtime_reason(runtime):
     assert agent.request_timings.thread_summary("inventory:failed")["last_answer_contract"]["completion_status"] == "valid"
 
 
-@pytest.mark.parametrize("language,physical,virtual,unknown", [
-    ("ru", "Физический", "Виртуальный", "Неизвестно"),
-    ("en", "Physical", "Virtual", "Unknown"),
-    ("he", "פיזי", "וירטואלי", "לא ידוע"),
-    ("es", "Físico", "Virtual", "Desconocido"),
-    ("pt", "Físico", "Virtual", "Desconhecido"),
+@pytest.mark.parametrize("language,physical,virtual", [
+    ("ru", "Физический", "Виртуальный"),
+    ("en", "Physical", "Virtual"),
+    ("he", "פיזי", "וירטואלי"),
+    ("es", "Físico", "Virtual"),
+    ("pt", "Físico", "Virtual"),
 ])
-async def test_schema_semantics_and_localization_survive_aliases_and_saved_transformations(runtime, language, physical, virtual, unknown):
+async def test_schema_semantics_and_localization_survive_aliases_and_saved_transformations(runtime, language, physical, virtual):
     agent, _, _, graph = runtime
     for host, value in zip(agent.topology2.snapshot.hosts.values(), ["physical", "virtual", "unknown"], strict=True):
         host.machine_type = value
@@ -111,7 +113,12 @@ async def test_schema_semantics_and_localization_survive_aliases_and_saved_trans
     draft = agent.standard.answer_model.model_validate({"presentation": {"kind": "table", "result_refs": [second["result_ref"]]}})
     answer = render_answer(draft, graph, scope="local", language=language,
                           settings=agent.settings.e0.presentation, declaration=agent.settings.e0_declaration)
-    assert all(word in answer for word in [physical, virtual, unknown])
+    pending = PendingReply.parse(answer, chunk_size=4096, page_rows=10, width_chars=64,
+                                language=language, formats=agent.settings.e0.presentation.message_formats)
+    # Declared uncertain enum values use the configured missing-value marker;
+    # known values remain localized and the saved raw enum remains unchanged.
+    assert [unit.row[-1] for unit in pending.units if unit.row is not None] == [
+        physical, virtual, agent.settings.e0.presentation.message_formats.unknown_value]
     assert full == before
     assert [row["category"] for row in full["rows"]] == ["physical", "virtual", "unknown"]
 

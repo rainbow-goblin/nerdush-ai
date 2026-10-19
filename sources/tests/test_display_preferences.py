@@ -58,11 +58,14 @@ async def test_documented_network_query_from_raw_facts_to_retained_table(runtime
     assert saved['coverage']['missing_fields'] == ['speed_mbps']
     assert saved['issues'] == []
     assert saved['rows'] == [
-        {'host': 'guest', 'interface_key': 'eth0', 'interface': 'eth0', 'ip_cidr': ['192.0.2.1/24', '192.0.2.2/24'],
+        {'host': 'guest', 'interface_key': 'eth0', 'interface': 'eth0',
+         'ip_cidr': [{'ip': '192.0.2.1', 'prefix': 24}, {'ip': '192.0.2.2', 'prefix': 24}],
          'speed_mbps': 10000, 'mac': '02:00:00:00:00:01', 'mtu': 9000, 'driver': 'virtio_net'},
         {'host': 'guest', 'interface_key': 'eth1', 'interface': 'eth1', 'ip_cidr': [],
          'speed_mbps': None, 'mac': '02:00:00:00:00:02', 'mtu': 1500, 'driver': 'virtio_net'}]
     columns = [{'key': key, 'label': key} for key in ('interface', 'ip_cidr', 'speed_mbps', 'mac', 'mtu', 'driver')]
+    # SQL retains the structured observations. CIDR is an explicit display format.
+    columns[1]['format'] = 'ipv4_cidr'
     draft = agent.standard.answer_model.model_validate({'presentation': {
         'kind': 'table', 'result_refs': [result['result_ref']], 'columns': columns}})
     answer = render_answer(draft, graph, scope='network-source', settings=agent.settings.e0.presentation,

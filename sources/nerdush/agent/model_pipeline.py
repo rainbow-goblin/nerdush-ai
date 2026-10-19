@@ -17,6 +17,7 @@ from nerdush.observability import (
     current_request_id,
     record_model_attempt,
 )
+from nerdush.observability.llm_logging import model_call_context
 from nerdush.tool_runtime import current_tool_state, lookup_entry
 
 from .budget_middleware import ModelInputBudgetExceeded, ModelInputBudgetMiddleware
@@ -376,9 +377,13 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
             ) -> ModelResponse:
                 nonlocal provider_attempt
                 provider_attempt += 1
-                with progress_operation("model_call", model=call_candidate.api_model_name or call_candidate.model_name,
-                                        connection=call_candidate.connection_name, call=model_call_index,
-                                        attempt=provider_attempt) as measured:
+                with (
+                    model_call_context(model_call_index=model_call_index,
+                                       candidate_index=index, provider_attempt=provider_attempt),
+                    progress_operation("model_call", model=call_candidate.api_model_name or call_candidate.model_name,
+                                       connection=call_candidate.connection_name, call=model_call_index,
+                                       attempt=provider_attempt) as measured,
+                ):
                     try:
                         response = sanitize_model_response(await handler(bound_request))
                     except StructuredOutputError as exc:

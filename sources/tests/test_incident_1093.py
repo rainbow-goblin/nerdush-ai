@@ -1,6 +1,7 @@
 """Replay the 1.0.92 incidents through query, shared contract and Telegram delivery."""
 
 from copy import deepcopy
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -208,11 +209,20 @@ async def test_explicit_details_preserve_all_selected_fields_without_changing_sa
     agent, model, _, graph = runtime
     first = next(iter(agent.topology2.snapshot.hosts.values()))
     first.hardware.ports["eth0"] = Port(name="eth0", lldp_neighbors=[LldpNeighbor(system="unique-full-detail-tail", port="eth0")])
+    original = deepcopy(first.hardware)
     model.query = True
     model.query_plan = {"query": "MATCH (h:Host {name:'alpha'}) RETURN h.name AS host,h.hardware AS hardware"}
     model.answer_presentation = {"purpose": "details"}
     answer = await agent.respond("details", "Show all fields of the hardware inventory for alpha", request_id="all-fields")
-    assert "unique-full-detail-tail" in answer and "Overview fields" not in answer
+    pending = PendingReply.parse(answer, chunk_size=4096, page_rows=10, width_chars=64,
+                                 formats=agent.settings.e0.presentation.message_formats)
+    pending.rich_available = True
+    delivered = json.dumps([page.rich_message for page in pending.view_pages(None)])
+    # Explicit tables keep their parent row; complete nested details travel in
+    # native child tables, rather than being copied into the primary text.
+    assert answer.tables[0].rows == pending.total == 1
+    assert "unique-full-detail-tail" in delivered and "Overview fields" not in answer
+    assert first.hardware == original
     assert len(model._seen) == 2
 
 

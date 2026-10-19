@@ -224,6 +224,15 @@ def test_record_llm_usage_persists_delegation_breakdown() -> None:
                 "calls": 2,
                 "prompt_tokens": 120,
                 "cached_prompt_tokens": 20,
+                "cache_write_prompt_tokens": 10,
+                "cache_write_measured_calls": 1,
+                "last_cache_write_prompt_tokens": 10,
+                "http_requests": 3,
+                "http_measured_requests": 3,
+                "http_body_bytes": 4096,
+                "http_full_baseline_requests": 2,
+                "http_full_body_bytes": 3072,
+                "http_continuation_requests": 1,
                 "completion_tokens": 30,
                 "total_tokens": 150,
                 "stable_prompt_bytes": 1024,
@@ -250,6 +259,14 @@ def test_record_llm_usage_persists_delegation_breakdown() -> None:
     assert meta["llm_delegation:E3:nemotron-ultra:calls"] == "1"
     assert meta["llm_delegation:E3:nemotron-ultra:total_tokens"] == "100"
     assert meta["llm_stable_prompt_bytes"] == "1024"
+    assert meta["llm_cache_write_prompt_tokens"] == "10"
+    assert meta["llm_cache_write_measured_calls"] == "1"
+    assert meta["llm_last_cache_write_prompt_tokens"] == "10"
+    assert meta["llm_http_requests"] == "3"
+    assert meta["llm_http_body_bytes"] == "4096"
+    assert meta["llm_http_full_baseline_requests"] == "2"
+    assert meta["llm_http_full_body_bytes"] == "3072"
+    assert meta["llm_http_continuation_requests"] == "1"
     assert meta["llm_dynamic_prompt_bytes"] == "512"
     assert meta["llm_prompt_size_measured_calls"] == "2"
     assert meta["llm_last_stable_prompt_bytes"] == "512"

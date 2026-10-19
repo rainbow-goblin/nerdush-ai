@@ -5,7 +5,6 @@ from datetime import datetime
 import json
 from pathlib import Path
 import time
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import dns.message
@@ -42,35 +41,53 @@ def bindings():
             for name, address in pairs}
 
 
-def rendered(settings, *, purpose='overview', references=False):
-    rows = [{'host': 'node1', 'dns_servers': ['192.168.75.251', '192.168.75.235'],
-             'dns_search': ['ocp4.internal.', 'evogrid.internal.'],
-             'dns_names': [{'label': 'DnsNameBinding', 'key': name, 'properties': value}
-                           for name, value in bindings().items()]}]
-    retained = {'rows': rows, 'query_complete': True, 'column_semantics': {
-        'host': {'kind': 'Host', 'field': 'name'}, 'dns_names': {'kind': 'Host', 'field': 'dns_names'}}}
-    before = deepcopy(retained)
+async def rendered(settings, *, purpose='overview', references=False):
+    """Render explicit resident SQL selections, with child rows selected by UNWIND."""
+    snapshot = graph()
+    host = snapshot.hosts[asset(4)]
+    host.name = 'node1'
+    host.network = replace(host.network, dns_servers=['192.168.75.251', '192.168.75.235'],
+                           dns_search=['ocp4.internal.', 'evogrid.internal.'])
+    host.dns_names = {name: from_mapping(DnsNameBinding, value) for name, value in bindings().items()}
+    reindex(snapshot)
+    query = engine(settings, snapshot)
+    source = await query.query("MATCH (h:Host) WHERE h.name=$host RETURN h.name AS host,"
+        "h.network.dns_servers AS dns_servers,h.network.dns_search AS dns_search,h.dns_names AS dns_names",
+        parameters={'host': 'node1'}, scope='dns')
+    original = deepcopy(query.result(source['result_ref'], scope='dns'))
+    if purpose == 'details':
+        refs = [source['result_ref']]
+    else:
+        # Projection, not a renderer heuristic, chooses the overview fields and
+        # the 16 name/address rows. Original diagnostics remain in the source.
+        settings_result = await query.query('CALL topology.result($ref) YIELD row RETURN '
+            'row.host AS host,row.dns_servers AS dns_servers,row.dns_search AS dns_search',
+            parameters={'ref': source['result_ref']}, scope='dns')
+        names = await query.query('CALL topology.result($ref) YIELD row UNWIND row.dns_names AS d '
+            'RETURN d.key AS dns_name,d.addresses AS addresses ORDER BY dns_name',
+            parameters={'ref': source['result_ref']}, scope='dns')
+        refs = [settings_result['result_ref'], names['result_ref']]
     draft = settings.agent.interface_standard.answer_model.model_validate({'presentation': {
-        'kind': 'table', 'purpose': purpose, 'result_refs': ['dns'], 'show_references': references}})
-    answer = render_answer(draft, SimpleNamespace(result=lambda *a, **kw: retained), scope='dns',
+        'kind': 'table', 'purpose': purpose, 'result_refs': refs, 'show_references': references}})
+    answer = render_answer(draft, query, scope='dns',
                            settings=settings.agent.e0.presentation, declaration=settings.agent.e0_declaration)
-    assert retained == before
+    assert query.result(source['result_ref'], scope='dns') == original
     return answer
 
 
 @pytest.mark.parametrize('references', [False, True])
-def test_typed_collection_keeps_names_and_hides_child_diagnostics(settings, references):
-    answer = rendered(settings, references=references)
-    assert answer.tables[0].rows == 16
+async def test_projected_collection_keeps_names_and_hides_child_diagnostics(settings, references):
+    answer = await rendered(settings, references=references)
+    assert [table.rows for table in answer.tables] == [1, 16]
     assert all(name in answer for name in bindings())
-    assert 'DNS name' in answer and 'IP addresses' in answer
+    assert 'dns name' in answer.lower() and 'addresses' in answer
     assert all(token not in answer for token in ('lookup_keys', 'observed_at', 'expires_at', 'complete', 'a' * 64))
     assert not answer.tables[0].detail_headers
     pending = PendingReply.parse(answer, chunk_size=4096, page_rows=10, width_chars=64,
                                  formats=settings.telegram.message_formats)
     first = pending.view_pages(10)
     pending.position = first[-1].end
-    assert (pending.total, pending.shown, pending.remaining) == (16, 10, 6)
+    assert (pending.total, pending.shown, pending.remaining) == (17, 10, 7)
     output = json.dumps([page.rich_message for page in first + pending.view_pages(None)])
     assert '<br>' not in output and 'lookup_keys' not in output
     assert '192.168.75.251' in output and '192.168.75.235' in output
@@ -83,10 +100,15 @@ def test_typed_collection_keeps_names_and_hides_child_diagnostics(settings, refe
     assert '<br>' not in output and all(name in output for name in bindings())
 
 
-def test_explicit_collection_details_retain_diagnostics_and_names(settings):
-    answer = rendered(settings, purpose='details', references=True)
-    assert 'lookup keys' in answer and 'a' * 64 in answer
-    assert all(name in answer for name in bindings())
+async def test_explicit_collection_details_retain_diagnostics_and_names(settings):
+    answer = await rendered(settings, purpose='details', references=True)
+    pending = PendingReply.parse(answer, chunk_size=4096, page_rows=10, width_chars=64,
+                                 formats=settings.telegram.message_formats)
+    pending.rich_available = True
+    output = json.dumps([page.rich_message for page in pending.view_pages(None)])
+    assert answer.tables[0].rows == pending.total == 1
+    assert 'lookup keys' in output and 'a' * 64 in output
+    assert all(name in output for name in bindings())
 
 
 async def test_negative_without_soa_has_unknown_expiry_and_is_not_cached(monkeypatch):

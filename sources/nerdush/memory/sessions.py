@@ -13,7 +13,7 @@ from redis.asyncio import Redis
 from redis.exceptions import WatchError
 
 from nerdush.config import SessionLifecycleSettings
-from nerdush.observability.llm_logging import redact_log_content
+from nerdush.observability.llm_logging import HTTP_USAGE_COUNTERS, redact_log_content
 
 from .outbox import OutboxJob, PersistenceOutbox
 from .session_records import SessionMessageRecord
@@ -1098,11 +1098,14 @@ class SessionRepository:
             "calls",
             "prompt_tokens",
             "cached_prompt_tokens",
+            "cache_write_prompt_tokens",
+            "cache_write_measured_calls",
             "completion_tokens",
             "total_tokens",
             "stable_prompt_bytes",
             "dynamic_prompt_bytes",
             "prompt_size_measured_calls",
+            *HTTP_USAGE_COUNTERS,
         )
         for name in counters:
             value = int(usage.get(name, 0) or 0)
@@ -1131,6 +1134,10 @@ class SessionRepository:
                 ),
                 "llm_last_cached_prompt_tokens": str(
                     int(usage.get("last_cached_prompt_tokens", 0) or 0)
+                ),
+                "llm_last_cache_write_prompt_tokens": (
+                    str(usage["last_cache_write_prompt_tokens"])
+                    if usage.get("last_cache_write_prompt_tokens") is not None else ""
                 ),
                 "llm_last_completion_tokens": str(
                     int(usage.get("last_completion_tokens", 0) or 0)

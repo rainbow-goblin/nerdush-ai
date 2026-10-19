@@ -966,6 +966,9 @@ logging:
     max_value_chars: 256
   llm:
     enabled: true
+    # Content-free measurements of the SDK's prepared HTTP request body.
+    # This does not enable previous_response_id or change conversation state.
+    http_metrics_enabled: true
     # summary: metadata/hashes; content: bounded text; full: untruncated inputs.
     # Explicit verbosity overrides the legacy content switch below.
     verbosity: full
