@@ -169,7 +169,13 @@ async def test_shared_client_hooks_are_idempotent_and_profiles_are_task_local(ca
         a = registry.chat("test", options={"http_async_client": client}, log_profile="a")
         b = registry.chat("test", options={"http_async_client": client}, log_profile="b")
         assert instrument_chat_http_clients(a) and instrument_chat_http_clients(b)
-        assert len(client.event_hooks["request"]) == len(client.event_hooks["response"]) == 1
+        from nerdush.models.response_continuation import instrument_response_continuation_clients
+
+        assert instrument_response_continuation_clients(a) and instrument_response_continuation_clients(b)
+        # One continuation hook precedes one measurement hook; rebuilding a
+        # profile on the same SDK client must not add either hook twice.
+        assert len(client.event_hooks["request"]) == 2
+        assert len(client.event_hooks["response"]) == 1
 
         async def call(model, request_id):
             with llm_request_context(request_id):

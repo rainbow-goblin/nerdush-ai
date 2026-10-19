@@ -1543,6 +1543,12 @@ class InfrastructureQuerySettings(BaseModel):
     collector_catalog: dict[str, Any] = Field(default_factory=dict, exclude=True, repr=False)
 
 
+class ResponseContinuationSettings(BaseModel):
+    """Opt in to one verified OpenAI Responses chain per interactive question."""
+
+    enabled: bool = False
+
+
 class AgentSettings(BaseModel):
     e0_contract_file: str | None = None
     interface_standard_file: str | None = None
@@ -1560,6 +1566,9 @@ class AgentSettings(BaseModel):
     max_identical_model_tool_calls: int = Field(default=1, ge=1, le=50)
     max_model_output_tokens: int | None = Field(default=2400, ge=256, le=16_384)
     max_concurrent_requests: int = Field(default=2, ge=1, le=32)
+    response_continuation: ResponseContinuationSettings = Field(
+        default_factory=ResponseContinuationSettings
+    )
     tool_result_encoding: ToolResultEncoding = "compact"
     tool_cache: ToolCacheSettings = Field(default_factory=ToolCacheSettings)
     topology2_query: Topology2QuerySettings = Field(default_factory=Topology2QuerySettings)

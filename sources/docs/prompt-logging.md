@@ -115,11 +115,13 @@ are instrumented once; active-call metadata remains task-local.
   logging the actual provider ID. `continuation_mode` is `full`,
   `previous_response`, `conversation` or `unmeasured`.
 - `full_body_bytes` equals the observed body only when no response/conversation
-  continuation is present (`full_body_basis: sent_without_continuation`). For a
-  continuation it is **null**: this baseline release does not reconstruct the
-  hypothetical full request. `rebase_reason` is also null until an explicit
-  continuation controller supplies such decisions. Do not calculate a reduction
-  percentage from these incomplete comparison samples.
+  continuation is present (`full_body_basis: sent_without_continuation`). The
+  optional scoped controller described below records the actual complete body
+  before shortening (`full_body_basis: prepared_before_continuation`). External
+  reference rejection uses a complete self-contained replay candidate, measured
+  as `prepared_self_contained_replay` before any further shortening. External
+  continuation without such a measurement still reports **null**. Do not infer
+  a reduction percentage from unknown comparison samples.
 - `llm_http_response` adds the HTTP status and `response_headers_ms`. This is
   elapsed time to response headers, not complete model latency or time to first
   generated token. Existing `llm_end.duration_ms` measures the complete model call.
@@ -136,3 +138,60 @@ the `llm_` prefix. They include HTTP retries, so they are distinct from model
 An absent or null provider cache-write counter remains unknown rather than being
 reported as a measured zero. Existing prompt-size counters describe logical
 LangChain input; they are not HTTP byte counts or a promise of lower token costs.
+
+## Scoped Responses continuation (1.1.34)
+
+The feature is independent of diagnostic verbosity and disabled by default:
+
+```yaml
+agent:
+  response_continuation:
+    enabled: false
+```
+
+Set `enabled: true` in the deployment's existing `config.yml` and restart through
+the normal deployment procedure for the comparison run. Keep HTTP metrics enabled
+to measure the result. Set it back to `false` for the control run. No provider
+IDs, conversation state or topology records are added to Redis or checkpoint data.
+
+Only OpenAI Responses calls inside E0's interactive model pipeline participate.
+Each question begins with a complete request. After a successful stored response,
+the next call can send `previous_response_id` and the new text tool outputs or
+user/repair messages. Bound tools, instructions, response schema, generation
+parameters and other request fields are still sent unchanged. Top-level API
+`instructions` must be supplied on every request; they are not inherited through
+the previous response ID. See the official
+[Responses migration guide](https://developers.openai.com/api/docs/guides/migrate-to-responses).
+
+The controller checks the original message hashes, the complete serialized input
+prefix, the exact preceding assistant response, model/connection identity and all
+prepared body parameters. A changed/shortened history, changed tools or options,
+unsupported message mapping, `store: false`, automatic server truncation or a
+streaming request stays complete and carries a `rebase_reason`. Concurrent model
+calls inside one question disable chaining for that question. Other providers,
+background summaries and consultations retain their existing behavior.
+
+A structured 400/404 error identifying the previous response allows one full
+model-request replay before the ordinary provider policy. It does not repeat
+deterministic tools. This replay removes optional provider item IDs and omits
+unencrypted reasoning references that cannot reconstruct unavailable hidden state;
+all text, function arguments and tool results remain. Independently replayable
+encrypted reasoning is preserved. Further calls in this question use that same
+self-contained full-input basis when comparing or rebasing. Opaque hosted-tool
+references are outside this feature. Other failures use the existing retry/fallback rules, and
+the next attempt starts from complete input. Each HTTP retry contributes its own
+actual and full-baseline bytes. Question exit, cancellation and failure clear the
+in-memory chain; a new question cannot reuse the previous question's provider ID.
+
+`full_body_bytes` is the length of the complete request already serialized by the
+SDK, captured before shortening. After reference rejection, it is the length of
+the fully serialized self-contained replay candidate, using the same encoder as
+the transmitted replay/delta. `http_body_bytes` is the body actually sent. The
+comparison does not issue a second model request or store either body. Client
+pooling, transport, proxy/TLS/authentication, timeout and retry settings are kept;
+only the selected input, previous response ID and Content-Length change.
+
+Compare sums of measured complete and sent bytes, retaining failed/retry requests
+and `rebase_reason` counts. Evaluate provider token/cache usage, latency, errors
+and answer correctness separately. Reducing body bytes is not a guarantee of
+lower billed input-token usage; provider-managed history remains model context.

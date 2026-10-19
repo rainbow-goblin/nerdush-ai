@@ -67,6 +67,7 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.feedback.turn_receipt.enabled is True
     assert settings.feedback.turn_receipt.redis_db == settings.redis.session_db == 2
     assert settings.paths.base_dir == "/opt/nerdush"
+    assert settings.agent.response_continuation.enabled is False
 
     assert settings.bot_token.get_secret_value() == "test-token"
     assert set(settings.llm.connections) == {

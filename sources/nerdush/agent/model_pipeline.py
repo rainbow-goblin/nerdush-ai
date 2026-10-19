@@ -18,6 +18,7 @@ from nerdush.observability import (
     record_model_attempt,
 )
 from nerdush.observability.llm_logging import model_call_context
+from nerdush.models.response_continuation import prepare_continuation_fallback
 from nerdush.tool_runtime import current_tool_state, lookup_entry
 
 from .budget_middleware import ModelInputBudgetExceeded, ModelInputBudgetMiddleware
@@ -374,6 +375,7 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
             async def invoke_candidate(
                 bound_request: ModelRequest = candidate_request,
                 call_candidate: ModelCallCandidate = candidate,
+                continuation_fallback_used: bool = False,
             ) -> ModelResponse:
                 nonlocal provider_attempt
                 provider_attempt += 1
@@ -393,6 +395,13 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                             ensure_ascii=False))
                         raise AnswerStructureError([*bound_request.messages, rejected],
                                                    "invalid_structured_answer") from exc
+                    except Exception as exc:
+                        if not continuation_fallback_used and prepare_continuation_fallback(exc):
+                            # One protocol-specific full replay precedes normal
+                            # provider fallback. It gets its own run/attempt and
+                            # never replays the deterministic tools themselves.
+                            return await invoke_candidate(bound_request, call_candidate, True)
+                        raise
                     _ensure_response_present(response)
                     message = _response_ai_message(response)
                     if response.structured_response is not None and message is not None and any(
