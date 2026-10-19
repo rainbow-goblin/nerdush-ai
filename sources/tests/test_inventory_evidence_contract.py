@@ -144,7 +144,7 @@ def test_complete_reply_does_not_offer_more_rows():
     assert 'Show all' not in reply.notice()
 
 
-def test_nested_matching_objects_are_rows_not_truncated_cells(settings):
+def test_nested_matching_objects_preserve_the_selected_owner_row(settings):
     result={'rows':[{'identifier':'shared-id','objects':[{'host':'alpha','model':'drive-a'},{'host':'beta','model':'drive-b'}]}],
             'columns':['identifier','objects'],'query_complete':True}
     draft=settings.agent.interface_standard.answer_model.model_validate({'presentation':{'kind':'table','result_refs':['r']}})
@@ -152,7 +152,8 @@ def test_nested_matching_objects_are_rows_not_truncated_cells(settings):
     rendered=render_answer(draft,reader,scope='turn',settings=settings.agent.e0.presentation,
                            declaration=settings.agent.e0_declaration)
     assert 'objects.host' not in str(rendered) and 'alpha' in str(rendered) and 'beta' in str(rendered)
-    assert rendered.tables[0].rows==2
+    # The SQL selected one owner. Child rows require an explicit UNWIND query.
+    assert rendered.tables[0].rows==1
     assert '(+' not in str(rendered)
 
 

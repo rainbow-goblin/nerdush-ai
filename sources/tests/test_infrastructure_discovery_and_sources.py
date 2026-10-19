@@ -195,12 +195,22 @@ async def test_capability_and_recipe_discovery_does_not_acquire_sources(metric_r
     signatures = await service.query('CALL infrastructure.functions()',scope='metrics')
     assert signatures['catalog']['functions']['percentilecont']=={'min_arguments':2,'max_arguments':2,'aggregate':True}
     assert signatures['catalog']['functions']['timestamp']['max_arguments']==0
-    # Model description is an index; the entire schema remains available above.
+    # The model index now declares every field and directed endpoint (1.1.28+).
+    # Verify discoverability instead of an obsolete pre-expansion byte budget.
     from nerdush.agent.infrastructure_tool import register_infrastructure_tool
     from nerdush.config import ToolLoggingSettings
+    from nerdush.topology2.cypher_graph import GraphSchema
     tool = register_infrastructure_tool(service,tool_logging=ToolLoggingSettings(enabled=False),tool_result_encoding='compact',
             standard=agent.standard,declaration=agent.settings.e0_declaration)
-    assert len(tool.description.encode()) < 20000
+    schema = GraphSchema(service.graph.schema)
+    lines = tool.description.splitlines()
+    for kind, spec in schema.kinds.items():
+        line = next(line for line in lines if line.startswith(kind + '('))
+        assert all(name + ':' in line for name in spec['fields'])
+    assert 'CALL SIGNATURES' in tool.description
+    assert 'infrastructure.guide(' in tool.description
+    assert 'DIRECTED RELATIONSHIPS (start->end)' in tool.description
+    assert not source.calls
 
 
 async def test_fresh_nested_quantity_and_aggregate_keep_units_after_saved_result_reuse(metric_runtime):
