@@ -25,6 +25,7 @@ from nerdush.observability import (
 from nerdush.presentation.answer import render_answer
 from nerdush.prompts import prompt_component
 from nerdush.observability.llm_logging import prompt_component_context
+from nerdush.models.response_continuation import response_continuation_scope
 
 from .answer_contract import failed_execution_notices, selection_catalog, validate_answer
 from .budget_middleware import ModelInputBudgetExceeded
@@ -354,6 +355,12 @@ class E0Nodes:
         }
 
     async def _respond_node(self, state: dict) -> dict:
+        """Keep provider continuation inside this question's model/repair cycle."""
+        with response_continuation_scope(enabled=self.settings.response_continuation.enabled):
+            return await self._respond_with_continuation(state)
+
+    async def _respond_with_continuation(self, state: dict) -> dict:
+        """Run the model/tool loop and bounded repairs under one transient scope."""
         level, candidates, system_prompt = self._execution_policy(state)
         agent = self._agent(
             candidates,

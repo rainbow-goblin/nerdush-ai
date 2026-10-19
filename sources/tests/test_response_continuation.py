@@ -609,3 +609,37 @@ async def test_explicit_external_reference_is_preserved_and_not_used_as_baseline
     assert len(captured[1]["input"]) > 1
     assert metadata[1]["full_body_bytes"] is None
     assert metadata[1]["rebase_reason"] == "external_continuation"
+
+
+@pytest.mark.asyncio
+async def test_runtime_answer_node_opens_one_chain_per_question(monkeypatch):
+    """Activate the production boundary only where model work actually begins."""
+    from types import SimpleNamespace
+    from nerdush.agent.e0_core import E0Nodes
+
+    captured = []
+
+    async def handle(request):
+        """Observe that two consecutive answer nodes start separate provider chains."""
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json=_reply(len(captured)))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        model = _registry().chat("test", options={"http_async_client": client}).bind(tools=TOOLS)
+        node = E0Nodes()
+        node.settings = SimpleNamespace(response_continuation=ResponseContinuationSettings(enabled=True))
+
+        async def respond(state):
+            """Exercise SDK calls inside the actual node-owned lifecycle wrapper."""
+            messages = _messages(state["owner"])
+            first = await _invoke(model, messages, 1)
+            _append(messages, first)
+            await _invoke(model, messages, 2)
+            return {"done": True}
+
+        monkeypatch.setattr(node, "_respond_with_continuation", respond)
+        assert await node._respond_node({"owner": "one"}) == {"done": True}
+        assert await node._respond_node({"owner": "two"}) == {"done": True}
+    assert "previous_response_id" not in captured[0] and "previous_response_id" not in captured[2]
+    assert captured[1]["previous_response_id"] == "resp_test_1"
+    assert captured[3]["previous_response_id"] == "resp_test_3"
