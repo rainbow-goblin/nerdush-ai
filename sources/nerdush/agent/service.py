@@ -61,6 +61,7 @@ from .failure_messages import operational_failure_answer, continuity_failure_ans
 from .budget_middleware import ModelInputBudgetExceeded
 from nerdush.memory.segment_manager import ConversationContinuityUnavailable
 from .model_pipeline import ModelCallCandidate, ModelCallPipelineMiddleware
+from nerdush.models.response_continuation import response_continuation_scope
 from .progress import (
     ProgressCallback,
     ProgressEvent,
@@ -752,6 +753,7 @@ class AgentService(E0Nodes):
         )
         with (
             llm_request_context(request_id),
+            response_continuation_scope(enabled=self.settings.response_continuation.enabled),
             orchestration_trace_context(request_id),
             request_deadline_scope(request_timeout),
             progress_callback_scope(progress_callback),

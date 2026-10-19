@@ -620,6 +620,10 @@ llm:
     keep_alive: -1
     context_length: 24576
 agent:
+  # Experimental: shorten append-only OpenAI Responses calls within one question.
+  # Enable for comparison after deployment; each new question starts a full call.
+  response_continuation:
+    enabled: false
   e0_contract_file: YAML/prompts/e0_contract.yml
   interface_standard_file: YAML/standards/interface.yml
   # Configurable defaults belong here; YAML standards own allowed structures.

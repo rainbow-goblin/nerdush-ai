@@ -469,6 +469,13 @@ class ModelRegistry:
             )
 
             measure_http = self.llm_logging.enabled and self.llm_logging.http_metrics_enabled
+            if connection.driver == "openai":
+                from .response_continuation import ResponseContinuationCallback
+
+                common["callbacks"].append(ResponseContinuationCallback(
+                    profile=log_profile or f"{model_name}@{connection_name}",
+                    provider=connection.driver, model=model.model,
+                ))
             if measure_http:
                 common["callbacks"].append(LLMHTTPMetricsCallback(
                     profile=log_profile or f"{model_name}@{connection_name}",
@@ -479,6 +486,12 @@ class ModelRegistry:
                 base_url=connection.base_url,
                 **common,
             )
+            if connection.driver == "openai":
+                from .response_continuation import instrument_response_continuation_clients
+
+                if not instrument_response_continuation_clients(chat):
+                    llm_logger.warning("LLM_CONTINUATION_UNAVAILABLE model=%s connection=%s",
+                                       model_name, connection_name)
             if measure_http and not instrument_chat_http_clients(chat):
                 llm_logger.warning("LLM_HTTP_METRICS_UNAVAILABLE model=%s connection=%s",
                                    model_name, connection_name)

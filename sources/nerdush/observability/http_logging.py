@@ -136,6 +136,15 @@ def _request(request: Any) -> None:
                 # never substitute LangChain text sizes or invent a saving.
                 fields["full_body_bytes"] = fields["http_body_bytes"]
                 fields["full_body_basis"] = "sent_without_continuation"
+        from nerdush.models.response_continuation import CONTINUATION_METADATA
+
+        comparison = request.extensions.get(CONTINUATION_METADATA)
+        if isinstance(comparison, dict):
+            # The continuation controller measured the original SDK-prepared
+            # body before any shortening. Never reconstruct it from prompt text.
+            fields.update({key: comparison[key] for key in (
+                "full_body_bytes", "full_body_basis", "rebase_reason"
+            ) if key in comparison})
         request.extensions[_REQUEST_METRICS] = (time.monotonic(), fields)
         record_llm_http_request(
             body_bytes=fields["http_body_bytes"],
