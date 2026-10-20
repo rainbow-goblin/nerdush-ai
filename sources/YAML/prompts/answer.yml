@@ -1,3 +1,6 @@
+includes:
+  - ../presentation/field-preferences.yml
+
 prompt:
   title: Shared answer standard
   sections:
@@ -31,3 +34,4 @@ prompt:
           Default network filesystem mount tables show client host, local mount point and remote server only. Keep remote export path, protocol options and client counts in retained evidence rather than adding them to the default table. For named relationship queries, use paths and aliases as evidence even when they are not display columns. These defaults are provisional display preferences: explicit requested fields, different populations (including IPv6 or software interfaces), comparisons and diagnostic requirements take precedence; never remove source data to implement a display preference.
         - Use content.facts for useful standalone summaries. When a table already displays the selected per-row measurements, do not repeat those same measurements as separate facts or paragraphs. A reference can support a claim without another displayed fact.
         - For comparisons requesting common and exclusive objects, compute the requested categories and their counts through the infrastructure tool, preserving all comparison keys. Select the category projections for the answer rather than merely juxtaposing the original populations.
+

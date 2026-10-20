@@ -8,6 +8,26 @@ bindings. `YAML/prompts/e0_contract.yml` defines the active Cypher tool contract
 Cross-domain response rules belong in YAML prompts/configuration; Python
 contains generic execution and rendering algorithms, not hardware- or device-specific
 answer templates.
+
+## Partial field display review
+
+`presentation/field-preferences.yml` holds only operator-reviewed `Kind.field`
+annotations. `prompts/answer.yml` includes this catalogue for every execution
+level and persona. Python serializes the annotations into the shared prompt and
+its component trace; it does not filter queries, rewrite columns or judge which
+facts answer a question. The YAML prose defines each display mode.
+
+Add only attributes actually reviewed: `display`, `importance`, a positive
+integer `priority`, or a `comment`. Unlisted fields and missing/blank attributes
+remain undecided. Editing one entry does not set a default for neighboring or
+nested fields. Explicit user requests remain authoritative, including requests
+for fields normally marked `do_not_offer`.
+
+Declared `alias_of` fields may be consolidated in a future review catalogue, but
+different explicit annotations remain separate until that review. Equal values
+alone do not establish equivalence: source observations and physical/logical
+interface measurements retain their owners and provenance.
+
 The graph does not read the legacy topology. Hardware anchors, classifications
 and measurements remain resident source observations. Static enrichment reuses
 the legacy bounded transport and inventory helpers. Collectors choose observations
@@ -935,6 +955,7 @@ OrderBy: host.name
 Paths and types are generated from this declaration; missing attributes remain
 null. `GET schema Gpu Memory` returns semantic field descriptions on demand.
 Native Livestatus queries are separate and use the socket, not virtual SQL tables.
+
 
 
 

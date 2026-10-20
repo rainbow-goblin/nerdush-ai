@@ -1,0 +1,330 @@
+# Partial operator review from nerdush-data-priorities(1).ods, 2026-10-20.
+# Include only nonblank annotations. Unlisted fields and absent attributes are undecided.
+# Original review SHA256: c748e6cd055c8e45b77b5582a9b8f50003acd081a678885b3422dba69adfeb49
+prompt:
+  title: Operator field display preferences
+  intro: Apply the following reviewed annotations as guidance while selecting the answer fields.
+  sections:
+  - heading: Meaning and scope
+    bullets:
+    - These are partial operator-reviewed display preferences, not a data-access policy. Choose useful
+      fields from the current question and conversation; explicit user requests and necessary diagnostic
+      evidence take precedence over these defaults. Never delete observations, restrict the query schema
+      or suppress requested facts to enforce a display preference.
+    - A supplied field annotation takes precedence over a general answer default within its stated scope.
+      Do not apply an annotation to an unreviewed field merely because its name or value is similar.
+    - 'display=overview: prefer this field in a concise overview of the relevant object or domain when
+      it is useful and available. It does not require unrelated sections, raw nested objects, duplicate
+      aliases or empty boilerplate columns.'
+    - 'display=on_request: show the field when the question concerns that information or domain. The user
+      need not spell its schema identifier. Omit it from an unrelated general overview.'
+    - 'display=diagnostics: normally reserve the field for troubleshooting, evidence inspection or an
+      explicit diagnostic/freshness request.'
+    - 'display=do_not_offer: do not add or propose the field in ordinary tables, prose or automatic additional
+      details. It remains accessible and may be shown when explicitly requested or necessary to answer
+      the diagnostic task.'
+    - importance=not_needed records low usefulness for ordinary output, not an access prohibition. A supplied
+      positive priority prefers lower numbers within the relevant requested view; a comment adds operator
+      context.
+    - 'Only listed fields and supplied attributes are reviewed. An omitted field or blank attribute means
+      no decision: retain the existing question-based choice. Do not infer importance, priority or display
+      rules from list order, neighboring fields or a parent collection. Later annotations may extend this
+      sparse catalogue without requiring the operator to rate the entire schema.'
+field_preferences:
+  Host.asset:
+    display: do_not_offer
+  Host.name:
+    display: overview
+  Host.aliases:
+    display: on_request
+  Host.dns_names:
+    display: on_request
+  Host.identity_anchor:
+    display: do_not_offer
+  Host.identity_interface:
+    display: diagnostics
+  Host.identity_mac:
+    display: diagnostics
+  Host.platform:
+    display: overview
+  Host.machine_type:
+    display: on_request
+  Host.device_type:
+    display: on_request
+  Host.criticality:
+    display: overview
+  Host.checkmk_address:
+    display: overview
+  Host.checkmk_group:
+    display: on_request
+  Host.checkmk_groups:
+    display: on_request
+  Host.checkmk_labels:
+    display: on_request
+  Host.checkmk_parents:
+    display: on_request
+  Host.checkmk_alias:
+    display: on_request
+  Host.reported_checkmk_address:
+    display: diagnostics
+  Host.os:
+    display: on_request
+  Host.timezone:
+    display: on_request
+  Host.sources:
+    display: diagnostics
+  Host.resolution:
+    display: do_not_offer
+  Host.virtualization:
+    display: on_request
+  Host.hosted_on:
+    display: on_request
+  Host.hardware:
+    display: on_request
+  Host.storage:
+    display: on_request
+  Host.network:
+    display: on_request
+  Host.services:
+    display: on_request
+  Host.extensions:
+    display: do_not_offer
+  Host.key:
+    display: do_not_offer
+  Os.description:
+    display: overview
+  Os.product:
+    display: on_request
+  Os.version:
+    display: on_request
+  Os.codename:
+    display: on_request
+  Os.kernel:
+    display: on_request
+  Os.base:
+    display: on_request
+  Os.base_version:
+    display: on_request
+  Os.uptime:
+    display: diagnostics
+  Os.key:
+    display: do_not_offer
+  Timezone.name:
+    display: on_request
+  Timezone.utc_offset:
+    display: on_request
+  Timezone.key:
+    display: do_not_offer
+  Virtualization.role:
+    display: on_request
+  Virtualization.type:
+    display: on_request
+  Virtualization.guest_technologies:
+    display: on_request
+  Virtualization.host_technologies:
+    display: on_request
+  Virtualization.key:
+    display: do_not_offer
+  HostedOn.host:
+    display: on_request
+  HostedOn.provider:
+    display: on_request
+  HostedOn.key:
+    display: do_not_offer
+  Server.family:
+    display: on_request
+  Server.vendor:
+    display: overview
+  Server.model:
+    display: overview
+  Server.serial:
+    display: on_request
+  Server.version:
+    display: on_request
+  Server.form_factor:
+    display: on_request
+  Server.product_uuid:
+    display: diagnostics
+  Server.board:
+    display: on_request
+  Server.bios:
+    display: on_request
+  Server.key:
+    display: do_not_offer
+  Board.vendor:
+    display: on_request
+  Board.model:
+    display: on_request
+  Board.serial:
+    display: on_request
+  Board.key:
+    display: do_not_offer
+  Bios.vendor:
+    display: on_request
+  Bios.version:
+    display: on_request
+  Bios.date:
+    display: on_request
+  Bios.key:
+    display: do_not_offer
+  Chassis.type:
+    display: on_request
+  Chassis.vendor:
+    display: on_request
+  Chassis.model:
+    display: overview
+  Chassis.serial:
+    display: on_request
+  Chassis.description:
+    display: on_request
+  Chassis.key:
+    display: do_not_offer
+  SemanticHost.asset:
+    display: do_not_offer
+  SemanticHost.host:
+    display: overview
+  SemanticHost.aliases:
+    display: on_request
+  SemanticHost.platform:
+    display: on_request
+  SemanticHost.machine_type:
+    display: on_request
+  SemanticHost.device_type:
+    display: on_request
+  SemanticHost.checkmk_address:
+    display: overview
+  SemanticHost.checkmk_groups:
+    display: on_request
+  SemanticHost.checkmk_parents:
+    display: on_request
+  SemanticHost.criticality:
+    display: overview
+  SemanticHost.canonical_vendor:
+    display: overview
+  SemanticHost.canonical_os:
+    display: on_request
+  SemanticHost.os_release:
+    display: on_request
+  SemanticHost.os_major:
+    display: on_request
+  SemanticHost.hardware_model:
+    display: overview
+  SemanticHost.hardware_serial:
+    display: on_request
+  SemanticHost.cpu_model:
+    display: on_request
+  SemanticHost.canonical_cpu_model:
+    display: overview
+  SemanticHost.cpu_family:
+    display: on_request
+  SemanticHost.reported_logical_cpus:
+    display: overview
+  SemanticHost.physical_cores:
+    display: on_request
+  SemanticHost.logical_threads:
+    display: on_request
+  SemanticHost.hypervisor:
+    display: on_request
+  SemanticHost.installed_memory_bytes:
+    display: overview
+  SemanticHost.usable_memory_bytes:
+    display: on_request
+  SemanticHost.compute_gpus:
+    display: overview
+  SemanticHost.integrated_gpus:
+    display: on_request
+  SemanticHost.bmc_displays:
+    display: on_request
+  SemanticHost.virtual_displays:
+    display: on_request
+  SemanticHost.canonical_host:
+    display: overview
+  SemanticHost.normalized_vendor:
+    display: overview
+  SemanticHost.normalized_os:
+    display: overview
+  SemanticHost.key:
+    display: do_not_offer
+  SemanticPlacement.guest:
+    display: on_request
+  SemanticPlacement.hypervisor:
+    display: on_request
+  SemanticPlacement.provider:
+    display: diagnostics
+  SemanticPlacement.confidence:
+    display: diagnostics
+  SemanticPlacement.evidence:
+    display: diagnostics
+  SemanticPlacement.guest_host:
+    display: on_request
+  SemanticPlacement.hypervisor_host:
+    display: on_request
+  SemanticPlacement.key:
+    display: do_not_offer
+  SemanticDependency.root:
+    display: diagnostics
+  SemanticDependency.dependent:
+    display: diagnostics
+  SemanticDependency.depth:
+    display: diagnostics
+  SemanticDependency.path:
+    display: diagnostics
+  Subnet.network_id:
+    display: on_request
+  Subnet.name:
+    display: on_request
+  Subnet.cidr:
+    display: overview
+  Subnet.dns_servers:
+    display: diagnostics
+  Subnet.declaration:
+    display: do_not_offer
+  Subnet.key:
+    display: do_not_offer
+  DnsRecord.owner:
+    display: overview
+  DnsRecord.record_type:
+    display: overview
+  DnsRecord.value:
+    display: overview
+  DnsRecord.ttl_seconds:
+    display: on_request
+  DnsRecord.expires_at:
+    display: on_request
+  DnsRecord.forward_confirmed:
+    display: do_not_offer
+  DnsRecord.key:
+    display: do_not_offer
+  DnsLookup.query_name:
+    display: overview
+  DnsLookup.record_type:
+    display: overview
+  DnsLookup.resolver:
+    display: diagnostics
+  DnsLookup.attempted_at:
+    display: do_not_offer
+  DnsLookup.observed_at:
+    display: do_not_offer
+  NtpConfiguration.configured_listen_interfaces:
+    display: diagnostics
+  NtpConfiguration.listen_addresses:
+    display: diagnostics
+  NtpConfiguration.enabled:
+    display: on_request
+  NtpConfiguration.listen_interfaces:
+    display: diagnostics
+  NtpConfiguration.servers:
+    display: on_request
+  NtpConfiguration.preferred_servers:
+    display: on_request
+  NtpConfiguration.pool_servers:
+    display: on_request
+  NtpConfiguration.orphan_mode:
+    display: do_not_offer
+  NtpConfiguration.key:
+    display: do_not_offer
+  SourceEvidence.key:
+    display: diagnostics
+  Resolution.classification:
+    display: do_not_offer
+    importance: not_needed

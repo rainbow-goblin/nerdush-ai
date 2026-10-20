@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 import hashlib
+import json
 
 import yaml
 
@@ -35,9 +36,9 @@ def load_prompt_file(
 ) -> str:
     """Render only explicit YAML prompt text and ordered includes.
 
-    Other mappings in a prompt file may declare tool schemas or runtime messages.
-    They are deliberately not appended: their consumers select the relevant
-    declaration, avoiding repeated schemas and accidental YAML injection.
+    Only the optional field_preferences mapping is rendered alongside prose.
+    Tool schemas and runtime messages remain with their explicit consumers,
+    avoiding repeated declarations and accidental YAML injection.
     """
     path = path.resolve()
     if path in _stack:
@@ -52,6 +53,10 @@ def load_prompt_file(
     ):
         raise ValueError(f"Prompt includes must be a list of file paths: {path}")
     rendered = render_prompt(document["prompt"])
+    if "field_preferences" in document:
+        preferences = render_field_preferences(document["field_preferences"])
+        if preferences:
+            rendered += "\n\n" + preferences
     if components is not None:
         components.append(
             prompt_component(
@@ -66,6 +71,43 @@ def load_prompt_file(
         for item in includes
     )
     return "\n\n".join(parts)
+
+
+def render_field_preferences(spec: Any) -> str:
+    """Serialize sparse operator annotations without selecting or hiding data.
+
+    The YAML prose defines their meaning for the model. Grouping identical
+    annotations only saves prompt space; it supplies no defaults, inherited
+    settings, field ranking or query/presentation restrictions.
+    """
+    if not isinstance(spec, dict):
+        raise ValueError("field_preferences must be a mapping")
+    groups: dict[str, list[str]] = {}
+    for field_id, annotations in spec.items():
+        if (not isinstance(field_id, str) or len(field_id.split(".")) != 2
+                or not all(part.isidentifier() for part in field_id.split("."))):
+            raise ValueError("Field preference IDs must use Kind.field")
+        if not isinstance(annotations, dict):
+            raise ValueError(f"Field preferences for {field_id} must be a mapping")
+        if annotations.keys() - {"display", "importance", "priority", "comment"}:
+            raise ValueError(f"Unknown field preference attribute for {field_id}")
+        provided = {}
+        for attribute, value in annotations.items():
+            if value is None or value == "":
+                continue
+            if attribute == "priority":
+                if type(value) is not int or value < 1:
+                    raise ValueError(f"Field preference priority for {field_id} must be a positive integer")
+            elif not isinstance(value, str):
+                raise ValueError(f"Field preference {attribute} for {field_id} must be text")
+            provided[attribute] = value
+        if provided:
+            key = json.dumps(provided, ensure_ascii=False, sort_keys=True)
+            groups.setdefault(key, []).append(field_id)
+    return "\n".join(
+        f"- {annotations}: " + ", ".join(f"`{field_id}`" for field_id in fields)
+        for annotations, fields in groups.items()
+    )
 
 
 def compose_prompt_files(
@@ -148,3 +190,4 @@ def render_prompt(spec: Any) -> str:
     if not rendered:
         raise ValueError("Rendered prompt is empty")
     return rendered
+
