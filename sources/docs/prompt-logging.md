@@ -109,7 +109,12 @@ are instrumented once; active-call metadata remains task-local.
 
 - `http_body_bytes` is the prepared HTTP body length in bytes, before compression,
   headers or TLS overhead. `http_body_sha256` identifies those exact bytes.
-- `sent_input_items` counts the transmitted `input`/`messages` items;
+  The request hook runs before transport: a request event does not prove that
+  the bytes reached the network. Correlate response and model-error events;
+  retain failed attempts without counting locally rejected bodies as traffic
+  savings. A response event establishes that the provider returned HTTP headers,
+  not that the model call or user answer completed successfully.
+- `sent_input_items` counts the prepared `input`/`messages` items;
   `sent_item_references` counts explicit Responses item references.
 - `previous_response_id_present` and its SHA-256 identify continuation without
   logging the actual provider ID. `continuation_mode` is `full`,
@@ -193,12 +198,17 @@ in-memory chain; a new question cannot reuse the previous question's provider ID
 `full_body_bytes` is the length of the complete request already serialized by the
 SDK, captured before shortening. After reference rejection, it is the length of
 the fully serialized self-contained replay candidate, using the same encoder as
-the transmitted replay/delta. `http_body_bytes` is the body actually sent. The
+the prepared replay/delta. `http_body_bytes` is the prepared body submitted to
+the client, subject to the transport qualification above. The
 comparison does not issue a second model request or store either body. Client
 pooling, transport, proxy/TLS/authentication, timeout and retry settings are kept;
 only the selected input, previous response ID and Content-Length change.
+Replacement streams are encoded by the prepared request's own implementation,
+supporting both native HTTPX2 and explicitly supplied legacy HTTPX clients.
 
-Compare sums of measured complete and sent bytes, retaining failed/retry requests
-and `rebase_reason` counts. Evaluate provider token/cache usage, latency, errors
+Compare measured complete and prepared bytes, reporting response coverage and
+failed/retry attempts alongside `rebase_reason` counts. A complete successful
+run is required before treating that reduction as effective traffic savings.
+Evaluate provider token/cache usage, latency, errors
 and answer correctness separately. Reducing body bytes is not a guarantee of
 lower billed input-token usage; provider-managed history remains model context.

@@ -13,9 +13,8 @@ import json
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Iterator
+from typing import Any, Iterator
 
-import httpx
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 
@@ -294,18 +293,20 @@ def _delta(scope: _Call, snapshot: _Input, items: list) -> tuple[list | None, st
     return delta, None
 
 
-def _apply(request: httpx.Request, scope: _Call) -> None:
+def _apply(request: Any, scope: _Call) -> None:
     """Apply a prepared plan and publish content-free comparison metadata."""
     if scope.replacement is not None:
-        # HTTPX exposes no body setter. Keep its public stream and cached
-        # content synchronized; all headers except body length stay untouched.
-        request.stream = httpx.ByteStream(scope.replacement)
+        # Let the prepared request's own implementation encode the bytes. The
+        # SDK may use HTTPX2 or a legacy HTTPX client; their stream base classes
+        # are incompatible even though both expose the same request API.
+        replacement = type(request)(request.method, request.url, content=scope.replacement)
+        request.stream = replacement.stream
         request._content = scope.replacement
         request.headers["content-length"] = str(len(scope.replacement))
     request.extensions[CONTINUATION_METADATA] = dict(scope.metadata or {})
 
 
-def _request(request: httpx.Request) -> None:
+def _request(request: Any) -> None:
     """Shorten a complete, non-streaming Responses body only after all guards pass."""
     scope = _active.get()
     if scope is None or scope.finished or scope.state.closed or request.method != "POST":
@@ -400,7 +401,7 @@ def _request(request: httpx.Request) -> None:
         scope.state.rebase("continuation_preparation_failed")
 
 
-async def _async_request(request: httpx.Request) -> None:
+async def _async_request(request: Any) -> None:
     """Apply the same complete-body guard to asynchronous SDK requests."""
     _request(request)
 
