@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 
 import httpx
 import pytest
@@ -28,11 +29,12 @@ TOOLS = [{"type": "function", "name": "lookup", "description": "Schema неиз�
           "parameters": {"type": "object", "properties": {}, "additionalProperties": False}}]
 
 
-def _registry(*, logging=True, metrics=True, responses=True):
-    """Use production model construction with dummy credentials and no network."""
+def _registry(*, logging=True, metrics=True, responses=True,
+              base_url="https://continuation.invalid/v1"):
+    """Use production model construction with dummy credentials."""
     return ModelRegistry(
         {"test": ConnectionSettings(driver="openai", api_key=SecretStr("test-only"),
-                                    base_url="https://continuation.invalid/v1")},
+                                    base_url=base_url)},
         {"test": ModelDefinition(capability="chat", model="gpt-6-luna", connections=["test"],
                                  options={"use_responses_api": responses, "max_retries": 0})},
         LLMDefaults(), LLMLoggingSettings(enabled=logging, http_metrics_enabled=metrics),
@@ -71,6 +73,205 @@ async def _invoke(model, messages, index):
 def _append(messages, response, *, content="verified result"):
     """Append the actual returned assistant message and its matching tool result."""
     messages.extend([response, ToolMessage(content=content, tool_call_id=response.tool_calls[0]["id"])])
+
+
+@asynccontextmanager
+async def _loopback_responses(reply_builder):
+    """Read real TCP bodies, exercising the SDK's actual HTTP transport."""
+    captured, failures, pending = [], [], set()
+
+    async def serve(reader, writer):
+        """Handle one length-delimited SDK request and close the connection."""
+        task = asyncio.current_task()
+        pending.add(task)
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5)
+            lines = head.decode("iso-8859-1").split("\r\n")
+            assert lines[0] == "POST /v1/responses HTTP/1.1"
+            headers = {key.lower(): value for line in lines[1:] if line
+                       for key, value in [line.split(": ", 1)]}
+            body = await asyncio.wait_for(reader.readexactly(int(headers["content-length"])), timeout=5)
+            captured.append((body, headers))
+            status, payload = reply_builder(len(captured), json.loads(body))
+            content = json.dumps(payload).encode()
+            writer.write((f"HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\n"
+                          f"Content-Length: {len(content)}\r\nConnection: close\r\n"
+                          "Retry-After: 0.001\r\n\r\n").encode() + content)
+            await writer.drain()
+        except Exception as exc:
+            failures.append(exc)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+            pending.discard(task)
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    try:
+        port = server.sockets[0].getsockname()[1]
+        yield f"http://127.0.0.1:{port}/v1", captured
+    finally:
+        server.close()
+        await server.wait_closed()
+        if pending:
+            await asyncio.wait_for(asyncio.gather(*pending), timeout=5)
+        assert not failures, failures
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", ["httpx", "httpx2", "default_sdk"])
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+async def test_real_tcp_continuation_preserves_sdk_transport_family(family, asynchronous, monkeypatch):
+    """Cover native/default clients as well as explicitly injected legacy HTTPX."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+    prepared = []
+
+    def observe(request):
+        """Compare the cached hook body with bytes received by the TCP server."""
+        prepared.append((request.content, dict(request.headers)))
+
+    async def async_observe(request):
+        """Use the same observer with the async SDK client's hook protocol."""
+        observe(request)
+
+    def respond(index, payload):
+        """Return a real Responses item to continue the same tool lineage."""
+        return 200, _reply(index)
+
+    async with _loopback_responses(respond) as (base_url, captured):
+        options = {"timeout": 5, "default_headers": {"x-test-owner": "unchanged"}}
+        if family != "default_sdk":
+            module = pytest.importorskip(family)
+            client_type = module.AsyncClient if asynchronous else module.Client
+            options["http_async_client" if asynchronous else "http_client"] = client_type(trust_env=False)
+        base = _registry(base_url=base_url).chat("test", options=options)
+        sync_client, async_client = base.root_client._client, base.root_async_client._client
+        client = async_client if asynchronous else sync_client
+        client.event_hooks["request"].append(async_observe if asynchronous else observe)
+        transport, timeout = client._transport, client.timeout
+        model = base.bind(tools=TOOLS)
+        messages = _messages()
+
+        def sync_question():
+            """Run sync calls off the server's event loop, retaining scoped state."""
+            with llm_request_context("tcp-sync"), response_continuation_scope(enabled=True):
+                with model_call_context(model_call_index=1, candidate_index=0, provider_attempt=1):
+                    first = model.invoke(messages)
+                _append(messages, first, content="данные инструмента 🧪")
+                with model_call_context(model_call_index=2, candidate_index=0, provider_attempt=1):
+                    model.invoke(messages)
+            with response_continuation_scope(enabled=True), \
+                    model_call_context(model_call_index=1, candidate_index=0, provider_attempt=1):
+                model.invoke(_messages("fresh"))
+
+        try:
+            if asynchronous:
+                with llm_request_context("tcp-async"), response_continuation_scope(enabled=True):
+                    first = await _invoke(model, messages, 1)
+                    _append(messages, first, content="данные инструмента 🧪")
+                    await _invoke(model, messages, 2)
+                with response_continuation_scope(enabled=True):
+                    await _invoke(model, _messages("fresh"), 1)
+            else:
+                await asyncio.to_thread(sync_question)
+            assert base.root_client._client is sync_client
+            assert base.root_async_client._client is async_client
+            assert client._transport is transport and client.timeout == timeout
+        finally:
+            sync_client.close()
+            await async_client.aclose()
+    assert len(captured) == len(prepared) == 3
+    assert captured == prepared
+    decoded = [json.loads(body) for body, _ in captured]
+    assert "previous_response_id" not in decoded[0]
+    assert decoded[1]["previous_response_id"] == "resp_test_1"
+    assert decoded[1]["input"] == [{"type": "function_call_output", "call_id": "call_test_1",
+                                     "output": "данные инструмента 🧪"}]
+    assert "previous_response_id" not in decoded[2]
+    assert len(decoded[2]["input"]) == 2
+    assert all(payload["tools"] == decoded[0]["tools"] for payload in decoded)
+    for body, headers in captured:
+        assert int(headers["content-length"]) == len(body)
+        assert headers["authorization"] == "Bearer test-only"
+        assert headers["x-test-owner"] == "unchanged"
+        assert headers["content-type"] == "application/json"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [None, "sdk_retry", "reference_rejected"])
+async def test_native_sdk_tcp_graph_preserves_answer_and_bounded_replay(failure, monkeypatch):
+    """Exercise named E0-style tool loops with the SDK's unmodified clients."""
+    from langchain.agents import create_agent
+    from langchain.agents.structured_output import ToolStrategy
+    from langchain_core.tools import tool
+    from pydantic import BaseModel
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
+
+    class FinalAnswer(BaseModel):
+        """Require a structured answer after the single inventory acquisition."""
+
+        text: str
+
+    tool_calls = []
+
+    @tool
+    async def lookup() -> str:
+        """Return one deterministic inventory, including non-ASCII evidence."""
+        tool_calls.append("lookup")
+        return "проверенный инвентарь 🧪: " + "row " * 500
+
+    def respond(index, payload):
+        """Model an SDK retry or an unavailable provider-side response record."""
+        if index == 2 and failure == "sdk_retry":
+            return 503, {"error": {"type": "server_error", "message": "retry later"}}
+        if index == 2 and failure == "reference_rejected":
+            return 404, {"error": {"type": "invalid_request_error",
+                "param": "previous_response_id", "code": "previous_response_not_found",
+                "message": "reference unavailable"}}
+        reply = _reply(index, reasoning=True)
+        if index > 1:
+            reply["output"][-1].update(name="FinalAnswer", arguments=json.dumps({"text": "OK"}))
+        return 200, reply
+
+    async with _loopback_responses(respond) as (base_url, captured):
+        model = _registry(base_url=base_url).chat("test", options={
+            "timeout": 5, "max_retries": 1 if failure == "sdk_retry" else 0})
+        sync_client, async_client = model.root_client._client, model.root_async_client._client
+        messages = _messages()
+        candidate = ModelCallCandidate(label="test@test", model_name="test", connection_name="test",
+                                       model=model, static_system_message=messages[0],
+                                       context_length=1_000_000, max_output_tokens=4096)
+        agent = create_agent(model=model, tools=[lookup], name="nerdush-test-pipeline",
+                             response_format=ToolStrategy(FinalAnswer, handle_errors=False),
+                             middleware=[ModelCallPipelineMiddleware([candidate], tools=[lookup],
+                                 answer_schema=FinalAnswer, budget_settings=ConversationSegmentSettings())])
+        try:
+            with llm_request_context("native-tcp-graph"), response_continuation_scope(enabled=True):
+                result = await agent.ainvoke({"messages": messages}, config={"recursion_limit": 8})
+            assert model.root_client._client is sync_client
+            assert model.root_async_client._client is async_client
+        finally:
+            sync_client.close()
+            await async_client.aclose()
+    assert result["structured_response"].text == "OK"
+    assert tool_calls == ["lookup"]
+    assert len(captured) == (3 if failure else 2)
+    decoded = [json.loads(body) for body, _ in captured]
+    assert decoded[1]["previous_response_id"] == "resp_test_1"
+    assert len(decoded[1]["input"]) == 1
+    assert decoded[1]["input"][0]["output"].startswith("проверенный инвентарь 🧪")
+    assert all(payload["tools"] == decoded[0]["tools"] for payload in decoded)
+    assert all(int(headers["content-length"]) == len(body) for body, headers in captured)
+    if failure == "sdk_retry":
+        assert captured[1][0] == captured[2][0]
+    elif failure == "reference_rejected":
+        assert "previous_response_id" not in decoded[2]
+        assert len(decoded[2]["input"]) > 1
+        assert all("id" not in item and item.get("type") != "reasoning" for item in decoded[2]["input"])
+        assert any(item.get("type") == "function_call_output" and
+                   item["output"].startswith("проверенный инвентарь 🧪") for item in decoded[2]["input"])
 
 
 @pytest.mark.asyncio
