@@ -165,7 +165,14 @@ the previous response ID. See the official
 
 The controller checks the original message hashes, the complete serialized input
 prefix, the exact preceding assistant response, model/connection identity and all
-prepared body parameters. A changed/shortened history, changed tools or options,
+prepared body parameters.
+Only the local agent name added to the preceding assistant output after the
+model callback is excluded from that output comparison: the Responses adapter
+does not serialize message-level names. The complete earlier input prefix still
+uses its original hashes. If an adapter starts serializing an assistant name,
+the controller keeps complete input with `serialized_previous_output_unsupported`.
+
+A changed/shortened history, changed tools or options,
 unsupported message mapping, `store: false`, automatic server truncation or a
 streaming request stays complete and carries a `rebase_reason`. Concurrent model
 calls inside one question disable chaining for that question. Other providers,
