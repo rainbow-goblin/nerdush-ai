@@ -55,7 +55,12 @@ class NativeResponsesChatOpenAI(ChatOpenAI):
             with response_continuation_scope(enabled=False), model_call_context(reference_base=1):
                 return await self.ainvoke([scope.context.message()],
                     instructions=policy.creation_instructions,
-                    max_tokens=policy.creation_max_output_tokens, tools=[], store=True,
+                    # LangChain may retain a configured max_completion_tokens
+                    # alongside max_tokens; override both aliases before its
+                    # Responses serializer gives the former precedence.
+                    max_tokens=policy.creation_max_output_tokens,
+                    max_completion_tokens=policy.creation_max_output_tokens,
+                    tools=[], store=True,
                     **({"reasoning": {"effort": policy.creation_reasoning_effort}}
                        if policy.creation_reasoning_effort is not None else {}))
 

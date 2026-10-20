@@ -51,7 +51,8 @@ async def test_native_tcp_questions_fork_same_reference_and_keep_tools_local(mon
         return 200, _reply(index, final="instructions" in payload)
 
     async with _loopback_responses(reply) as (url, captured):
-        model = _registry(base_url=url).chat("test", options={"timeout": 5, "reasoning": {"effort": "low", "summary": "auto"}})
+        model = _registry(base_url=url).chat("test", options={"timeout": 5, "max_tokens": 16384,
+            "reasoning": {"effort": "low", "summary": "auto"}})
         manager = ResponseBaseRepository(None, ReferenceContextSettings(creation_reasoning_effort="none"))
         context = reference()
         try:
@@ -69,6 +70,8 @@ async def test_native_tcp_questions_fork_same_reference_and_keep_tools_local(mon
     assert not bodies[0].get("tools") and bodies[0]["store"] is True
     assert bodies[0]["reasoning"] == {"effort": "none"}
     assert bodies[1]["reasoning"] == {"effort": "low", "summary": "auto"}
+    assert bodies[0]["max_output_tokens"] == 256
+    assert bodies[1]["max_output_tokens"] == 16384
     assert bodies[1]["previous_response_id"] == bodies[3]["previous_response_id"] == "resp_test_1"
     assert bodies[2]["previous_response_id"] == "resp_test_2"
     assert bodies[2]["input"] == [{"type": "function_call_output", "call_id": "call_test_2", "output": "verified result"}]

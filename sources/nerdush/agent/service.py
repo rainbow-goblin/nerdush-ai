@@ -133,10 +133,11 @@ class AgentService(E0Nodes):
         if settings.reference_context.enabled:
             # The reference is a normal message for every provider. Keeping the
             # same catalogue in tool metadata would count and send it twice.
-            for index, tool in enumerate(self.model_tools):
+            for tool in self.model_tools:
                 if tool.name == "query_infrastructure":
-                    self.model_tools[index] = tool.model_copy(update={
-                        "description": settings.reference_context.tool_description})
+                    # CLI discovery and execution retain the same registered
+                    # tool object and therefore publish the same description.
+                    tool.description = settings.reference_context.tool_description
         self.standard = settings.interface_standard
         from nerdush.memory.selections import SelectionArchive
         self.selection_archive = SelectionArchive(settings.topology2_query, getattr(sessions, "redis", None))
