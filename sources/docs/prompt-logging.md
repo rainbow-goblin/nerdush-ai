@@ -210,8 +210,9 @@ A structured 400/404 error identifying a rejected previous response permits one
 bounded model-request recovery. The rejected base metadata is invalidated only
 if its ID still matches; a concurrent replacement survives. A fresh base is
 created when possible and the current question is replayed with its already
-collected tool results. If base creation is unavailable, complete inline input
-remains usable. Recovery never reruns deterministic tools. Optional expired item
+collected tool results. Unsupported base storage/parameters or an unusable acknowledgement keep complete
+inline input available. Provider timeouts, outages, authorization errors and rate
+limits use the existing retry/fallback policy without a duplicate primary call. Recovery never reruns deterministic tools. Optional expired item
 IDs and unreconstructable unencrypted reasoning references are removed; encrypted
 reasoning, messages, tool arguments and results are retained. Normal failures
 keep the existing provider retry/fallback policy.

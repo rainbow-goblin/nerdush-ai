@@ -17,6 +17,10 @@ logger = logging.getLogger("nerdush.llm")
 REFERENCE_MARKER = "infrastructure_reference"
 
 
+class ReferenceBaseUnavailable(ValueError):
+    """The model answered but did not supply a usable stored reference response."""
+
+
 def digest(value: str) -> str:
     """Hash content and identities without retaining secrets in Redis keys."""
     return hashlib.sha256(value.encode()).hexdigest()
@@ -120,7 +124,7 @@ class ResponseBaseRepository:
             identifier = response.response_metadata.get("id")
             if (not isinstance(identifier, str) or not identifier.startswith("resp_")
                     or response.tool_calls or response.response_metadata.get("status", "completed") != "completed"):
-                raise ValueError("reference_base_response_not_complete")
+                raise ReferenceBaseUnavailable("reference_base_response_not_complete")
             entry = {"response_id": identifier, "created_at": created_at,
                      "catalogue_hash": context.catalogue_hash, "map_hash": context.map_hash}
             self._entries[key] = entry

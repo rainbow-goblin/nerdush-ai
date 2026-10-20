@@ -7,7 +7,7 @@ import logging
 from langchain_openai import ChatOpenAI
 from pydantic import Field
 
-from .reference_context import current_reference_scope
+from .reference_context import ReferenceBaseUnavailable, current_reference_scope
 from .response_continuation import (
     CONTEXT_BODY_FIELDS, _question, plan_response_payload, response_continuation_scope,
 )
@@ -67,6 +67,10 @@ class NativeResponsesChatOpenAI(ChatOpenAI):
         try:
             scope.entries[identity] = await scope.manager.get_or_create(identity, scope.tenant, scope.context, create)
         except Exception as exc:
-            # A base is an optimization. The original complete request remains
-            # budgeted and can answer even if base creation is unavailable.
+            # Unsupported base storage/parameters can use complete inline input.
+            # Provider outages, timeouts, auth and rate limits must consume this
+            # attempt and follow the existing retry/fallback policy instead of
+            # making a duplicate call to the same unhealthy provider.
+            if not isinstance(exc, ReferenceBaseUnavailable) and getattr(exc, "status_code", None) not in {400, 422}:
+                raise
             logger.warning("RESPONSE_BASE_INLINE_FALLBACK error_type=%s", type(exc).__name__)

@@ -291,3 +291,41 @@ async def test_http_comparison_preserves_actual_sdk_extra_body_encoding():
     assert comparisons[1]["full_body_bytes"] == len(bodies[2])
     assert json.loads(bodies[1])["custom_flag"] == "тест"
     assert "extra_body" not in json.loads(bodies[1])
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [429, 503, "timeout"])
+async def test_base_provider_failure_uses_existing_fallback_without_duplicate_primary(failure):
+    """An auxiliary base failure consumes one provider attempt, not another timeout."""
+    from types import SimpleNamespace
+    from langchain.agents.middleware import ModelRequest, ModelResponse
+    from langchain_core.messages import AIMessage
+    from nerdush.agent.model_pipeline import ModelCallCandidate, ModelCallPipelineMiddleware
+    from nerdush.config import ConversationSegmentSettings, RetrySettings
+    captured, handled = [], []
+    async def handle(request):
+        captured.append(json.loads(request.content))
+        if failure == "timeout":
+            raise httpx.ReadTimeout("provider timeout", request=request)
+        return httpx.Response(failure, json={"error": {"type": "provider_error", "message": "unavailable"}})
+    context = reference()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        primary = _registry().chat("test", options={"http_async_client": client})
+        backup = SimpleNamespace(label="backup")
+        def candidate(model, label):
+            return ModelCallCandidate(label=label, model_name=label, connection_name=label, model=model,
+                static_system_message=SystemMessage(content="policy"), context_length=1_000_000, max_output_tokens=4096)
+        pipeline = ModelCallPipelineMiddleware([candidate(primary, "primary"), candidate(backup, "backup")],
+            tools=[], budget_settings=ConversationSegmentSettings(), retry_settings=RetrySettings(provider_max_attempts=1))
+        async def invoke(request):
+            handled.append(request.model)
+            assert request.model is backup
+            assert any(message.content == context.content for message in request.messages)
+            return ModelResponse(result=[AIMessage(content="backup answer")])
+        with llm_request_context("base-provider-failure"), response_continuation_scope(enabled=True), \
+                reference_context_scope(context, ResponseBaseRepository(None, ReferenceContextSettings()), "tenant"):
+            result = await pipeline.awrap_model_call(ModelRequest(model=primary,
+                messages=[context.message(), HumanMessage(content="Question")]), invoke)
+    assert result.result[0].content == "backup answer"
+    assert handled == [backup] and len(captured) == 1
