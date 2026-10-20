@@ -391,8 +391,9 @@ async def test_calls_outside_pipeline_and_after_question_do_not_reuse_state():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reject_reference", [False, True])
 @pytest.mark.parametrize("encrypted_reasoning", [False, True])
-async def test_real_langgraph_tool_loop_preserves_answer_and_executes_tool_once(reject_reference, encrypted_reasoning):
-    """Verify graph-assigned message IDs, structured answers and bounded full replay."""
+@pytest.mark.parametrize("agent_name", [None, "nerdush-test-pipeline"])
+async def test_real_langgraph_tool_loop_preserves_answer_and_executes_tool_once(reject_reference, encrypted_reasoning, agent_name):
+    """Verify named/unnamed graphs, structured answers and bounded full replay."""
     from langchain.agents import create_agent
     from langchain.agents.structured_output import ToolStrategy
     from langchain_core.tools import tool
@@ -439,7 +440,7 @@ async def test_real_langgraph_tool_loop_preserves_answer_and_executes_tool_once(
         candidate = ModelCallCandidate(label="test@test", model_name="test", connection_name="test",
                                        model=model, static_system_message=messages[0],
                                        context_length=1_000_000, max_output_tokens=4096)
-        agent = create_agent(model=model, tools=[lookup],
+        agent = create_agent(model=model, tools=[lookup], name=agent_name,
                              response_format=ToolStrategy(FinalAnswer, handle_errors=False),
                              middleware=[ModelCallPipelineMiddleware([candidate], tools=[lookup],
                                  answer_schema=FinalAnswer, budget_settings=ConversationSegmentSettings())])
@@ -453,6 +454,77 @@ async def test_real_langgraph_tool_loop_preserves_answer_and_executes_tool_once(
     if reject_reference:
         assert "previous_response_id" not in captured[2]
         assert len(captured[2]["input"]) > 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", ["content", "arguments", "call_id", "response_id", "message_id"])
+async def test_named_output_still_rebases_when_provider_content_or_identity_changes(changed):
+    """A local name must not hide edits to the actual preceding model output."""
+    captured, reasons = [], []
+
+    async def handle(request):
+        """Observe the real SDK body after a stamped output is edited."""
+        captured.append(json.loads(request.content))
+        reasons.append(request.extensions[CONTINUATION_METADATA]["rebase_reason"])
+        return httpx.Response(200, json=_reply(len(captured)))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        model = _registry().chat("test", options={"http_async_client": client}).bind(tools=TOOLS)
+        messages = _messages()
+        with response_continuation_scope(enabled=True):
+            first = await _invoke(model, messages, 1)
+            first = first.model_copy(deep=True)
+            first.name = "nerdush-test-pipeline"
+            if changed == "content":
+                first.content = "changed output"
+            elif changed == "arguments":
+                first.tool_calls[0]["args"] = {"changed": True}
+            elif changed == "call_id":
+                first.tool_calls[0]["id"] = "call_changed"
+            elif changed == "response_id":
+                first.response_metadata["id"] = "resp_changed"
+            else:
+                first.id = "changed-message"
+            _append(messages, first)
+            await _invoke(model, messages, 2)
+    assert "previous_response_id" not in captured[1]
+    assert reasons[1] == "previous_output_changed"
+
+
+@pytest.mark.asyncio
+async def test_serialized_assistant_name_cannot_be_ignored_as_local_metadata():
+    """Keep full input if a future adapter makes an assistant name provider-visible."""
+    captured, reasons = [], []
+
+    async def serialize_name(request):
+        """Simulate an adapter revision that sends the local assistant name."""
+        payload = json.loads(request.content)
+        for item in payload.get("input", []):
+            if item.get("role") == "assistant":
+                item["name"] = "provider-visible-agent"
+        body = json.dumps(payload).encode()
+        request.stream = httpx.ByteStream(body)
+        request._content = body
+        request.headers["content-length"] = str(len(body))
+
+    async def handle(request):
+        """Observe that a provider-visible label survives complete transmission."""
+        captured.append(json.loads(request.content))
+        reasons.append(request.extensions[CONTINUATION_METADATA]["rebase_reason"])
+        return httpx.Response(200, json=_reply(len(captured), final=True))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        model = _registry().chat("test", options={"http_async_client": client})
+        client.event_hooks["request"].insert(0, serialize_name)
+        messages = _messages()
+        with response_continuation_scope(enabled=True):
+            first = await _invoke(model, messages, 1)
+            first.name = "nerdush-test-pipeline"
+            messages.extend([first, HumanMessage(content="repair feedback")])
+            await _invoke(model, messages, 2)
+    assert "previous_response_id" not in captured[1]
+    assert any(i.get("name") == "provider-visible-agent" for i in captured[1]["input"])
+    assert reasons[1] == "serialized_previous_output_unsupported"
 
 
 @pytest.mark.asyncio

@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import SecretStr
 from nerdush.config import (
+    AgentSettings,
     ContextBrokerSettings,
     DeadlineSettings,
     _resolve_runtime_paths,
@@ -17,6 +18,12 @@ def _config_path() -> Path:
     root = Path(__file__).parents[1]
     runtime = root / "config.yml"
     return runtime if runtime.exists() else root / "config.example.yml"
+
+
+def test_response_continuation_defaults_off_and_accepts_operator_override() -> None:
+    """Keep opt-in defaults independent of the operator's active YAML choice."""
+    assert AgentSettings().response_continuation.enabled is False
+    assert AgentSettings(response_continuation={"enabled": True}).response_continuation.enabled is True
 
 
 # Regression case: output sanitizer has one runtime deadline.
@@ -67,7 +74,6 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
     assert settings.feedback.turn_receipt.enabled is True
     assert settings.feedback.turn_receipt.redis_db == settings.redis.session_db == 2
     assert settings.paths.base_dir == "/opt/nerdush"
-    assert settings.agent.response_continuation.enabled is False
 
     assert settings.bot_token.get_secret_value() == "test-token"
     assert set(settings.llm.connections) == {

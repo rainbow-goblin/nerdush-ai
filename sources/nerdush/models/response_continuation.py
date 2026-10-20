@@ -48,6 +48,16 @@ def _message_hash(message: BaseMessage) -> str:
     })
 
 
+def _response_message_hash(message: AIMessage) -> str:
+    """Match output independently of LangChain's post-callback agent label.
+
+    Responses serialization removes the message-level name. Named agents add
+    that local label after on_llm_end, while content, tool calls and provider
+    identity must still match. Input-prefix hashes remain fully conservative.
+    """
+    return _message_hash(message.model_copy(update={"name": None}))
+
+
 @dataclass(frozen=True, slots=True)
 class _Input:
     """Retain hashes of a full SDK input, never its message contents."""
@@ -221,7 +231,7 @@ class ResponseContinuationCallback(BaseCallbackHandler):
             if not isinstance(message, AIMessage) or not isinstance(identifier, str) or not identifier.startswith("resp_"):
                 state.rebase("response_id_unavailable")
                 return
-            state.cursor = _Cursor(scope.snapshot, identifier, _message_hash(message))
+            state.cursor = _Cursor(scope.snapshot, identifier, _response_message_hash(message))
             state.reason = "first_call"
         except Exception:
             state.rebase("callback_state_unavailable")
@@ -259,11 +269,16 @@ def _delta(scope: _Call, snapshot: _Input, items: list) -> tuple[list | None, st
     if snapshot.messages[:count] != old.messages or snapshot.items[:len(old.items)] != old.items:
         return None, "history_changed"
     previous = scope.messages[count]
-    if not isinstance(previous, AIMessage) or _message_hash(previous) != cursor.response_message:
+    if not isinstance(previous, AIMessage) or _response_message_hash(previous) != cursor.response_message:
         return None, "previous_output_changed"
     tail = scope.messages[count + 1:]
     if len(items) < len(old.items) + len(tail) + 1:
         return None, "serialized_delta_unsupported"
+    previous_items = items[len(old.items):-len(tail)]
+    if any("name" in item and item.get("type") != "function_call" for item in previous_items):
+        # If an adapter starts serializing assistant names, they are no longer
+        # local metadata. Keep the full request until that mapping is supported.
+        return None, "serialized_previous_output_unsupported"
     delta = items[-len(tail):]
     for message, item in zip(tail, delta):
         if isinstance(message, ToolMessage) and isinstance(message.content, str):
