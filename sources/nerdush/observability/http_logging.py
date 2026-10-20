@@ -140,8 +140,8 @@ def _request(request: Any) -> None:
 
         comparison = request.extensions.get(CONTINUATION_METADATA)
         if isinstance(comparison, dict):
-            # The continuation controller measured the original SDK-prepared
-            # body before any shortening. Never reconstruct it from prompt text.
+            # Native planning supplied a complete SDK-payload comparison using
+            # this request implementation's encoder, never prompt-text lengths.
             fields.update({key: comparison[key] for key in (
                 "full_body_bytes", "full_body_basis", "rebase_reason"
             ) if key in comparison})

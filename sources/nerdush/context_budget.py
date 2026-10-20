@@ -48,6 +48,11 @@ def messages_tokens(
             payload += json.dumps(message.tool_calls, ensure_ascii=False, default=str)
         total += estimate_tokens(payload, chars_per_token=chars_per_token)
         total += per_message_overhead_tokens
+        # A saved reference response can add its acknowledgement/reasoning to
+        # provider context even though the full reference remains local here.
+        overhead = message.additional_kwargs.get("nerdush_reference_overhead_tokens", 0)
+        if type(overhead) is int and overhead > 0:
+            total += overhead
     return total
 
 
@@ -79,6 +84,7 @@ class InputBudget:
     max_output_tokens: int
     tool_result_reserve_tokens: int
     safety_margin_tokens: int
+    reference_overhead_tokens: int = 0
 
     # Produce effective input budget for this module's workflow.
     @property
@@ -90,7 +96,8 @@ class InputBudget:
             - self.tool_schema_tokens
             - self.max_output_tokens
             - self.tool_result_reserve_tokens
-            - self.safety_margin_tokens,
+            - self.safety_margin_tokens
+            - self.reference_overhead_tokens,
         )
 
 
@@ -102,6 +109,7 @@ def calculate_input_budget(
     tools: Iterable[object],
     model_context_length: int | None = None,
     max_output_tokens: int | None = None,
+    reference_overhead_tokens: int = 0,
 ) -> InputBudget:
     return InputBudget(
         model_context_length=model_context_length or settings.context_length,
@@ -114,6 +122,7 @@ def calculate_input_budget(
         max_output_tokens=max_output_tokens or settings.max_output_tokens,
         tool_result_reserve_tokens=settings.tool_result_reserve_tokens,
         safety_margin_tokens=settings.safety_margin_tokens,
+        reference_overhead_tokens=reference_overhead_tokens,
     )
 
 

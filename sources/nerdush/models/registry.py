@@ -481,7 +481,17 @@ class ModelRegistry:
                     profile=log_profile or f"{model_name}@{connection_name}",
                     provider=connection.driver, model=model.model,
                 ))
-            chat = ChatOpenAI(
+            adapter = ChatOpenAI
+            if connection.driver == "openai":
+                from .openai_responses import NativeResponsesChatOpenAI
+                from .reference_context import digest
+                adapter = NativeResponsesChatOpenAI
+                common["nerdush_base_identity"] = digest(json.dumps({
+                    "connection": connection_name, "model": model.model,
+                    "endpoint": connection.base_url, "account": digest(self._api_key(connection)),
+                    "options": options,
+                }, sort_keys=True, default=str))
+            chat = adapter(
                 api_key=self._api_key(connection),
                 base_url=connection.base_url,
                 **common,
@@ -490,7 +500,7 @@ class ModelRegistry:
                 from .response_continuation import instrument_response_continuation_clients
 
                 if not instrument_response_continuation_clients(chat):
-                    llm_logger.warning("LLM_CONTINUATION_UNAVAILABLE model=%s connection=%s",
+                    llm_logger.warning("LLM_CONTINUATION_METRICS_UNAVAILABLE model=%s connection=%s",
                                        model_name, connection_name)
             if measure_http and not instrument_chat_http_clients(chat):
                 llm_logger.warning("LLM_HTTP_METRICS_UNAVAILABLE model=%s connection=%s",
