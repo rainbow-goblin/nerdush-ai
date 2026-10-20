@@ -1,9 +1,8 @@
 """Bound Responses continuation to one question and verified append-only input.
 
-The SDK still prepares the complete request. Its HTTP hook can then replace
-only the JSON input with a verified suffix and a response ID. The original byte
-length is the measured counterfactual, not a prompt-text estimate. No transcript
-or response ID is written to logs or persisted by this controller.
+The OpenAI adapter plans a native SDK payload before serialization. HTTP hooks
+only measure a counterfactual with the same encoder; they never alter streams,
+headers or SDK-owned transports. Question history remains complete locally.
 """
 
 from __future__ import annotations
@@ -21,6 +20,8 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from nerdush.observability.llm_logging import current_model_call
 
 CONTINUATION_METADATA = "nerdush.response_continuation"
+CONTEXT_BODY_FIELDS = frozenset({"input", "messages", "previous_response_id", "conversation",
+    "store", "stream", "truncation", "model", "instructions", "tools", "tool_choice", "text", "response_format"})
 _question: ContextVar[ResponseContinuationState | None] = ContextVar(
     "nerdush_response_question", default=None)
 _active: ContextVar[_Call | None] = ContextVar("nerdush_response_call", default=None)
@@ -87,8 +88,7 @@ class _Call:
     message_hashes: tuple[str, ...]
     finished: bool = False
     snapshot: _Input | None = None
-    original_hash: str | None = None
-    replacement: bytes | None = None
+    full_payload: dict | None = None
     metadata: dict | None = None
     previous_used: bool = False
 
@@ -105,6 +105,7 @@ class ResponseContinuationState:
         self.active_runs: set[str] = set()
         self.failed_previous = False
         self.self_contained_replay = False
+        self.rejected_base = False
 
     def rebase(self, reason: str) -> None:
         """Discard the previous response before retrying or changing input."""
@@ -154,6 +155,7 @@ def prepare_continuation_fallback(error: Exception) -> bool:
         return False
     state.failed_previous = False
     state.self_contained_replay = True
+    state.rejected_base = True
     state.rebase("previous_response_rejected")
     return True
 
@@ -173,12 +175,6 @@ def _self_contained_items(items: list[dict]) -> list[dict]:
             continue
         replay.append({key: value for key, value in item.items() if key != "id"})
     return replay
-
-
-def _body_bytes(payload: dict) -> bytes:
-    """Serialize both full-replay and delta candidates with the same JSON encoder."""
-    return json.dumps(payload, ensure_ascii=False, allow_nan=False,
-                      separators=(",", ":")).encode("utf-8")
 
 
 class ResponseContinuationCallback(BaseCallbackHandler):
@@ -238,7 +234,7 @@ class ResponseContinuationCallback(BaseCallbackHandler):
             state.active_runs.discard(scope.run_id)
             scope.finished = True
             scope.messages = ()
-            scope.replacement = None
+            scope.full_payload = None
             _active.set(None)
 
     def on_llm_end(self, response, *, run_id, **kwargs) -> None:
@@ -293,57 +289,41 @@ def _delta(scope: _Call, snapshot: _Input, items: list) -> tuple[list | None, st
     return delta, None
 
 
-def _apply(request: Any, scope: _Call) -> None:
-    """Apply a prepared plan and publish content-free comparison metadata."""
-    if scope.replacement is not None:
-        # Let the prepared request's own implementation encode the bytes. The
-        # SDK may use HTTPX2 or a legacy HTTPX client; their stream base classes
-        # are incompatible even though both expose the same request API.
-        replacement = type(request)(request.method, request.url, content=scope.replacement)
-        request.stream = replacement.stream
-        request._content = scope.replacement
-        request.headers["content-length"] = str(len(scope.replacement))
-    request.extensions[CONTINUATION_METADATA] = dict(scope.metadata or {})
+def _input_text(item: dict) -> str | None:
+    """Recognize only plain user text, never opaque or multimodal references."""
+    if item.get("role") != "user":
+        return None
+    content = item.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list) and all(isinstance(block, dict) and block.get("type") == "input_text"
+                                         for block in content):
+        return "".join(block.get("text", "") for block in content)
+    return None
 
 
-def _request(request: Any) -> None:
-    """Shorten a complete, non-streaming Responses body only after all guards pass."""
+def plan_response_payload(payload: dict, *, endpoint: str, identity: str) -> dict:
+    """Return native SDK parameters after verifying complete local replay input."""
     scope = _active.get()
-    if scope is None or scope.finished or scope.state.closed or request.method != "POST":
-        return
-    if not request.url.path.rstrip("/").endswith("/responses"):
-        scope.state.rebase("endpoint_unsupported")
-        return
-    if CONTINUATION_METADATA in request.extensions:
-        return
-    original_body = None
-    original_headers, original_stream = request.headers.copy(), request.stream
+    if scope is None or scope.finished or scope.state.closed or _question.get() is not scope.state:
+        return payload
+    from .reference_context import current_reference_scope, REFERENCE_MARKER
+    original = payload
+    scope.full_payload = None
+    scope.snapshot = None
+    scope.previous_used = False
+    scope.metadata = {"full_body_bytes": None, "full_body_basis": "unavailable", "rebase_reason": None}
+    reason = None
     try:
-        body = request.content
-        original_body = body
-        digest = hashlib.sha256(body).hexdigest()
-        if scope.original_hash == digest and scope.metadata is not None:
-            # SDK retries replay the same plan against the same previous ID.
-            _apply(request, scope)
-            return
-        payload = json.loads(body)
-        if not isinstance(payload, dict):
-            scope.state.rebase("input_shape_unsupported")
-            return
-        scope.snapshot = None
-        scope.replacement = None
-        scope.original_hash = digest
-        scope.previous_used = False
-        external = bool(payload.get("previous_response_id") or payload.get("conversation"))
-        scope.metadata = {
-            "full_body_bytes": None if external else len(body),
-            "full_body_basis": "unavailable" if external else "prepared_before_continuation",
-            "rebase_reason": None,
-        }
-        reason = None
         items = payload.get("input")
-        if external:
+        if "input" not in payload:
+            reason = "endpoint_unsupported"
+        elif payload.get("previous_response_id") or payload.get("conversation"):
             reason = "external_continuation"
+        elif isinstance(payload.get("extra_body"), dict) and CONTEXT_BODY_FIELDS.intersection(payload["extra_body"]):
+            # The SDK applies extra JSON after adapter serialization. Never
+            # choose a lineage for caller-owned late context overrides.
+            reason = "extra_body_context_override"
         elif payload.get("store") is False:
             reason = "storage_disabled"
         elif payload.get("stream"):
@@ -354,60 +334,79 @@ def _request(request: Any) -> None:
             reason = "input_shape_unsupported"
         elif any(item.get("type") not in {None, "message", "function_call", "function_call_output", "reasoning"}
                  for item in items):
-            # Opaque hosted-tool/item references cannot be reconstructed by this
-            # controller if the provider's response state becomes unavailable.
             reason = "input_item_unsupported"
         else:
-            full_body = body
             if scope.state.self_contained_replay:
                 items = _self_contained_items(items)
                 payload = {**payload, "input": items}
-                full_body = _body_bytes(payload)
-                scope.replacement = full_body
-                scope.metadata.update(full_body_bytes=len(full_body),
-                                      full_body_basis="prepared_self_contained_replay")
+            scope.full_payload = payload
             snapshot = _Input(scope.identity, scope.message_hashes,
-                              tuple(_hash(item) for item in items),
-                              _hash({"url": str(request.url), "parameters": {
-                                  key: value for key, value in payload.items() if key != "input"}}))
+                tuple(_hash(item) for item in items), _hash({"url": endpoint, "parameters": {
+                    key: value for key, value in payload.items() if key != "input"}}))
             scope.snapshot = snapshot
             delta, reason = _delta(scope, snapshot, items)
             if delta is not None:
-                shortened = {**payload, "input": delta,
-                             "previous_response_id": scope.state.cursor.response_id}
-                replacement = _body_bytes(shortened)
-                if len(replacement) < len(full_body):
-                    scope.replacement = replacement
-                    scope.previous_used = True
-                else:
-                    reason = "no_byte_reduction"
+                payload = {**payload, "input": delta, "previous_response_id": scope.state.cursor.response_id}
+                scope.previous_used = True
+            else:
+                reference = current_reference_scope()
+                entry = reference.entries.get(identity) if reference else None
+                if entry and not scope.state.blocked:
+                    marked = [m for m in scope.messages if m.additional_kwargs.get("nerdush_context") == REFERENCE_MARKER]
+                    positions = [i for i, item in enumerate(items) if _input_text(item) == reference.context.content]
+                    if len(marked) == len(positions) == 1 and marked[0].content == reference.context.content:
+                        payload = {**payload, "input": [item for i, item in enumerate(items) if i != positions[0]],
+                                   "previous_response_id": entry["response_id"]}
+                        scope.previous_used = True
+                        reason = "reference_base"
         scope.metadata["rebase_reason"] = reason
-        if reason:
+        if reason and reason != "reference_base":
             scope.state.rebase(reason)
-        _apply(request, scope)
+        return payload
     except Exception:
-        # Fail closed even if committing a prepared replacement failed partway.
-        # The original prepared stream has not reached the transport yet.
-        if original_body is not None:
-            request.stream = original_stream
-            request._content = original_body
-            request.headers = original_headers
-        scope.metadata = {**(scope.metadata or {}),
-                          "rebase_reason": "continuation_preparation_failed"}
-        request.extensions[CONTINUATION_METADATA] = dict(scope.metadata)
+        scope.full_payload = None
         scope.snapshot = None
-        scope.replacement = None
         scope.previous_used = False
+        scope.metadata["rebase_reason"] = "continuation_preparation_failed"
         scope.state.rebase("continuation_preparation_failed")
+        return original
+
+
+def _request(request: Any) -> None:
+    """Attach content-free comparison metadata without modifying the request."""
+    scope = _active.get()
+    if (scope is None or scope.finished or scope.state.closed or _question.get() is not scope.state
+            or request.method != "POST"):
+        return
+    if not request.url.path.rstrip("/").endswith("/responses"):
+        scope.state.rebase("endpoint_unsupported")
+        return
+    if scope.metadata is None:
+        return
+    metadata = dict(scope.metadata)
+    try:
+        if scope.full_payload is not None:
+            counterfactual = {**json.loads(request.content), "input": scope.full_payload["input"]}
+            counterfactual.pop("previous_response_id", None)
+            full = type(request)(request.method, request.url, json=counterfactual)
+            metadata.update(full_body_bytes=len(full.content), full_body_basis=(
+                "native_sdk_self_contained_replay" if scope.state.self_contained_replay else "native_sdk_full_payload"))
+        else:
+            payload = json.loads(request.content)
+            if not payload.get("previous_response_id") and not payload.get("conversation"):
+                metadata.update(full_body_bytes=len(request.content), full_body_basis="sent_without_continuation")
+    except Exception:
+        pass
+    request.extensions[CONTINUATION_METADATA] = metadata
 
 
 async def _async_request(request: Any) -> None:
-    """Apply the same complete-body guard to asynchronous SDK requests."""
+    """Use the same read-only observer for asynchronous native SDK transports."""
     _request(request)
 
 
 def instrument_response_continuation_clients(model) -> bool:
-    """Register one hook before measurement without replacing SDK-owned clients."""
+    """Observe SDK-owned transports without replacing clients or request bytes."""
     attached = False
     for name, hook in (("root_client", _request), ("root_async_client", _async_request)):
         client = getattr(getattr(model, name, None), "_client", None)

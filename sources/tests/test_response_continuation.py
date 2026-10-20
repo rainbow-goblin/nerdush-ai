@@ -318,7 +318,7 @@ async def test_exact_sdk_full_body_comparison_and_multi_call_lineage(caplog):
     assert all(h["x-test-owner"] == "unchanged" for h in headers)
     assert comparisons[1]["full_body_bytes"] == len(captured[3])
     assert comparisons[1]["full_body_bytes"] > len(captured[1])
-    assert comparisons[1]["full_body_basis"] == "prepared_before_continuation"
+    assert comparisons[1]["full_body_basis"] == "native_sdk_full_payload"
     assert comparisons[1]["rebase_reason"] is None
     assert usage["http_requests"] == usage["http_full_baseline_requests"] == 4
     assert usage["http_continuation_requests"] == 2
@@ -492,7 +492,7 @@ async def test_pipeline_rejected_id_gets_one_full_replay(status, param, expected
     if expected:
         assert len(captured) == 4 and "previous_response_id" not in captured[2]
         assert metadata[2]["rebase_reason"] == "previous_response_rejected"
-        assert metadata[2]["full_body_basis"] == "prepared_self_contained_replay"
+        assert metadata[2]["full_body_basis"] == "native_sdk_self_contained_replay"
         assert captured[3]["previous_response_id"] == "resp_test_3"
         assert attempts == [1, 1, 2, 1]
     else:
@@ -693,20 +693,22 @@ async def test_named_output_still_rebases_when_provider_content_or_identity_chan
 
 
 @pytest.mark.asyncio
-async def test_serialized_assistant_name_cannot_be_ignored_as_local_metadata():
+async def test_serialized_assistant_name_cannot_be_ignored_as_local_metadata(monkeypatch):
     """Keep full input if a future adapter makes an assistant name provider-visible."""
     captured, reasons = [], []
 
-    async def serialize_name(request):
-        """Simulate an adapter revision that sends the local assistant name."""
-        payload = json.loads(request.content)
+    import langchain_openai.chat_models.base as adapter
+    original = adapter._construct_responses_api_payload
+
+    def serialize_name(*args, **kwargs):
+        """Simulate an adapter revision before native continuation planning."""
+        payload = original(*args, **kwargs)
         for item in payload.get("input", []):
             if item.get("role") == "assistant":
                 item["name"] = "provider-visible-agent"
-        body = json.dumps(payload).encode()
-        request.stream = httpx.ByteStream(body)
-        request._content = body
-        request.headers["content-length"] = str(len(body))
+        return payload
+
+    monkeypatch.setattr(adapter, "_construct_responses_api_payload", serialize_name)
 
     async def handle(request):
         """Observe that a provider-visible label survives complete transmission."""
@@ -716,7 +718,6 @@ async def test_serialized_assistant_name_cannot_be_ignored_as_local_metadata():
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
         model = _registry().chat("test", options={"http_async_client": client})
-        client.event_hooks["request"].insert(0, serialize_name)
         messages = _messages()
         with response_continuation_scope(enabled=True):
             first = await _invoke(model, messages, 1)
@@ -823,8 +824,8 @@ async def test_model_profile_switch_discards_previous_lineage():
 
 
 @pytest.mark.asyncio
-async def test_partial_rewrite_failure_restores_complete_sdk_request(monkeypatch):
-    """An internal controller failure cannot send half-modified input or length."""
+async def test_native_preparation_failure_preserves_complete_sdk_request(monkeypatch):
+    """A native planning failure cannot modify SDK streams or lose full input."""
     import nerdush.models.response_continuation as continuation
 
     captured, metadata = [], []
@@ -843,14 +844,12 @@ async def test_partial_rewrite_failure_restores_complete_sdk_request(monkeypatch
             first = await _invoke(model, messages, 1)
             _append(messages, first)
 
-            def broken_apply(request, scope):
-                """Fail after changing the stream, reproducing an incomplete commit."""
-                request.stream = httpx.ByteStream(b"broken partial replacement")
-                request._content = b"broken partial replacement"
-                raise RuntimeError("controller commit failed")
+            def broken_delta(*args, **kwargs):
+                """Fail before committing a native payload plan."""
+                raise RuntimeError("controller planning failed")
 
             with monkeypatch.context() as patch:
-                patch.setattr(continuation, "_apply", broken_apply)
+                patch.setattr(continuation, "_delta", broken_delta)
                 await _invoke(model, messages, 2)
             assert state.cursor is None
             with response_continuation_scope(enabled=False):

@@ -629,3 +629,25 @@ async def test_problem_report_preserves_partial_source_errors(runtime):
     assert "Socket read deadline for hosts" in rendered
 
 
+
+
+async def test_reference_context_is_portable_budgeted_and_excluded_from_transcript(runtime):
+    """Non-OpenAI models receive one reference, with compact tool metadata."""
+    agent, model, sessions, _ = runtime
+    model.query = True
+    await agent.respond("telegram:1:2:session", "RAM inventory", request_id="reference-turn")
+    reference = agent._reference_context()
+    for messages in model._seen:
+        references = [m for m in messages if m.additional_kwargs.get("nerdush_context") == "infrastructure_reference"]
+        assert len(references) == 1 and references[0].content == reference.content
+    description = agent.model_tools[0].description
+    assert "TYPED RECORD FIELDS" not in description
+    assert len(description) < 1000
+    assert reference.content.count("TYPED RECORD FIELDS") == 1
+    assert '"overview"' in reference.content
+    assert reference.content not in str(sessions.append_turn.await_args)
+    agent.settings.reference_context.mode = "catalogue"
+    catalogue_only = agent._reference_context()
+    assert '"overview"' not in catalogue_only.content
+    assert catalogue_only.map_hash != reference.map_hash
+    assert "TYPED RECORD FIELDS" in catalogue_only.content

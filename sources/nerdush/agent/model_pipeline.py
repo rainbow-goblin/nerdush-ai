@@ -19,6 +19,7 @@ from nerdush.observability import (
 )
 from nerdush.observability.llm_logging import model_call_context
 from nerdush.models.response_continuation import prepare_continuation_fallback
+from nerdush.models.reference_context import prepare_reference_base
 from nerdush.tool_runtime import current_tool_state, lookup_entry
 
 from .budget_middleware import ModelInputBudgetExceeded, ModelInputBudgetMiddleware
@@ -387,6 +388,7 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                                        attempt=provider_attempt) as measured,
                 ):
                     try:
+                        await prepare_reference_base(call_candidate.model)
                         response = sanitize_model_response(await handler(bound_request))
                     except StructuredOutputError as exc:
                         raw = getattr(exc, "ai_message", None)

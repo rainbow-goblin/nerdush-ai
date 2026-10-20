@@ -119,14 +119,13 @@ are instrumented once; active-call metadata remains task-local.
 - `previous_response_id_present` and its SHA-256 identify continuation without
   logging the actual provider ID. `continuation_mode` is `full`,
   `previous_response`, `conversation` or `unmeasured`.
-- `full_body_bytes` equals the observed body only when no response/conversation
-  continuation is present (`full_body_basis: sent_without_continuation`). The
-  optional scoped controller described below records the actual complete body
-  before shortening (`full_body_basis: prepared_before_continuation`). External
-  reference rejection uses a complete self-contained replay candidate, measured
-  as `prepared_self_contained_replay` before any further shortening. External
-  continuation without such a measurement still reports **null**. Do not infer
-  a reduction percentage from unknown comparison samples.
+- `full_body_bytes` equals the observed body when no continuation is present
+  (`full_body_basis: sent_without_continuation`). Native Responses planning can
+  also reconstruct the complete SDK payload with the prepared request's own JSON
+  encoder (`native_sdk_full_payload`, or `native_sdk_self_contained_replay` after
+  reference rejection). This comparison does not modify or send a second request.
+  External continuation without a known full payload reports **null**. Do not
+  infer a reduction percentage from unknown comparison samples.
 - `llm_http_response` adds the HTTP status and `response_headers_ms`. This is
   elapsed time to response headers, not complete model latency or time to first
   generated token. Existing `llm_end.duration_ms` measures the complete model call.
@@ -144,71 +143,92 @@ An absent or null provider cache-write counter remains unknown rather than being
 reported as a measured zero. Existing prompt-size counters describe logical
 LangChain input; they are not HTTP byte counts or a promise of lower token costs.
 
-## Scoped Responses continuation (1.1.34)
+## Native Responses continuation and reference bases (1.1.37)
 
-The feature is independent of diagnostic verbosity and disabled by default:
+The shipped operator configuration enables:
 
 ```yaml
 agent:
   response_continuation:
-    enabled: false
+    enabled: true
+  reference_context:
+    enabled: true
+    mode: catalogue_overview
+    redis_prefix: nerdush:response-base:v1
+    retention_seconds: 2592000
+    metadata_timeout_seconds: 2
+    creation_max_output_tokens: 256
+    creation_reasoning_effort: none
 ```
 
-Set `enabled: true` in the deployment's existing `config.yml` and restart through
-the normal deployment procedure for the comparison run. Keep HTTP metrics enabled
-to measure the result. Set it back to `false` for the control run. No provider
-IDs, conversation state or topology records are added to Redis or checkpoint data.
+`catalogue_overview` supplies the generated capability catalogue, existing query
+instructions and a navigation overview of the published topology2 generation.
+`catalogue` omits the overview for comparisons. Disable `reference_context` and
+restart to restore the previous catalogue-in-tool layout. Configuration is read
+at startup. `response_continuation` independently controls provider-side reuse;
+when it is disabled, the complete reference remains ordinary model input.
 
-Only OpenAI Responses calls inside E0's interactive model pipeline participate.
-Each question begins with a complete request. After a successful stored response,
-the next call can send `previous_response_id` and the new text tool outputs or
-user/repair messages. Bound tools, instructions, response schema, generation
-parameters and other request fields are still sent unchanged. Top-level API
-`instructions` must be supplied on every request; they are not inherited through
-the previous response ID. See the official
-[Responses migration guide](https://developers.openai.com/api/docs/guides/migrate-to-responses).
+The overview consumes canonical hosts and the existing SemanticView. It retains
+monitoring-only targets, directed placements with confidence, reported LLDP
+neighbors with identity-resolution status, exact NFS server/path/client/mount
+relationships, subnet membership origins, configured dependency ambiguity, and
+source coverage and observation times. Repeated paths, times and coverage shapes
+are represented once with explicit table columns and zero-based references.
+Collection time never replaces an unknown source time. This overview is not a
+full inventory or a live health result; query_infrastructure remains the source
+for detailed and current observations. No collector runs to create a reference.
 
-The controller checks the original message hashes, the complete serialized input
-prefix, the exact preceding assistant response, model/connection identity and all
-prepared body parameters.
-Only the local agent name added to the preceding assistant output after the
-model callback is excluded from that output comparison: the Responses adapter
-does not serialize message-level names. The complete earlier input prefix still
-uses its original hashes. If an adapter starts serializing an assistant name,
-the controller keeps complete input with `serialized_previous_output_unsupported`.
+OpenAI Responses lazily saves one base containing only this shared reference.
+It contains no user's question, personal history or tool results. New questions
+fork the same base ID with Nerdush-prepared history, the question and dynamic
+context. Later calls in that question continue its last successful response.
+Tools, instructions, response schema and model options still accompany requests.
+Top-level API instructions are not inherited from previous_response_id.
 
-A changed/shortened history, changed tools or options,
-unsupported message mapping, `store: false`, automatic server truncation or a
-streaming request stays complete and carries a `rebase_reason`. Concurrent model
-calls inside one question disable chaining for that question. Other providers,
-background summaries and consultations retain their existing behavior.
+The small acknowledgement uses the configured creation reasoning effort, independently
+of the question model's reasoning policy.
 
-A structured 400/404 error identifying the previous response allows one full
-model-request replay before the ordinary provider policy. It does not repeat
-deterministic tools. This replay removes optional provider item IDs and omits
-unencrypted reasoning references that cannot reconstruct unavailable hidden state;
-all text, function arguments and tool results remain. Independently replayable
-encrypted reasoning is preserved. Further calls in this question use that same
-self-contained full-input basis when comparing or rebasing. Opaque hosted-tool
-references are outside this feature. Other failures use the existing retry/fallback rules, and
-the next attempt starts from complete input. Each HTTP retry contributes its own
-actual and full-baseline bytes. Question exit, cancellation and failure clear the
-in-memory chain; a new question cannot reuse the previous question's provider ID.
+The session Redis connection stores only response ID, creation time and catalogue
+and map hashes. Keys isolate tenant, model/options, endpoint/connection and account
+identity; credentials are hashed and never stored. An in-process async lock
+coalesces concurrent creation. Retention is at most 30 days and metadata I/O has
+its own configured timeout. A matching unexpired entry can survive a process
+restart; changed content, graph generation, account or model creates another base.
+The resident graph remains authoritative and is never stored in Redis by this
+feature. Retention of a response does not guarantee a prompt-cache hit.
 
-`full_body_bytes` is the length of the complete request already serialized by the
-SDK, captured before shortening. After reference rejection, it is the length of
-the fully serialized self-contained replay candidate, using the same encoder as
-the prepared replay/delta. `http_body_bytes` is the prepared body submitted to
-the client, subject to the transport qualification above. The
-comparison does not issue a second model request or store either body. Client
-pooling, transport, proxy/TLS/authentication, timeout and retry settings are kept;
-only the selected input, previous response ID and Content-Length change.
-Replacement streams are encoded by the prepared request's own implementation,
-supporting both native HTTPX2 and explicitly supplied legacy HTTPX clients.
+Native SDK payload construction verifies append-only message/item prefixes, the
+exact preceding response, model identity and request parameters. The adapter
+sets input and previous_response_id before OpenAI SDK serialization. HTTP hooks
+only observe bytes and attach comparison metadata; they never replace streams,
+headers, clients, authentication, pooling or transport policy. Unsupported input,
+streaming, store=false, server truncation or caller-owned continuation stays full.
+Other providers receive the complete ordinary reference message through their
+existing adapters. Concurrent model calls inside a question disable chaining.
 
-Compare measured complete and prepared bytes, reporting response coverage and
-failed/retry attempts alongside `rebase_reason` counts. A complete successful
-run is required before treating that reduction as effective traffic savings.
-Evaluate provider token/cache usage, latency, errors
-and answer correctness separately. Reducing body bytes is not a guarantee of
-lower billed input-token usage; provider-managed history remains model context.
+A structured 400/404 error identifying a rejected previous response permits one
+bounded model-request recovery. The rejected base metadata is invalidated only
+if its ID still matches; a concurrent replacement survives. A fresh base is
+created when possible and the current question is replayed with its already
+collected tool results. If base creation is unavailable, complete inline input
+remains usable. Recovery never reruns deterministic tools. Optional expired item
+IDs and unreconstructable unencrypted reasoning references are removed; encrypted
+reasoning, messages, tool arguments and results are retained. Normal failures
+keep the existing provider retry/fallback policy.
+
+The complete reference stays in local logical messages and is included in
+segment preparation and every model-input check even when absent from HTTP.
+A conservative allowance covers the saved base's acknowledgement/reasoning.
+Derived reference data is excluded from canonical transcripts and checkpoints;
+existing segmentation, archive retrieval and session lifecycle are unchanged.
+
+`response_base` events report created/reuse/reuse_after_restart/rebuild and content
+hashes/bytes, never raw provider IDs or graph values. Base creation uses the
+normal model and HTTP callbacks with reference_base=1, so its tokens and requests
+are included in chat/session usage. Logical prompt bytes, prepared HTTP bytes,
+provider input/cache-write/cache-read usage and complete model latency remain
+separate measurements. Smaller request bodies do not make stored input free.
+
+Release CI validates local transport and pipeline contracts. Live provider
+acceptance, cache savings, latency and answer quality require a separately
+requested deployment and test run.

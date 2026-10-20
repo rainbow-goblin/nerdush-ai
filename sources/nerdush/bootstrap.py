@@ -184,6 +184,7 @@ def build_container(settings: Settings) -> Container:
     )
     tools.append(register_infrastructure_tool(
         infrastructure_service, tool_logging=settings.logging.tools,
+        include_catalogue=not settings.agent.reference_context.enabled,
         tool_cache=settings.agent.tool_cache,
         tool_result_encoding=settings.agent.tool_result_encoding,
         standard=settings.agent.interface_standard,

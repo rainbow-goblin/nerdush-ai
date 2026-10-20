@@ -209,6 +209,7 @@ class E0Nodes:
 
     async def _prepare_prompt_node(self, state: dict) -> dict:
         level, candidates, system_prompt = self._execution_policy(state)
+        reference = self._reference_context()
         decision = dict(state.get("route_decision", {}))
         decision["profile"] = level
         decision["policy"] = {**decision.get("policy", {}), "profile": level}
@@ -297,10 +298,11 @@ class E0Nodes:
         ]
         budget = calculate_input_budget(
             self.conversation_segments,
-            system_prompt=system_prompt,
+            system_prompt=system_prompt + ("\n" + reference.content if reference else ""),
             tools=self._response_tools(state),
             model_context_length=min(self._candidate_context(c) for c in candidates),
             max_output_tokens=options.get("max_tokens"),
+            reference_overhead_tokens=reference.reserved_output_tokens if reference else 0,
         )
         messages = [
             *state.get("messages", []),
@@ -328,6 +330,7 @@ class E0Nodes:
             messages[-1] = messages[-1].model_copy(update={
                 "id": SessionRepository.message_ids(state["thread_id"], state["request_id"])[0]})
         prepared_messages = [
+            *([reference.message()] if reference else []),
             *([HumanMessage(content=catalog, additional_kwargs={
                 "derived_context": True, "nerdush_context": "continuity_capsule"})] if catalog else []),
             *messages,
@@ -343,11 +346,14 @@ class E0Nodes:
             )
             if text
         )
+        if reference:
+            components.append(prompt_component("infrastructure_reference", reference.content, kind="reference_context"))
         return {
             "prepared_messages": prepared_messages,
             "route_decision": decision,
             "segment_rolled_over": rolled,
             "response_plan": {
+                "reference_context": reference,
                 "base_options": options,
                 "execution_level": level,
                 "prompt_components": components,
@@ -356,7 +362,13 @@ class E0Nodes:
 
     async def _respond_node(self, state: dict) -> dict:
         """Keep provider continuation inside this question's model/repair cycle."""
-        with response_continuation_scope(enabled=self.settings.response_continuation.enabled):
+        from nerdush.models.reference_context import reference_context_scope
+        # Keep the exact budgeted snapshot if a refresh intervenes between nodes.
+        reference = state.get("response_plan", {}).get("reference_context")
+        runtime = await self._runtime_context(state["thread_id"]) if reference else None
+        with (response_continuation_scope(enabled=self.settings.response_continuation.enabled),
+              reference_context_scope(reference, getattr(self, "response_bases", None),
+                                      runtime.tenant_id if runtime else "")):
             return await self._respond_with_continuation(state)
 
     async def _respond_with_continuation(self, state: dict) -> dict:
@@ -373,7 +385,9 @@ class E0Nodes:
 
         record_prefix(
             prefix_hash=hashlib.sha256(
-                (system_prompt + self.schema_hash).encode()
+                (system_prompt + self.schema_hash + (
+                    state["response_plan"]["reference_context"].content
+                    if state["response_plan"].get("reference_context") else "")).encode()
             ).hexdigest(),
             message_count=len(messages) + 1,
         )

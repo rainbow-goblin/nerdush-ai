@@ -125,6 +125,18 @@ class AgentService(E0Nodes):
         self._tools_by_name = {tool.name: tool for tool in self.tools}
         self.topology2, self.query_service = topology2, query_service
         self.infrastructure_service = infrastructure_service
+        from nerdush.models.reference_context import ResponseBaseRepository
+        self.response_bases = ResponseBaseRepository(
+            getattr(sessions, "redis", None), settings.reference_context,
+            logging_enabled=getattr(getattr(models, "llm_logging", None), "enabled", True))
+        self._reference_cache = None
+        if settings.reference_context.enabled:
+            # The reference is a normal message for every provider. Keeping the
+            # same catalogue in tool metadata would count and send it twice.
+            for index, tool in enumerate(self.model_tools):
+                if tool.name == "query_infrastructure":
+                    self.model_tools[index] = tool.model_copy(update={
+                        "description": settings.reference_context.tool_description})
         self.standard = settings.interface_standard
         from nerdush.memory.selections import SelectionArchive
         self.selection_archive = SelectionArchive(settings.topology2_query, getattr(sessions, "redis", None))
@@ -517,6 +529,43 @@ class AgentService(E0Nodes):
                 ],
             )
         return self._agents[cache_key]
+
+    def _reference_context(self):
+        """Render catalogue and overview once per published graph/index bundle."""
+        from nerdush.infrastructure_query.capabilities import compact_index
+        from nerdush.models.reference_context import ReferenceContext, digest
+        from nerdush.topology2.context_map import overview
+        from nerdush.topology2.cypher_graph import GraphSchema
+        policy = self.settings.reference_context
+        if not policy.enabled:
+            return None
+        resident = (self.topology2.capture() if policy.mode == "catalogue_overview"
+                    and getattr(self.topology2, "ready", False) else None)
+        query_instructions = self.settings.e0_declaration.tools["query_infrastructure"].description
+        creation_policy = (policy.creation_instructions, policy.creation_reasoning_effort, policy.creation_max_output_tokens)
+        key = (resident.generation if resident else None, resident.collected_at if resident else None,
+               getattr(resident.snapshot.indexes, "build_id", None) if resident else None,
+               policy.mode, policy.instructions, query_instructions, creation_policy)
+        if self._reference_cache and self._reference_cache[0] == key:
+            return self._reference_cache[1]
+        service = self.infrastructure_service
+        catalogue = (compact_index(service, GraphSchema(service.graph.schema))
+                     if service is not None and getattr(service, "graph", None) is not None else "")
+        topology = (overview(resident) if resident else {"metadata": {
+            "format": "nerdush-topology-overview-v1", "status": "unavailable",
+            "coverage": "unknown", "collected_at": None,
+            "reason": "Resident graph is not published; use query_infrastructure for available sources and saved selections."}}
+            if policy.mode == "catalogue_overview" else None)
+        map_text = json.dumps(topology, ensure_ascii=False, sort_keys=True, separators=(",", ":")) if topology else ""
+        content = policy.instructions + "\n" + json.dumps(
+            {"catalogue": catalogue, "query_instructions": query_instructions,
+             **({"overview": topology} if topology else {})},
+            ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        reference = ReferenceContext(content, digest(policy.instructions + "\n" + catalogue + "\n" + query_instructions
+                                     + json.dumps(creation_policy)), digest(map_text),
+                                     policy.creation_max_output_tokens + self.conversation_segments.per_message_overhead_tokens)
+        self._reference_cache = key, reference
+        return reference
 
     def _response_language_block(self, state: AgentState) -> str:
         """Render the configured default-language context for this message.

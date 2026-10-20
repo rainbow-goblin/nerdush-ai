@@ -17,6 +17,7 @@ def register_infrastructure_tool(
     service, *, tool_logging, tool_result_encoding,
     standard: InterfaceStandard, declaration: InfrastructureDeclaration,
     tool_cache: ToolCacheSettings | None = None,
+    include_catalogue: bool = True,
 ):
     """Expose one shared data service, keeping schema declarations out of Python."""
     arguments = standard.tool_arguments("query_infrastructure", declaration)
@@ -36,7 +37,7 @@ def register_infrastructure_tool(
         )
 
     catalogue = ""
-    if service is not None and getattr(service, "graph", None) is not None:
+    if include_catalogue and service is not None and getattr(service, "graph", None) is not None:
         from nerdush.infrastructure_query.capabilities import compact_index
         catalogue = "\n\n" + compact_index(service, GraphSchema(service.graph.schema))
     return StructuredTool.from_function(
