@@ -236,6 +236,110 @@ class Declaration:
         self._check_indexing()
         self.identity = deepcopy(document.get("identity") or {})
         self._check_identity()
+        self.storage_links = deepcopy(document.get("storage_links") or [])
+        self._check_storage_links()
+
+    def _storage_path(self, kind: str, path: str) -> tuple[str, dict]:
+        """Resolve declared record fields only; references cannot execute Live."""
+        if not isinstance(path, str) or not path or any(not p or p.startswith("_") for p in path.split(".")):
+            raise SchemaError("storage reference needs a non-private field path")
+        for index, name in enumerate(path.split(".")):
+            spec = self.kinds.get(kind, {}).get("fields", {}).get(name)
+            if spec is None:
+                raise SchemaError(f"storage reference: {kind}.{name} is not declared")
+            if index == len(path.split(".")) - 1:
+                return kind, spec
+            kind = spec["type"]
+            if kind not in self.kinds:
+                raise SchemaError("storage reference cannot traverse an unbound collection or scalar")
+
+    def _check_storage_links(self) -> None:
+        """Validate lossless aliases, endpoint contexts and acyclic dependencies."""
+        edges, kind_edges = {}, {}
+        text_types = {"str", "text", "enum", "mac", "ip", "ipv4", "ipv6", "path", "iso8601"}
+        for name, kind in self.kinds.items():
+            policy = kind.get("storage_aliases")
+            if policy is None:
+                continue
+            if (not isinstance(policy, dict) or set(policy) != {"target", "fields"}
+                    or not isinstance(policy["target"], str)
+                    or policy["target"] not in self.kinds or not isinstance(policy["fields"], dict)
+                    or not policy["fields"] or kind.get("construction", {}).get("mutable", False)):
+                raise SchemaError(f"{name}: invalid storage_aliases")
+            for field, path in policy["fields"].items():
+                source = kind["fields"].get(field)
+                target_owner, target = self._storage_path(policy["target"], path)
+                if self.kinds[target_owner].get("construction", {}).get("mutable", False):
+                    raise SchemaError(f"{name}.{field}: storage alias needs an immutable field owner")
+                if source is None or (source["type"] != target["type"]
+                                     and not {source["type"], target["type"]} <= text_types):
+                    raise SchemaError(f"{name}.{field}: incompatible storage alias type")
+                if source.get("python_name", field) != field:
+                    raise SchemaError(f"{name}.{field}: storage alias requires its declared Python name")
+                if source.get("unit") and target.get("unit") and source["unit"] != target["unit"]:
+                    raise SchemaError(f"{name}.{field}: storage alias cannot change unit")
+                edges[(name, field)] = (target_owner, path.split(".")[-1])
+                kind_edges.setdefault(name, set()).add(target_owner)
+                source["storage_alias_of"] = policy["target"] + "." + path
+                source["storage_alias_conditional"] = True
+        for start in edges:
+            visited, node = set(), start
+            while node in edges:
+                if node in visited:
+                    raise SchemaError("cyclic storage aliases")
+                visited.add(node)
+                node = edges[node]
+        finished, active = set(), set()
+
+        def visit(kind):
+            if kind in active:
+                raise SchemaError("cyclic storage alias record dependencies")
+            if kind in finished:
+                return
+            active.add(kind)
+            for target in kind_edges.get(kind, ()):
+                visit(target)
+            active.remove(kind)
+            finished.add(kind)
+
+        for kind in kind_edges:
+            visit(kind)
+        if not isinstance(self.storage_links, list):
+            raise SchemaError("storage_links must be a list")
+        endpoints_seen = set()
+        for rule in self.storage_links:
+            if not isinstance(rule, dict) or set(rule) != {"owners", "source", "target", "identity"}:
+                raise SchemaError("invalid storage link rule")
+            if not isinstance(rule["owners"], str) or "." in rule["owners"]:
+                raise SchemaError("storage link owners must be a root collection")
+            if not isinstance(rule["source"], str):
+                raise SchemaError("storage link source must be a declared path")
+            endpoint = rule["owners"], rule["source"]
+            if endpoint in endpoints_seen:
+                raise SchemaError("multiple storage bindings for one source collection")
+            endpoints_seen.add(endpoint)
+            _, owners = self._storage_path("Snapshot", rule["owners"])
+            match = re.fullmatch(r"map\[str -> (\w+)\]", owners["type"])
+            if match is None:
+                raise SchemaError("storage link owners must be a declared record map")
+            owner = match[1]
+            endpoints = []
+            for side in ("source", "target"):
+                _, spec = self._storage_path(owner, rule[side])
+                match = re.fullmatch(r"map\[str -> (\w+)\]", spec["type"])
+                if match is None:
+                    raise SchemaError("storage link endpoints must be owner-local record maps")
+                endpoints.append(match[1])
+            source, target = endpoints
+            if self.kinds[source].get("storage_aliases", {}).get("target") != target:
+                raise SchemaError("storage link target does not match the declared aliases")
+            if (not isinstance(rule["identity"], list) or not rule["identity"]
+                    or any(not isinstance(field, str) for field in rule["identity"])
+                    or len(set(rule["identity"])) != len(rule["identity"])):
+                raise SchemaError("storage link needs explicit identity context fields")
+            for field in rule["identity"]:
+                if field not in self.kinds[source]["fields"] or field not in self.kinds[target]["fields"]:
+                    raise SchemaError("storage link identity field is not declared on both endpoints")
 
     def _check_normalization(self) -> None:
         """Reject malformed or executable source rules before a pass starts."""

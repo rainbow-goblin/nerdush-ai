@@ -130,7 +130,7 @@ def test_dump_captures_the_same_resident_generation_without_reading_sources(repo
         assert manifest["collected_at"] == resident.collected_at
         assert "comparison" not in manifest and "summary" in manifest
         with ZipFile(output) as archive:
-            assert json.loads(archive.read("graph2.json")) == as_tree(repo.snapshot)
+            assert json.loads(archive.read("graph2.json")) == as_tree(repo.snapshot, compact=True)
     assert len(calls) == 1
 
 

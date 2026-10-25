@@ -233,9 +233,10 @@ def test_lldp_collection_is_independent_of_branch_order_and_dump_uses_current_fo
     output = io.BytesIO()
     write_graph2_dump(result, None, output)
     with ZipFile(output) as archive:
-        assert json.loads(archive.read("manifest.json"))["format_version"] == 8
+        assert json.loads(archive.read("manifest.json"))["format_version"] == 9
         exported = json.loads(archive.read("graph2.json"))["root"]["hosts"][host.asset]
-    assert to_mapping(from_mapping(Host, exported)) == exported
+    restored = from_mapping(Host, exported)
+    assert to_mapping(restored, compact=True) == exported
 
 
 def test_collectors_do_not_mutate_source_observations():

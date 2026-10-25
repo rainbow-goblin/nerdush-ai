@@ -22,14 +22,14 @@ if TYPE_CHECKING:
     from .repository import ResidentGraph
 
 
-def as_tree(snapshot: Snapshot, declaration: Declaration | None = None) -> dict[str, Any]:
+def as_tree(snapshot: Snapshot, declaration: Declaration | None = None, *, compact: bool = False) -> dict[str, Any]:
     """Serialize observed branches without omitting required empty collections."""
 
     semantic = getattr(snapshot, "semantic", None)
     return {
         "derived": {"configured_relations": {key: asdict(value) for key, value in semantic.configured_relations.items()}} if semantic else {},
         "root": {
-            "hosts": {asset: to_mapping(host, declaration) for asset, host in snapshot.hosts.items()},
+            "hosts": {asset: to_mapping(host, declaration, compact=compact) for asset, host in snapshot.hosts.items()},
             "monitoring_targets": {
                 name: to_mapping(target, declaration) for name, target in snapshot.monitoring_targets.items()
             },
@@ -182,7 +182,7 @@ def write_graph2_dump(
         raise ValueError("resident metadata belongs to another graph")
 
     manifest = {
-        "format_version": 8,
+        "format_version": 9,
         "generated_at": f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
         "version": __version__,
         "hosts": len(snapshot.hosts),
@@ -201,7 +201,7 @@ def write_graph2_dump(
     with ZipFile(output, "w", ZIP_DEFLATED) as archive:
         for name, payload in (
             ("manifest.json", manifest),
-            ("graph2.json", as_tree(snapshot, declaration)),
+            ("graph2.json", as_tree(snapshot, declaration, compact=True)),
             ("runs.json", runs_report(snapshot, declaration)),
         ):
             buffer = io.StringIO()

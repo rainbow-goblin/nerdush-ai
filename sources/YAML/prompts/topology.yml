@@ -11,6 +11,9 @@ prompt:
     - Expand typed collections with UNWIND or HAS_<FIELD> relationships. Use MATCH, OPTIONAL MATCH, WHERE, WITH, RETURN,
       DISTINCT, aggregation, ORDER BY, SKIP/LIMIT, UNION, CALL subqueries and EXISTS. Source observation age is independent
       of graph publication time.
+    - Declared storage aliases preserve historical field paths and ordinary value types. Query them normally; internal
+      references are resolved by the graph. Conditional aliases retain independent conflicting observations. An alias is
+      not an additional entity or independent evidence; physical, logical and per-family characteristics remain distinct.
     - CALL topology.result($ref) YIELD row reads a complete retained selection for further computation. Reuse an already
       suitable result_ref for presentation; preview is not the full input. No write clauses, APOC or arbitrary procedures.
   - heading: Semantic projections
