@@ -172,3 +172,15 @@ def test_malformed_interface_collection_retains_physical_port_coverage(standard,
     assert not observations["network"].complete
     assert not observations["hardware.ports"].complete
 
+
+
+@pytest.mark.parametrize("label_field", ["port_description", "neighbor_port_label"])
+def test_source_port_description_is_distinct_from_device_description(declaration, label_field):
+    row = {"local_port": "eth0", "neighbor_name": "switch", "neighbor_port": "519",
+           label_field: "Compute VLANs", "system_description": "Juniper JUNOS device"}
+    fragment = host_lldp(None, {}, CAPTURED, declaration=declaration,
+        interfaces={"eth0": {"name": "eth0"}}, rows=[row])
+    neighbor = from_mapping(LldpNeighbor, fragment.value['interfaces']['eth0']['lldp_neighbors'][0])
+    assert neighbor.port_label == "Compute VLANs"
+    assert neighbor.system_description == "Juniper JUNOS device"
+    assert neighbor.port == "519"

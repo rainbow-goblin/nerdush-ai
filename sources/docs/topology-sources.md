@@ -255,3 +255,27 @@ Original observation times survive capture and queries. Expired scan observation
 stop resolving assets unless independent inventory evidence owns the locator.
 Scan validity is the fast cache lifetime, separate from DNS RR TTL. The Ansible
 DNS projection preserves nameservers and search domains alongside interfaces.
+
+## LLDP endpoint resolution (1.1.38)
+
+Checkmk `port_description` and adapter `neighbor_port_label` populate the
+canonical neighbor `port_label`; `system_description` remains device text.
+The existing generation identity postings resolve host names, management IPs,
+chassis MACs and complete unicast port MACs. Unknown advertised product names
+supply no identity. Known conflicting identifiers and duplicate candidates stay
+unresolved. Original observations remain unchanged on the directed LLDP edge.
+
+A numeric remote ID requires an exact index candidate (including an explicitly
+parented logical interface) and unique reciprocal host/endpoint evidence. Reverse
+confirmation can use a NIC MAC even when its advertised system is a product name.
+Multiple logical interfaces sharing a MAC collapse only through explicit parent
+chains to one physical interface; missing parents, cycles and multiple roots
+remain ambiguous. Query wrappers and identity lookups reuse the pinned generation;
+no collector is invoked. `SemanticLink.resolved` still means host resolution,
+whereas a `Port -[:LLDP]-> Port` edge proves a unique pair of port endpoints.
+
+After a user correction the answer instructions require checking retained field
+semantics and selection suitability, then acquiring only missing resident fields.
+The answer validator remains structural; it does not decide semantic labels.
+Deterministic regressions cover collection, identity, query and saved-result
+rendering; these do not establish live model adherence to the revised prompt.

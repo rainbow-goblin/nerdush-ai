@@ -1,4 +1,4 @@
-"""Allocate graph-local asset keys and select the observed physical MAC fallback.
+"""Allocate graph-local asset keys and resolve observed LLDP identity evidence.
 
 UUID and serial priority belongs to host registration. This module only chooses
 which physical MAC may be used when those anchors are unavailable. Selection is
@@ -135,3 +135,42 @@ def select_identity_port(
         return (preference, *(fields[field] for field in order), port.name)
 
     return min(candidates, key=rank) if candidates else None
+
+
+def lldp_assets(observation, references, snapshot):
+    """Intersect known LLDP locators in the existing generation identity index.
+
+    Unknown advertised names (including NIC product names) supply no identity.
+    A port MAC is also a host locator, but only a complete unicast MAC qualifies;
+    interface names and bare numbers never enter the host-name namespace.
+    Known conflicting locators deliberately produce no candidate.
+    """
+    from .query_common import member
+    from .dns_enrichment import reference_is_current
+
+    evidence = []
+    for field, namespace in (("system", "by_name"), ("management_address", "by_ip"),
+                             ("chassis_id", "by_mac"), ("port", "by_mac")):
+        value = member(observation, field)
+        if namespace == "by_mac":
+            value = normalize_mac(value)
+        if not value:
+            continue
+        key = str(value).strip().casefold().rstrip(".")
+        registry = references.get(namespace, {})
+        matches = set(registry.get(key, ()))
+        # The canonical reverse index includes every case variant. An exact
+        # namespace hit must not hide another host posted as e.g. SWITCH/ switch.
+        canonical = snapshot.by_reference.get(key, set())
+        if snapshot.indexes is None or not canonical.issubset(matches):
+            for reference, assets in registry.items():
+                if str(reference).casefold().rstrip(".") == key:
+                    matches.update(assets)
+        if matches:
+            # Expired DNS/discovery-only locators cannot override retained IDs.
+            matches = {asset for asset in matches if asset in snapshot.hosts and
+                reference_is_current(snapshot.hosts[asset], key,
+                    snapshot.connection_targets.get(asset, {}).get("address"))}
+            if matches:
+                evidence.append(matches)
+    return set.intersection(*evidence) if evidence else set()

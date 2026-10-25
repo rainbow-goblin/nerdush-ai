@@ -203,7 +203,7 @@ def host_lldp(inventory: Any, ports: dict[str, Any], observed_at: str, asset: st
                 neighbour[field] = raw
             elif isinstance(raw, str) and raw.isdecimal():
                 neighbour[field] = int(raw)
-        label = clean(row.get("neighbor_port_label"))
+        label = clean(row.get("neighbor_port_label")) or clean(row.get("port_description"))
         if label:
             neighbour["port_label"] = label
         system = clean(row.get("neighbor_name"))
