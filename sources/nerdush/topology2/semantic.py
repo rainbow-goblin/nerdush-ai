@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .configuration_relations import ConfiguredRelation
+from .field_references import bind_fields
+from .records import SemanticHost, SemanticGpu
 
 
 def _get(value: Any, name: str, default=None):
@@ -131,39 +133,6 @@ def classify_gpu(record: Any) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class SemanticHost:
-    asset: str
-    host: str
-    aliases: tuple[str, ...] = ()
-    platform: str = ""
-    machine_type: str = ""
-    device_type: str = ""
-    checkmk_address: str = ""
-    checkmk_groups: tuple[str, ...] = ()
-    checkmk_parents: tuple[str, ...] = ()
-    criticality: str = ""
-    canonical_vendor: str = ""
-    canonical_os: str = ""
-    os_release: str = ""
-    os_major: int | None = None
-    hardware_model: str = ""
-    hardware_serial: str = ""
-    cpu_model: str = ""
-    canonical_cpu_model: str = ""
-    cpu_family: str = ""
-    reported_logical_cpus: int | None = None
-    physical_cores: int | None = None
-    logical_threads: int | None = None
-    hypervisor: bool = False
-    installed_memory_bytes: int | None = None
-    usable_memory_bytes: int | None = None
-    compute_gpus: int = 0
-    integrated_gpus: int = 0
-    bmc_displays: int = 0
-    virtual_displays: int = 0
-
-
-@dataclass(frozen=True, slots=True)
 class SemanticStorageFact:
     host: str
     kind: str
@@ -188,15 +157,6 @@ class SemanticNfsExport:
     host: str
     path: str
     evidence: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class SemanticGpu:
-    host: str
-    pci_address: str
-    vendor: str
-    model: str
-    component_class: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,6 +292,9 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
     """Derive domain facts once from one complete normalized snapshot."""
     from .indexes import check_cancel
 
+    factory = getattr(type(snapshot), "_FACTORY", None)
+    profile_type = factory.classes.get("SemanticHost", SemanticHost) if factory else SemanticHost
+    gpu_type = factory.classes.get("SemanticGpu", SemanticGpu) if factory else SemanticGpu
     hosts, canonical_names = _host_names(snapshot)
     hosts_by_name = {_text(_get(host, "name")): host for host in hosts.values()}
     profiles: dict[str, SemanticHost] = {}
@@ -415,8 +378,9 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             if component_class in counts:
                 counts[component_class] += 1
             pci = _text(_get(gpu, "pci_address")) or _text(key)
-            gpus[f"{name}|{pci}"] = SemanticGpu(name, pci, _text(_get(gpu, "vendor")),
-                                                 _text(_get(gpu, "model")), component_class)
+            gpus[f"{name}|{pci}"] = bind_fields(gpu_type(
+                host=name, pci_address=pci, vendor=_text(_get(gpu, "vendor")),
+                model=_text(_get(gpu, "model")), component_class=component_class), gpu)
             base = f"hardware.gpus.{key}"
             retain("gpus", f"{name}|{pci}", local_paths(name, base), {
                 "vendor": local_paths(name, base + ".vendor"),
@@ -426,7 +390,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
         aliases = tuple(dict.fromkeys(_text(value) for value in _values(_get(host, "aliases", ())) if _text(value)))
         groups = tuple(dict.fromkeys(_text(value) for value in _values(_get(host, "checkmk_groups", ())) if _text(value)))
         parents = tuple(dict.fromkeys(_text(value) for value in _values(_get(host, "checkmk_parents", ())) if _text(value)))
-        profiles[name] = SemanticHost(
+        profiles[name] = bind_fields(profile_type(
             asset=asset, host=name, aliases=aliases, platform=_text(_get(host, "platform")),
             machine_type=_text(_get(host, "machine_type")), device_type=_text(_get(host, "device_type")),
             checkmk_address=_text(_get(host, "checkmk_address")), checkmk_groups=groups,
@@ -442,7 +406,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             installed_memory_bytes=installed, usable_memory_bytes=_get(memory, "usable_bytes"),
             compute_gpus=counts["compute_gpu"], integrated_gpus=counts["integrated_gpu"],
             bmc_displays=counts["bmc_display"], virtual_displays=counts["virtual_display"],
-        )
+        ), host)
         dimensions = {key: local_paths(name, key) for key in (
             "asset", "aliases", "platform", "machine_type", "device_type", "checkmk_address",
             "checkmk_groups", "checkmk_parents", "criticality")}

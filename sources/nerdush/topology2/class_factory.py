@@ -22,6 +22,7 @@ from .record_behaviors import (HostLiveProperties, ServiceLiveProperties,
                                ComponentLiveProperties, CpuInventoryProperties, SnapshotOperations)
 from .metrics import ComponentObservation, PerformanceProperties
 from .schema import Declaration, SchemaError, load_declaration
+from .field_references import ReferenceFields
 
 _SCALARS = {name: str for name in (
     "str", "text", "enum", "mac", "ipv4", "ipv6", "cidr", "ip",
@@ -42,6 +43,8 @@ class ClassFactory:
     def __init__(self, kinds: dict[str, dict]) -> None:
         """Create class shells, then bind resolved annotations and write paths."""
         self.kinds = kinds
+        self.storage_links = []
+        self.storage_owners = {}
         self.classes: dict[str, type] = {}
         self.branch_types: dict[str, type] = {}
         self.keyed_branches: set[str] = set()
@@ -75,12 +78,21 @@ class ClassFactory:
                     raise SchemaError(f"{name}.{key}: duplicate Python field name")
                 aliases[key] = attribute
                 declared.append((attribute, Any, self._default(spec)))
+            storage = kind.get("storage_aliases", {}).get("fields", {})
+            groups = tuple(dict.fromkeys(tuple(path.split(".")[:-1]) for path in storage.values()))
+            bases = ((ReferenceFields,) if storage else ()) + ((_BEHAVIORS[behavior],) if behavior else ())
             cls = make_dataclass(
-                name, declared, bases=(_BEHAVIORS[behavior],) if behavior else (),
+                name, declared, bases=bases,
                 namespace={"__module__": "nerdush.topology2.records",
                            "__doc__": kind.get("description", ""),
                            "_ALIASES": {k: v for k, v in aliases.items() if k != v},
-                           "_FACTORY": self, "__post_init__": self._post_init},
+                           "_FACTORY": self, "__post_init__": self._post_init,
+                           "_STORAGE_GROUPS": groups,
+                           "_STORAGE_ALIASES": {
+                               aliases[key]: (1 << index, (groups.index(tuple(path.split(".")[:-1])), path.split(".")[-1]))
+                               for index, (key, path) in enumerate(storage.items())},
+                           **({"__getstate__": ReferenceFields.__getstate__,
+                               "__setstate__": ReferenceFields.__setstate__} if storage else {})},
                 frozen=not policy.get("mutable", False), slots=True,
                 kw_only=policy.get("keyword_only", True),
             )
@@ -163,6 +175,9 @@ class ClassFactory:
     @staticmethod
     def _post_init(record) -> None:
         """Preserve schema-declared relational checks for constructed records."""
+        if isinstance(record, ReferenceFields):
+            object.__setattr__(record, "_storage_target", None)
+            object.__setattr__(record, "_storage_mask", 0)
         factory = type(record)._FACTORY
         kind = factory.kinds[type(record).__name__]
         aliases = getattr(type(record), "_ALIASES", {})
@@ -216,10 +231,15 @@ class ClassFactory:
 
 
 @lru_cache(maxsize=16)
-def _compile(kinds_json: str, aliases_json: str = "{}") -> ClassFactory:
+def _compile(kinds_json: str, aliases_json: str = "{}", links_json: str = "[]") -> ClassFactory:
     """Share classes across separately loaded identical declarations."""
     factory = ClassFactory(json.loads(kinds_json))
     factory.query_aliases = json.loads(aliases_json)
+    factory.storage_links = json.loads(links_json)
+    for rule in factory.storage_links:
+        _, spec = factory.field_at(rule["owners"], root="Snapshot")
+        owner = spec["type"].removeprefix("map[str -> ").removesuffix("]")
+        factory.storage_owners.setdefault(owner, []).append(rule)
     return factory
 
 
@@ -227,7 +247,8 @@ def factory_for(declaration: Declaration) -> ClassFactory:
     """Attach the registry once to its parsed declaration for hot merge paths."""
     factory = getattr(declaration, "record_factory", None)
     if factory is None:
-        factory = _compile(json.dumps(declaration.kinds), json.dumps(getattr(declaration, "query_aliases", {})))
+        factory = _compile(json.dumps(declaration.kinds), json.dumps(getattr(declaration, "query_aliases", {})),
+                           json.dumps(getattr(declaration, "storage_links", [])))
         declaration.record_factory = factory
     return factory
 
@@ -244,6 +265,10 @@ def from_mapping(cls: type, value: Any) -> Any:
         return value
     if not isinstance(value, dict):
         raise RecordError(f"{cls.__name__}: expected a mapping, got {type(value).__name__}")
+    from .field_references import expand_aliases
+    expanded = expand_aliases(cls, value)
+    portable = expanded is not value
+    value = expanded
     aliases = getattr(cls, "_ALIASES", {})
     arguments = {}
     for key, item in value.items():
@@ -253,7 +278,11 @@ def from_mapping(cls: type, value: Any) -> Any:
             raise RecordError(f"{cls.__name__}: field {key!r} is not declared")
         arguments[name] = convert(annotation, item, cls.__name__, name)
     try:
-        return cls(**arguments)
+        result = cls(**arguments)
+        if portable:
+            from .field_references import compact_owner
+            result = compact_owner(result, cls._FACTORY.storage_owners.get(cls.__name__, ()))
+        return result
     except TypeError as exc:
         raise RecordError(f"{cls.__name__}: {exc}") from exc
 
@@ -281,8 +310,11 @@ def convert(annotation: Any, value: Any, owner: str, name: str) -> Any:
     raise RecordError(f"{owner}.{name}: expected {annotation}, got {type(value).__name__}")
 
 
-def to_mapping(value: Any, declaration: Declaration | None = None) -> Any:
+def to_mapping(value: Any, declaration: Declaration | None = None, *, compact: bool = False) -> Any:
     """Serialize filled schema fields; runtime side tables never become records."""
+    if compact:
+        from .field_references import compact_mapping
+        return compact_mapping(value, declaration or default_declaration())
     if is_dataclass(value) and not isinstance(value, type):
         declaration = declaration or default_declaration()
         aliases = {v: k for k, v in getattr(type(value), "_ALIASES", {}).items()}

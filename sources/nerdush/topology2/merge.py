@@ -249,10 +249,12 @@ def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cance
 
     from .indexes import build_indexes, build_reference_indexes, check_cancel
     from .identity import check_assets
+    from .field_references import compact_storage
 
-    check_assets(snapshot)
     check_cancel(cancel)
     declaration = declaration or default_declaration()
+    compact_storage(snapshot, declaration, cancel=cancel)
+    check_assets(snapshot)
     bundle = None if references_only else build_indexes(snapshot, declaration, cancel=cancel)
     reference_indexes = build_reference_indexes(snapshot, declaration, cancel=cancel) if references_only else None
     namespaces = {name: {} for name in ("by_name", "by_ip", "by_mac", "by_serial")}

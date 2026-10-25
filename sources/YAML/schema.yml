@@ -1,4 +1,13 @@
-version: 23
+version: 24
+
+# Old Port field paths remain readable aliases of the same owner's exact
+# Interface entry. Different identities/contexts and unequal observations
+# remain independent. Source patches/raw observations are never rebound.
+storage_links:
+  - owners: hosts
+    source: hardware.ports
+    target: network.interfaces
+    identity: [name, kind, source_context, snmp_index]
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -1566,6 +1575,15 @@ kinds:
 
   SemanticHost:
     description: "Canonical aggregation dimensions for one registered host."
+    storage_aliases:
+      target: Host
+      fields:
+        hardware_model: hardware.server.model
+        hardware_serial: hardware.server.serial
+        cpu_model: hardware.cpu.model
+        reported_logical_cpus: hardware.cpu.vcpus
+        installed_memory_bytes: hardware.memory.installed_bytes
+        usable_memory_bytes: hardware.memory.usable_bytes
     fields:
       asset: {type: str, required: true, constructor_required: true, description: Canonical stable asset identifier.}
       host: {type: str, required: true, constructor_required: true, description: Canonical registered host name; not a source-reported alias.}
@@ -1626,6 +1644,12 @@ kinds:
 
   SemanticGpu:
     description: "One PCI display device with a stable infrastructure component class."
+    storage_aliases:
+      target: Gpu
+      fields:
+        pci_address: pci_address
+        vendor: vendor
+        model: model
     fields:
       host: {type: str, required: true, constructor_required: true, description: Canonical owner host of this PCI display component.}
       pci_address: {type: str, required: true, constructor_required: true, description: 'PCI identifier within the owner host, retained for component identity.'}
@@ -1993,7 +2017,28 @@ kinds:
       behavior: component_live
 
   Port:
-    description: "Hardware port inventory with MTU, driver, capacity and LLDP observations. Correlate to L3 Interface by the same Host and exact virtual .key; display names/MACs can repeat. Retain ports without addresses. Live may bind to a Checkmk interface service."
+    description: "Hardware port inventory with driver, PCI and optics. Shared link fields remain readable at historical Port paths through declared storage aliases to the exact owner-local Interface key when identity context and typed values agree. Different values stay independent; storage compaction never changes selected observations or origins. Source patches are not rebound. Retain ports without addresses. Live may bind to a Checkmk interface service."
+    storage_aliases:
+      target: Interface
+      fields:
+        name: name
+        source_context: source_context
+        kind: kind
+        reported_mac: reported_mac
+        mac: mac
+        permanent_mac: permanent_mac
+        snmp_type: snmp_type
+        snmp_index: snmp_index
+        snmp_description: snmp_description
+        description: description
+        admin_status: admin_status
+        oper_status: oper_status
+        speed_mbps: speed_mbps
+        mtu: mtu
+        parent: parent
+        master: master
+        members: members
+        lldp_neighbors: lldp_neighbors
     fields:
       source_context:
         type: str
@@ -2194,7 +2239,7 @@ kinds:
       mutable: true
 
   Interface:
-    description: "L3 interface inventory with addresses and optional subnet reference; separate from a hardware Port, which holds MTU/driver. Corresponding source observations share the same Host and virtual .key. Names/MACs alone do not establish identity; address-only observations are not additional physical adapters."
+    description: "Canonical network interface with addresses, link state, MTU, capacity and optional subnet reference. Hardware Port adds driver/PCI/optics and may expose shared link fields as compatibility aliases. Corresponding observations require the same Host, exact virtual .key and identity context. Names/MACs alone do not establish identity; physical and per-family/logical MTUs remain distinct."
     fields:
       permanent_mac: {type: mac, repair: none, description: "Explicit permanent hardware MAC from the source, distinct from the source's current observed mac."}
       unprefixed_addresses: {type: 'list[ip]', description: "Addresses explicitly reported without a known prefix; no CIDR or subnet is invented."}
