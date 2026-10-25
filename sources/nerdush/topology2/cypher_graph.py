@@ -466,22 +466,26 @@ class GraphView:
 
     def _lldp(self, path, label):
         """Resolve like-typed endpoints from explicit IDs or unique reciprocal evidence."""
-        from .dns_enrichment import fresh_names
+        from .identity import lldp_assets
+        from .indexes import build_reference_indexes
+        from .normalization import normalize_mac
         kind = "LLDP"
         hosts = self.scan("Host")
-        names, addresses, macs, ports = {}, {}, {}, {}
-        for host in hosts:
-            for name in [member(host.value, "name"), *(member(host.value, "aliases") or ()), *fresh_names(host.value)]:
-                if name:
-                    names.setdefault(str(name).casefold(), set()).add(host)
-            address = member(host.value, "checkmk_address")
-            if address:
-                addresses.setdefault(address, set()).add(host)
-            for port in self.descendants(host, path):
-                ports.setdefault(host, []).append(port)
-                mac = member(port.value, "mac")
-                if mac:
-                    macs.setdefault(str(mac).casefold(), set()).add(host)
+        owners = {member(host.value, "asset"): host for host in hosts}
+        bundle = getattr(self.snapshot, "indexes", None)
+        references = ({namespace: getattr(self.snapshot, namespace) for namespace in bundle.references} if bundle is not None else
+                      build_reference_indexes(self.snapshot, self.schema.schema.declaration)) or {}
+        ports = {host: list(self.descendants(host, path)) for host in hosts}
+
+        peer_cache = {}
+
+        def peer_hosts(observed):
+            """Use canonical host postings, retaining duplicate/conflicting evidence."""
+            key = id(observed)
+            if key not in peer_cache:
+                peer_cache[key] = {owners[asset] for asset in lldp_assets(observed, references, self.snapshot) if asset in owners}
+            return peer_cache[key]
+
         numeric_ids = {}
         for host, local_ports in ports.items():
             interfaces = list(self.descendants(host, ("network", "interfaces")))
@@ -492,6 +496,47 @@ class GraphView:
                                    if member(item.value, "parent") == member(port.value, "name")
                                    and member(item.value, "snmp_index") is not None)
                 numeric_ids[port] = indices
+
+        def endpoints(host, token, *, numeric=False):
+            """Resolve a host-local token; collapse MAC aliases only by declared parent."""
+            if token is None:
+                return []
+            token = str(token)
+            mac = normalize_mac(token)
+            matches = [item for item in ports.get(host, ()) if
+                       member(item.value, "name") == token or str(item.key) == token or
+                       (mac and normalize_mac(member(item.value, "mac")) == mac) or
+                       (numeric and token in numeric_ids.get(item, ()))]
+            if label == "Interface" and mac and len(matches) > 1:
+                # A physical interface and its explicit logical children may share
+                # one MAC. Missing parents, cycles and multiple roots stay ambiguous.
+                roots = set()
+                for item in matches:
+                    seen = set()
+                    while member(item.value, "parent"):
+                        if item in seen:
+                            return matches
+                        seen.add(item)
+                        parents = [parent for parent in ports[host]
+                                   if member(parent.value, "name") == member(item.value, "parent")]
+                        if len(parents) != 1:
+                            return matches
+                        item = parents[0]
+                    if member(item.value, "kind") != "physical":
+                        return matches
+                    roots.add(item)
+                if len(roots) == 1:
+                    return list(roots)
+            return matches
+
+        def reciprocal(candidate, host, port):
+            """Require unique host AND endpoint identity in the reverse observation."""
+            for reverse in member(candidate.value, "lldp_neighbors") or ():
+                self.budget.check()
+                if peer_hosts(reverse) == {host} and endpoints(host, member(reverse, "port"), numeric=True) == [port]:
+                    return True
+            return False
+
         for host, local_ports in ports.items():
             for port in local_ports:
                 observations = member(port.value, "lldp_neighbors") or ()
@@ -500,42 +545,22 @@ class GraphView:
                     observations = [single] if single else []
                 for index, observed in enumerate(observations):
                     self.budget.check()
-                    candidates = []
-                    for field_name, registry, folded in [("system", names, True), ("management_address", addresses, False), ("chassis_id", macs, True)]:
-                        value = member(observed, field_name)
-                        matches = registry.get(str(value).casefold() if folded else value, set()) if value else set()
-                        if matches:
-                            candidates.append(matches)
-                    peers = set.intersection(*candidates) if candidates else set()
+                    peers = peer_hosts(observed)
                     remote_name = member(observed, "port")
                     remote_label = member(observed, "port_label")
-                    peers_ports = [candidate for peer in peers for candidate in ports.get(peer, ())
-                                   if remote_name and (member(candidate.value, "name") == remote_name or str(candidate.key) == remote_name
-                                       or str(member(candidate.value, "mac") or "").casefold() == str(remote_name).casefold())]
+                    peers_ports = [candidate for peer in peers for candidate in endpoints(peer, remote_name)]
                     if not peers_ports and remote_label:
                         peers_ports = [candidate for peer in peers for candidate in ports.get(peer, ())
                                        if member(candidate.value, "name") == remote_label]
-                    if not peers_ports and str(remote_name or "").isdecimal():
-                        # A bare LLDP number is not automatically an ifIndex.
-                        # Require one exact index/declared-parent candidate AND
-                        # reciprocal endpoint evidence before resolving it.
-                        local_ids = {str(value).casefold() for value in (port.key, member(port.value, "name"),
-                            member(port.value, "mac"), *numeric_ids.get(port, ())) if value is not None}
-                        local_names = {str(value).casefold() for value in (member(host.value, "name"),
-                            *(member(host.value, "aliases") or ())) if value}
-                        peers_ports = [candidate for peer in peers for candidate in ports.get(peer, ())
-                            if str(remote_name) in numeric_ids.get(candidate, ()) and any(
-                                str(member(reverse, "system") or "").casefold() in local_names
-                                and str(member(reverse, "port") or "").casefold() in local_ids
-                                for reverse in member(candidate.value, "lldp_neighbors") or ())]
-                    if not peers_ports and len(peers) == 1:
-                        local_ids = {str(value).casefold() for value in (port.key, member(port.value, "name"), member(port.value, "mac")) if value}
-                        local_host_names = {str(value).casefold() for value in (member(host.value, "name"), *(member(host.value, "aliases") or ())) if value}
-                        for candidate in ports.get(next(iter(peers)), ()):
-                            reverse = member(candidate.value, "lldp_neighbors") or ()
-                            if any(str(member(peer, "system") or "").casefold() in local_host_names
-                                   and str(member(peer, "port") or "").casefold() in local_ids for peer in reverse):
-                                peers_ports.append(candidate)
+                    numeric = str(remote_name or "").isdecimal()
+                    if not peers_ports and numeric:
+                        # A number is only an index candidate, never proof. Its
+                        # declared physical parent and reciprocal endpoint must agree.
+                        peers_ports = [candidate for peer in peers for candidate in endpoints(peer, remote_name, numeric=True)
+                                       if reciprocal(candidate, host, port)]
+                    if not peers_ports and not numeric and len(peers) == 1:
+                        peers_ports = [candidate for candidate in ports.get(next(iter(peers)), ())
+                                       if reciprocal(candidate, host, port)]
                     if len(peers) == 1 and len(peers_ports) == 1:
                         self.edge(port, peers_ports[0], kind, index, plain(observed))
                     else:

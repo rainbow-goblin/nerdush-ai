@@ -1,5 +1,6 @@
 """Switch regressions preserve endpoint identity, units and bounded delivery."""
 from copy import deepcopy
+from dataclasses import replace
 import pytest
 
 from nerdush.presentation.answer import render_answer
@@ -180,3 +181,116 @@ def test_nested_lldp_keeps_selected_columns_without_inferred_peer_fields(setting
     assert "beta" in answer and "582" in answer
     assert payload == original
     assert "label:" not in answer and "properties:" not in answer and "key: 0" not in answer
+
+
+def nic_switch_pair(environment):
+    """Model a NIC advertising its product name, and an indexed Junos unit."""
+    first, second, third = environment[2].hosts.values()
+    first.hardware.ports = {"ens0": Port(name="ens0", kind="physical", mac="b0:26:28:f2:18:76",
+        lldp_neighbors=[LldpNeighbor(system="beta", port="519")])}
+    first.network.interfaces = {"ens0": Interface(name="ens0", kind="physical", mac="b0:26:28:f2:18:76")}
+    second.platform = "junos"
+    second.hardware.ports = {"xe-0/1/5": Port(name="xe-0/1/5", kind="physical", snmp_index=512,
+        description="Compute VLANs", lldp_neighbors=[LldpNeighbor(system="Broadcom 57416", port="b0:26:28:f2:18:76")])}
+    second.network.interfaces = {
+        "xe-0/1/5": Interface(name="xe-0/1/5", kind="physical", snmp_index=512),
+        "xe-0/1/5.0": Interface(name="xe-0/1/5.0", kind="subinterface", parent="xe-0/1/5", snmp_index=519)}
+    return first, second, third
+
+
+NIC_SWITCH_QUERY = ("MATCH (h:Host)-[:HAS_PORT]->(p:Port)-[:LLDP]->(q:Port)<-[:HAS_PORT]-(peer:Host) "
+    "WHERE h.name='alpha' RETURN h.name AS host,p.name AS interface,peer.name AS switch,"
+    "q.name AS switch_port,q.description AS description")
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+def test_nic_product_name_resolves_by_unique_reciprocal_mac(environment, indexed):
+    from nerdush.topology2.merge import reindex
+    first, second, _ = nic_switch_pair(environment)
+    if indexed:
+        reindex(environment[2])
+    assert evaluate(environment, NIC_SWITCH_QUERY)["rows"] == [{"host": "alpha", "interface": "ens0",
+        "switch": "beta", "switch_port": "xe-0/1/5", "description": "Compute VLANs"}]
+    assert second.hardware.ports["xe-0/1/5"].lldp_neighbors[0].system == "Broadcom 57416"
+    # The reverse direction also resolves the NIC's MAC without inventing a host name.
+    result = evaluate(environment, "MATCH (h:Host)-[:HAS_PORT]->(p:Port)-[:LLDP]->(q:Port) "
+        "WHERE h.name='beta' RETURN q.name AS port")
+    assert result["rows"] == [{"port": "ens0"}]
+
+
+@pytest.mark.parametrize("defect", ["duplicate_host_mac", "duplicate_port_mac", "conflicting_name",
+    "conflicting_address", "conflicting_chassis", "missing_parent", "duplicate_index", "missing_reverse",
+    "wrong_reverse_port"])
+def test_nic_reciprocal_evidence_keeps_ambiguity_and_conflicts_unresolved(environment, defect):
+    from nerdush.topology2.merge import reindex
+    first, second, third = nic_switch_pair(environment)
+    reverse = second.hardware.ports["xe-0/1/5"].lldp_neighbors[0]
+    if defect == "duplicate_host_mac":
+        third.hardware.ports = {"eth0": Port(name="eth0", mac=first.hardware.ports['ens0'].mac)}
+    elif defect == "duplicate_port_mac":
+        first.hardware.ports["other"] = Port(name="other", mac=first.hardware.ports['ens0'].mac)
+    elif defect == "conflicting_name":
+        reverse = replace(reverse, system=third.name)
+    elif defect == "conflicting_address":
+        third.checkmk_address = "192.0.2.3"
+        reverse = replace(reverse, management_address=third.checkmk_address)
+    elif defect == "conflicting_chassis":
+        third.hardware.ports = {"eth0": Port(name="eth0", mac="02:00:00:00:00:03")}
+        reverse = replace(reverse, chassis_id=third.hardware.ports['eth0'].mac)
+    elif defect == "missing_parent":
+        second.network.interfaces['xe-0/1/5.0'] = replace(second.network.interfaces['xe-0/1/5.0'], parent=None)
+    elif defect == "duplicate_index":
+        second.hardware.ports['other'] = Port(name="other", snmp_index=519, lldp_neighbors=[deepcopy(reverse)])
+    elif defect == "missing_reverse":
+        second.hardware.ports['xe-0/1/5'].lldp_neighbors.clear()
+    elif defect == "wrong_reverse_port":
+        reverse = replace(reverse, port="02:00:00:00:00:77")
+    if defect not in {"missing_reverse", "duplicate_index"}:
+        second.hardware.ports["xe-0/1/5"].lldp_neighbors[:] = [reverse]
+    reindex(environment[2])
+    result = evaluate(environment, NIC_SWITCH_QUERY)
+    assert result['rows'] == []
+    assert not result['query_complete']
+
+
+@pytest.mark.parametrize("parent", ["ens0", None, "missing", "cycle"])
+def test_shared_interface_mac_requires_an_explicit_unique_physical_parent(environment, parent):
+    first, second, _ = nic_switch_pair(environment)
+    first.network.interfaces['ens0.10'] = Interface(name='ens0.10', kind='subinterface', parent=parent,
+        mac=first.network.interfaces['ens0'].mac)
+    if parent == 'cycle':
+        first.network.interfaces['ens0'] = replace(first.network.interfaces['ens0'], parent='ens0.10')
+        first.network.interfaces['ens0.10'] = replace(first.network.interfaces['ens0.10'], parent='ens0')
+    second.network.interfaces['xe-0/1/5'] = replace(second.network.interfaces['xe-0/1/5'],
+        lldp_neighbors=deepcopy(second.hardware.ports['xe-0/1/5'].lldp_neighbors))
+    result = evaluate(environment, "MATCH (h:Host)-[:HAS_INTERFACE]->(p:Interface)-[:LLDP]->(q:Interface) "
+        "WHERE h.name='beta' RETURN q.name AS port")
+    assert result['rows'] == ([{'port': 'ens0'}] if parent == 'ens0' else [])
+
+
+@pytest.mark.asyncio
+async def test_followup_can_replace_unsuitable_device_selection_with_port_evidence(service, environment, settings):
+    """Replay data/query/render steps; semantic model acceptance is a separate live test."""
+    from nerdush.topology2.collectors import host_lldp
+    from nerdush.topology2.records import from_mapping
+    first, _, _ = nic_switch_pair(environment)
+    fragment = host_lldp(None, {}, '', interfaces={'ens0': {'name': 'ens0'}}, rows=[{
+        'local_port': 'ens0', 'neighbor_name': 'beta', 'neighbor_port': '519',
+        'port_description': 'Compute VLANs', 'system_description': 'Juniper JUNOS device'}])
+    neighbor = from_mapping(LldpNeighbor, fragment.value['interfaces']['ens0']['lldp_neighbors'][0])
+    first.hardware.ports['ens0'] = replace(first.hardware.ports['ens0'], lldp_neighbors=[neighbor])
+    old = await service.query("MATCH (h:Host)-[:HAS_PORT]->(p:Port) WHERE h.name='alpha' "
+        "UNWIND p.lldp_neighbors AS n RETURN n.system_description AS switch_description", scope='turn')
+    retained = service.result(old['result_ref'], scope='turn')
+    assert retained['column_semantics']['switch_description']['field'] == 'system_description'
+    new = await service.query(NIC_SWITCH_QUERY, scope='turn')
+    selected = service.result(new['result_ref'], scope='turn')
+    assert selected['rows'][0]['switch_port'] == 'xe-0/1/5'
+    assert selected['rows'][0]['description'] == 'Compute VLANs'
+    answer, _ = render(settings, selected, {'columns': [
+        {'key': 'interface', 'label': 'Interface'}, {'key': 'switch', 'label': 'Switch'},
+        {'key': 'switch_port', 'label': 'Port'}, {'key': 'description', 'label': 'Port description'}],
+        'preserve_columns': True})
+    assert 'Compute VLANs' in answer and 'xe-0/1/5' in answer
+    assert 'Juniper JUNOS device' not in answer
+    assert service.result(old['result_ref'], scope='turn')['rows'] == [{'switch_description': 'Juniper JUNOS device'}]
