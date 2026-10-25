@@ -1,4 +1,4 @@
-"""Allocate graph-local asset keys and select the observed physical MAC fallback.
+"""Allocate graph-local asset keys and resolve observed LLDP identity evidence.
 
 UUID and serial priority belongs to host registration. This module only chooses
 which physical MAC may be used when those anchors are unavailable. Selection is
@@ -159,7 +159,10 @@ def lldp_assets(observation, references, snapshot):
         key = str(value).strip().casefold().rstrip(".")
         registry = references.get(namespace, {})
         matches = set(registry.get(key, ()))
-        if not matches:
+        # The canonical reverse index includes every case variant. An exact
+        # namespace hit must not hide another host posted as e.g. SWITCH/ switch.
+        canonical = snapshot.by_reference.get(key, set())
+        if snapshot.indexes is None or not canonical.issubset(matches):
             for reference, assets in registry.items():
                 if str(reference).casefold().rstrip(".") == key:
                     matches.update(assets)

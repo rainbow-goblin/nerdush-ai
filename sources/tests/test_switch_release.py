@@ -220,12 +220,14 @@ def test_nic_product_name_resolves_by_unique_reciprocal_mac(environment, indexed
 
 @pytest.mark.parametrize("defect", ["duplicate_host_mac", "duplicate_port_mac", "conflicting_name",
     "conflicting_address", "conflicting_chassis", "missing_parent", "duplicate_index", "missing_reverse",
-    "wrong_reverse_port"])
+    "wrong_reverse_port", "case_duplicate_name"])
 def test_nic_reciprocal_evidence_keeps_ambiguity_and_conflicts_unresolved(environment, defect):
     from nerdush.topology2.merge import reindex
     first, second, third = nic_switch_pair(environment)
     reverse = second.hardware.ports["xe-0/1/5"].lldp_neighbors[0]
-    if defect == "duplicate_host_mac":
+    if defect == "case_duplicate_name":
+        third.aliases = ["BETA"]
+    elif defect == "duplicate_host_mac":
         third.hardware.ports = {"eth0": Port(name="eth0", mac=first.hardware.ports['ens0'].mac)}
     elif defect == "duplicate_port_mac":
         first.hardware.ports["other"] = Port(name="other", mac=first.hardware.ports['ens0'].mac)
