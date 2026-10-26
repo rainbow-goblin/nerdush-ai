@@ -7,7 +7,7 @@ from nerdush.observations.lineage import inherited_evidence, selected_evidence
 from nerdush.presentation.records import record_view
 
 
-def observation_notes(result, formats, language):
+def observation_notes(result, formats, language, *, diagnosis=False):
     """Group repeated metadata and show exceptions compactly outside data columns."""
     contract = result.get("observations", {})
     groups = contract.get("groups", {})
@@ -17,7 +17,7 @@ def observation_notes(result, formats, language):
         notes.append(formats.label("observations.previous_selection", language))
     selection = contract.get("selection", {})
     matched, selected = selection.get("matched_rows"), selection.get("selected_rows")
-    if selection.get("unknown_filter_inputs"):
+    if selection.get("unknown_filter_inputs") and (diagnosis or formats.observation_display.get("show_source_diagnostics", False)):
         notes.append(
             formats.render(
                 "observations.unknown_filter",

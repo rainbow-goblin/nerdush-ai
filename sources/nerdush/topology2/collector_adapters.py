@@ -55,6 +55,11 @@ class SetupAdapter(Adapter):
             "changed_when": False, "failed_when": False,
             "environment": {"LC_ALL": "C"},
         }
+        nvidia_read = {**{key: value for key, value in pci_read.items() if key != "ansible.builtin.command"},
+            "ansible.builtin.shell": "command -v nvidia-smi >/dev/null 2>&1 || exit 127; exec nvidia-smi -q -x",
+            "register": "nvidia_gpu", "timeout": 15}
+        export_read = {**nvidia_read, "ansible.builtin.shell": "command -v exportfs >/dev/null 2>&1 || exit 127; exec exportfs -v",
+            "register": "nfs_exports", "when": "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) == 'Linux'"}
         fstab_read = {
             "ansible.builtin.command": {"argv": ["head", "-c", "131072", "/etc/fstab"]},
             "register": "fstab_dns", "check_mode": False,
@@ -73,13 +78,13 @@ class SetupAdapter(Adapter):
                       "register": "linux_mounts"}
         if (set(tasks[0]) - {"name", "ansible.builtin.setup"}
                 or "ansible.builtin.setup" not in tasks[0]
-                or len(tasks) > 5
+                or len(tasks) > 7
                 or len({task.get("register") for task in tasks[1:]}) != len(tasks[1:])
                 or any({key: value for key, value in task.items()
-                        if key != "name" and not (task.get("register") == "lspci_gpu" and key == "when")}
-                       not in (pci_read, fstab_read, link_read, link_fallback, mount_read)
+                        if key != "name" and not (task.get("register") in {"lspci_gpu", "nvidia_gpu"} and key == "when")}
+                       not in (pci_read, nvidia_read, export_read, fstab_read, link_read, link_fallback, mount_read)
                        for task in tasks[1:])):
-            raise ValueError("graph facts playbook only allows setup, the fixed PCI display read, fstab, link and mountinfo reads")
+            raise ValueError("graph facts playbook only allows setup, the fixed PCI display read, NVIDIA, fstab, link and mountinfo reads")
 
     async def acquire(self, targets, settings, standard):
         """Return per-target capture times through the retained setup transport."""

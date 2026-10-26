@@ -21,11 +21,11 @@ import yaml
 
 from nerdush.discovery import netconf_openssh as netconf
 from nerdush.discovery import snmp_tools as snmp
-from nerdush.discovery.pci import gpu_inventory
 from nerdush.discovery.acquisition_errors import safe_detail, transport_reason
+from nerdush.discovery.pci import gpu_inventory
 
-from .connection_inventory import ConnectionTarget
 from .class_factory import factory_for
+from .connection_inventory import ConnectionTarget
 
 logger = logging.getLogger(__name__)
 
@@ -115,11 +115,13 @@ def resolve_inventory(settings) -> dict:
 
 
 def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, source="ansible_facts") -> dict[str, tuple[dict, str, bool]]:
-    """Collect setup and PCI display evidence in one existing Ansible session."""
+    """Collect setup, PCI and optional NVIDIA evidence in one Ansible session."""
     import ansible_runner  # type: ignore
 
     answers = SetupAnswers()
     pci_answers = {}
+    nvidia_answers = {}
+    export_answers = {}
     pci_skipped = set()
     fstab_answers = {}
     link_answers = {}
@@ -129,6 +131,8 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
     playbook = deepcopy(standard["sources"][source]["playbook"])
     pci_tasks = {task["name"] for task in playbook[0]["tasks"]
                  if task.get("register") == "lspci_gpu"}
+    nvidia_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "nvidia_gpu"}
+    export_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "nfs_exports"}
     fstab_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "fstab_dns"}
     link_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "linux_links"}
     mount_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "linux_mounts"}
@@ -149,10 +153,36 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
             if event.get("event") in {"runner_on_failed", "runner_on_unreachable"}:
                 detail = safe_detail(result.get("msg") or result.get("stderr") or result.get("exception"))
                 reason = "ansible_" + transport_reason(detail)
-                if event.get("event") == "runner_on_unreachable" or data.get("task") not in pci_tasks | fstab_tasks | link_tasks | mount_tasks:
+                if event.get("event") == "runner_on_unreachable" or data.get("task") not in pci_tasks | nvidia_tasks | export_tasks | fstab_tasks | link_tasks | mount_tasks:
                     answers.failures[name] = reason
                 logger.warning("TOPOLOGY2 Ansible task failed host=%s task=%s event=%s rc=%s reason=%s detail=%s",
                     name, data.get("task"), event.get("event"), result.get("rc"), reason, detail)
+            if data.get("task") in export_tasks:
+                if event.get("event") == "runner_on_ok" and result.get("rc") == 0:
+                    from nerdush.discovery.nfs_exports import export_inventory
+                    rows, issues = export_inventory(result.get("stdout", ""))
+                    export_answers[name] = (rows, issues)
+                    logger.info("TOPOLOGY2 NFS exports acquired host=%s rows=%s issues=%s", name, len(rows), issues)
+                elif event.get("event") != "runner_on_skipped":
+                    logger.debug("TOPOLOGY2 NFS exports unavailable host=%s rc=%s", name, result.get("rc"))
+                return True
+            if data.get("task") in nvidia_tasks:
+                if event.get("event") == "runner_on_skipped" or result.get("skipped"):
+                    return True
+                if event.get("event") == "runner_on_ok" and result.get("rc") == 0:
+                    from nerdush.discovery.nvidia_smi import nvidia_inventory
+                    inventory = nvidia_inventory(result.get("stdout", ""))
+                    nvidia_answers[name] = inventory.rows
+                    if inventory.issues:
+                        logger.warning("TOPOLOGY2 NVIDIA inventory partial host=%s issues=%s", name, inventory.issues)
+                    else:
+                        logger.info("TOPOLOGY2 NVIDIA inventory acquired host=%s rows=%s", name, len(inventory.rows))
+                elif result.get("rc") == 127:
+                    logger.debug("TOPOLOGY2 NVIDIA inventory unavailable host=%s reason=utility_not_installed", name)
+                else:
+                    logger.warning("TOPOLOGY2 NVIDIA inventory unavailable host=%s rc=%s detail=%s", name,
+                                   result.get("rc"), safe_detail(result.get("stderr") or result.get("msg")))
+                return True
             if data.get("task") in mount_tasks:
                 if event.get("event") == "runner_on_ok" and result.get("rc") == 0 and isinstance(result.get("stdout"), str):
                     from .mount_inventory import parse_mountinfo
@@ -260,13 +290,19 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
         if mount_tasks and linux and name not in mount_answers:
             facts.setdefault("_branch_complete", {})["storage.filesystems"] = False
             facts.setdefault("_branch_issues", {})["storage.filesystems"] = ["mountinfo unavailable; setup mount records retained"]
+        if name in export_answers:
+            rows, issues = export_answers[name]
+            facts["ansible_nfs_exports"] = rows
+            facts.setdefault("_branch_complete", {})["storage.exports"] = not issues
+            facts.setdefault("_branch_issues", {})["storage.exports"] = issues
         if pci_tasks and linux:
             if name in pci_skipped:
                 facts.setdefault("_branch_skipped", {})["hardware.gpus"] = "PCI read skipped by VM collection policy"
             else:
                 rows, issues, _ = pci_answers.get(name, (
                     [], ["PCI display inventory read did not return a result"], captured))
-                facts["ansible_gpus"] = rows
+                from nerdush.discovery.nvidia_smi import merge_nvidia
+                facts["ansible_gpus"] = merge_nvidia(rows, nvidia_answers.get(name, []))
                 facts.setdefault("_branch_complete", {})["hardware.gpus"] = not issues
                 facts.setdefault("_branch_issues", {})["hardware.gpus"] = issues
         answers[name] = (facts, captured, complete)
@@ -289,6 +325,7 @@ def collect_netconf(target: ConnectionTarget, settings, standard: dict, source="
         timeout_seconds=min(settings.juniper_netconf_timeout_seconds, settings.enrichment.host_timeout_seconds))
     facts = parse_netconf_replies(replies, spec)
     from collections import Counter
+
     from nerdush.discovery.netconf_inventory import PARSERS, assemble
     for operation in spec.get("followup_requests", []):
         rows = facts.get(operation["from"], [])

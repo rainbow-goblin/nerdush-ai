@@ -23,7 +23,14 @@ def filesystem_rows(setup, observed=None):
     """Use mountinfo coverage; attach setup capacity only to the same exact record."""
     setup = [row for row in setup or [] if isinstance(row, dict)]
     if observed is None:
-        return [{**row, "mounted": True} for row in setup if row.get("mount")]
-    supplements = {(row.get("mount"), row.get("device"), row.get("fstype")): row for row in setup}
-    return [{**supplements.get((row["mount"], row["device"], row["fstype"]), {}), **row}
-            for row in observed]
+        rows = [{**row, "mounted": True} for row in setup if row.get("mount")]
+    else:
+        supplements = {(row.get("mount"), row.get("device"), row.get("fstype")): row for row in setup}
+        rows = [{**supplements.get((row["mount"], row["device"], row["fstype"]), {}), **row}
+                for row in observed]
+    for row in rows:
+        # ZFS reports snapshot sources as dataset@snapshot, independently of
+        # their mount location. Keep every record, including these snapshots.
+        if row.get("fstype") == "zfs" and isinstance(row.get("device"), str):
+            row["is_snapshot"] = "@" in row["device"]
+    return rows

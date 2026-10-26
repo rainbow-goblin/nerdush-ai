@@ -1959,11 +1959,12 @@ async def _continue_reply(update: Update, context, text: str, *, token: str | No
     if count is False:
         return False
     if reply is None or (token is not None and token != reply.token):
-        if token is not None or text.strip().casefold() in {"ещё", "еще", "дальше", "next", "more"}:
-            formats = reply.formats if reply else _message_formats(_container(context))
-            await _send_reply_page(update, formats.label("paging.expired", reply.language if reply else "ru"), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
-            return True
-        return False
+        # A recognized navigation command needs a real delivery cursor. After
+        # a failed answer, "next 25" must not become a new model query guessing
+        # which rows the user has already seen.
+        formats = reply.formats if reply else _message_formats(_container(context))
+        await _send_reply_page(update, formats.label("paging.expired", reply.language if reply else "ru"), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
+        return True
     settings = _container(context).settings.telegram
     timeout = getattr(settings, "reply_timeout_seconds", TelegramSettings.model_fields["reply_timeout_seconds"].default)
     if mode:

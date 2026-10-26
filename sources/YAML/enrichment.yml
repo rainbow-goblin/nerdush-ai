@@ -94,6 +94,26 @@ sources:
             failed_when: false
             environment: {LC_ALL: C}
             when: "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) == 'Linux'"
+          - name: Read optional NVIDIA device inventory
+            ansible.builtin.shell: 'command -v nvidia-smi >/dev/null 2>&1 || exit 127; exec nvidia-smi -q -x'
+            register: nvidia_gpu
+            check_mode: false
+            changed_when: false
+            failed_when: false
+            timeout: 15
+            environment: {LC_ALL: C}
+            when:
+              - "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) == 'Linux'"
+              - "(nerdush_collect_gpu | default(nerdush_gpu_on_virtual_machines) | bool) or (not (nerdush_virtual_machine | default(false) | bool) and ansible_facts.get('virtualization_role', ansible_facts.get('ansible_virtualization_role', '')) != 'guest')"
+          - name: Read optional NFS export configuration
+            ansible.builtin.shell: 'command -v exportfs >/dev/null 2>&1 || exit 127; exec exportfs -v'
+            register: nfs_exports
+            check_mode: false
+            changed_when: false
+            failed_when: false
+            timeout: 15
+            environment: {LC_ALL: C}
+            when: "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) == 'Linux'"
     projections:
       virtualization: {kind: Virtualization, profile: ansible.virtualization}
       hardware.server: {kind: Server, profile: ansible.server}
@@ -108,6 +128,7 @@ sources:
       network: {kind: NetworkSection, profile: ansible.network, from: ansible_dns}
       storage.system_disk: {kind: SystemDisk, profile: inventory.root_mount, mode: root_mount, from: ansible_mounts}
       storage.filesystems: {kind: Filesystem, profile: ansible.filesystem, mode: rows, from: ansible_mounted_filesystems, key: mount, distinct_keys: true}
+      storage.exports: {kind: NfsExport, profile: ansible.nfs_export, mode: rows, from: ansible_nfs_exports, key: path}
       storage.mounts: {kind: Mount, profile: ansible.mount, mode: rows, from: ansible_mounts, key: mount, select: {field: fstype, values: [nfs, nfs4, cifs, smbfs]}}
   netconf:
     adapter: nerdush.topology2.collector_adapters:NetconfAdapter

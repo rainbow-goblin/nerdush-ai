@@ -182,10 +182,12 @@ runtime_messages:
     Repair only the reported schema, reference or path error; retain your interpretation of the user''s task. For displayed
     projections use a discovered named YAML profile and exact bindings. presentation_profile_required is a missing structural
     declaration: discover and select the matching profile. Only an uncovered shape uses profile=custom with a reason
-    and explicit columns/details. Do not return the same empty result_profiles again. A row-identity error requires grouping/projecting
-    the declared entity and preserving owner, not deleting rows. Correct source-mismatch bindings using the reported
-    expected canonical property. For scalar facts use the catalogue scalar_keys (singleton aliases) or explicit scalar
-    paths; do not bind a multirow column as a scalar.
+    and explicit columns/details. Do not return the same empty result_profiles again. A row-identity error requires
+    grouping/projecting the declared entity and preserving owner, not deleting rows. Correct source-mismatch bindings
+    using the reported expected canonical property. Read available_fields, binding_keys, bindings and available_columns
+    from the error. Do not repeat invalid bindings or rerun unchanged data queries to repair an ID. requested_fields
+    names a bound ID, its explicit YAML binding key or its uniquely bound query column. For scalar facts use the catalogue
+    scalar_keys (singleton aliases) or explicit scalar paths; do not bind a multirow column as a scalar.
 
     Choose suitable evidence using the question and conversation. Unselected ready queries do not impose target, metric
     or presentation requirements. Call a data tool only when needed evidence is missing.'
@@ -449,6 +451,7 @@ query_guides:
     MATCH (h:SemanticHost) WHERE h.reported_logical_cpus>=16 RETURN h.host AS host,h.reported_logical_cpus AS logical_cpus,h.physical_cores AS physical_cores
     Cpu.physical_cores and Cpu.logical_threads are deterministic quantities with unknown factors preserved. vcpus is the separate reported logical/virtual count. Prefer these fields rather than multiplying counts in prose.
     Gpu.inventory_reported distinguishes actual hardware inventory rows from PCI-only monitoring descriptors. Descriptor-only records can identify monitored GPU items but do not establish complete hardware inventory, manufacturer/model, or physical absence. Count both evidence categories explicitly when that distinction matters.
+    Gpu and SemanticGpu expose model, memory_bytes (framebuffer capacity in bytes), driver_version and cuda_version from optional nvidia-smi XML collected in the existing Ansible session. CUDA Version is the maximum version supported by the driver, not proof of an installed CUDA Toolkit. For an ordinary GPU inventory use SemanticGpu.component_class='compute_gpu'; BMC/display devices remain available for an explicit display inventory. Select scalar model, memory_bytes, driver_version and cuda_version, using the GPU YAML profile; preserve owner and individual device keys for row identity without displaying PCI identifiers. Request-time GpuLive framebuffer usage is a distinct observation, not an invented replacement for static capacity.
     MonitoringTarget.object_role distinguishes synthetic objects (unspecified address) from unresolved real assets. Keep synthetic checks for alert investigations; never request their absent hardware as real-host inventory or resolve 0.0.0.0 as an asset address. A synthetic role alone does not prove a specific Checkmk passive/active mode.
     Canonical provenance: MATCH (h:Host)-[:HAS_RESOLUTION]->(r:Resolution)-[:HAS_BRANCHES]->(b:ResolutionBranch) UNWIND b.origins AS o RETURN h.name AS host,b.key AS branch,o.key AS field,o.source AS source,o.observed_at AS observed_at,o.attempted_at AS attempted_at
     Complete identity audit: MATCH (r:IdentityReference) WHERE r.count>1 RETURN r.key AS reference,r.hosts AS candidates,r.count AS assets ORDER BY reference
@@ -486,18 +489,20 @@ query_guides:
     NETCONF inventory is already projected into canonical nested graph records. Inspect schemas before using a field: Host, Hardware, RoutingEngine, ForwardingEngine, Port, Interface, Aggregate, LacpObservation, Vlan, OpticsObservation and OpticsChannel. Hardware.routing_engines and hardware.forwarding_engines keep individual RE/FPC memory, model, role/status and collection-time readings. Hardware.environment, alarms and virtual_chassis_members are separate evidence. RE model is not a CPU silicon model; FPC RAM is not host RAM. Do not sum separate RE capacities into a fictitious system total.
     Physical Port MTU/capacity and logical Interface or address-family MTU have different scope. Bind interface/port by the same Host and key, including source_context; shared names/ifIndexes are not unique. Network.aggregates contains explicit members and lacp_observations; network.vlans retains per-context observations. Membership can come from explicit aenet/LACP evidence, never from a similar name or VLAN number. Port.optics keeps module values and per-channel readings separately; a missing channel measurement is not zero. Graph counters and optical/environment readings describe collection time; request a source collection only for an explicitly fresh diagnosis.
     Example RE selection: MATCH (h:Host) WHERE h.name=$host UNWIND h.hardware.routing_engines AS r RETURN h.name AS host,r.key AS engine,r.role AS role,r.model AS model,r.usable_memory_bytes AS usable_memory,r.installed_memory_bytes AS installed_memory,r.uptime_seconds AS uptime,r.cpu_idle_percent AS cpu_idle
-    Example aggregate selection: MATCH (h:Host) WHERE h.name=$host UNWIND h.network.aggregates AS a RETURN a.name AS aggregate,a.members AS members,a.lacp_observations AS lacp
+    Example aggregate summary: MATCH (h:Host) WHERE h.name=$host UNWIND h.network.aggregates AS a RETURN a.key AS aggregate,a.members AS members,a.speed_mbps AS speed_mbps,a.lacp AS mode. Use lacp_query_patterns for scalar member states; raw observations are requested diagnostics.
     ARP/ND and forwarding MAC entries live under network.neighbor_table and network.mac_table. They are observations, not proof of address ownership or physical connectivity. Routes remain scoped by routing table, protocol and explicit next hop. SourcePatch and raw RPC envelopes remain accessible for conflicting/unsupported observations through their declared paths.
-  disk_query_patterns: MATCH (h:Host) WHERE h.name=$host UNWIND h.hardware.disks AS d RETURN h.name AS owner,d.key AS
-    disk,d.model AS model,d.size_bytes AS capacity,d.bus AS bus,d.storage_roles AS storage ORDER BY disk. Use disks for
-    individual devices or disk_summary with grouping by owner, model, capacity and bus and count_rows. Preserve original
-    devices through a declared members layout when needed. Never use d.type as SATA/SAS bus. Filesystem mounts have their
-    own table.
+  disk_query_patterns: 'MATCH (h:Host) WHERE h.name=$host UNWIND h.hardware.disks AS d RETURN h.name AS owner,d.key
+    AS disk,d.model AS model,d.size_bytes AS capacity,d.bus AS bus,d.storage_roles AS storage ORDER BY disk. Use disks
+    for individual devices or disk_summary with grouping by owner, model, capacity and bus and count_rows. Preserve
+    original devices through a declared members layout when needed. For ordinary disk type/interface requests, the approved
+    classification is Bus: SATA/SAS/NVMe from d.bus. Disk.type is a separate medium category, not a custom workaround.
+    Never use d.type as SATA/SAS bus. Filesystem mounts have their own table.'
   filesystem_query_patterns: 'Mounted filesystem rows: MATCH (h:Host) WHERE h.name=$host UNWIND h.storage.filesystems
-    AS f WHERE f.mounted=true RETURN DISTINCT h.name AS owner,f.name AS mount,f.filesystem AS fs,f.locality AS locality,f.device
-    AS source ORDER BY mount. Locality is a declared mapping, not a guess from names. Monitor-only paths (mounted is
-    null) are a separate population. Bind the filesystems profile; do not substitute Disk.mount_points for filesystem
-    rows.'
+    AS f WHERE f.mounted=true AND NOT (coalesce(f.filesystem,'''')=''zfs'' AND coalesce(f.device,'''') CONTAINS ''@'')
+    RETURN DISTINCT h.name AS owner,f.name AS mount,f.filesystem AS fs,f.locality AS locality,f.device AS source ORDER
+    BY mount. Locality is a declared mapping, not a guess from names. Monitor-only paths (mounted is null) are a separate
+    population. Bind the filesystems profile; do not substitute Disk.mount_points for filesystem rows. Snapshot mounts
+    remain in the graph. Remove this snapshot predicate when snapshots are specifically requested.'
   lacp_query_patterns: MATCH (h:Host) WHERE h.name=$host UNWIND h.network.aggregates AS a UNWIND a.members AS member
     RETURN h.name AS owner,a.key AS aggregate,member AS port,[o IN a.lacp_observations WHERE o.interface=member AND o.role='Actor'
     | o.activity] AS actor,[o IN a.lacp_observations WHERE o.interface=member AND o.role='Partner' | o.activity] AS partner,[o
@@ -506,9 +511,34 @@ query_guides:
     per row. If a role has several differing observations, retain scalar lists and expose disagreement instead of arbitrarily
     choosing head. Raw Actor/Partner/Protocol records remain available for explicit diagnosis.
   dns_presentation: 'Use dns_settings with host and checkmk_address AS ip, avoiding duplicate locator columns. Subnet.dns_domains
-    declares network namespaces. PTR results use one row per target. Query the saved result before constructing the answer:
-    CALL topology.result($reference) YIELD row RETURN row.target AS ip,collect(DISTINCT row.value) AS names ORDER BY ip.
-    Bind ptr F0521=ip,F0522=names to this new result. Its selected_rows counts IPs; the original result still retains every resolver observation.
-    Null answers do not erase known
-    names or establish host absence. Count distinct target IPs, not result rows. Do not repeat earlier resolver matrices
-    as ordinary DNS inventory; diagnostics retain resolver, status, record owner, TTL and times.'
+    declares network namespaces. PTR results use one row per target. Query the saved result before constructing the
+    answer: CALL topology.result($reference) YIELD row RETURN row.target AS ip,collect(DISTINCT row.value) AS names
+    ORDER BY ip. Bind ptr F0521=ip,F0522=names to this new result. Its selected_rows counts IPs; the original result
+    still retains every resolver observation. Null answers do not erase known names or establish host absence. Count
+    distinct target IPs, not result rows. Do not repeat earlier resolver matrices as ordinary DNS inventory; diagnostics
+    retain resolver, status, record owner, TTL and times. Preserve every reported a.prefix: return [{ip:a.key,prefix:a.prefix}]
+    AS ipv4 and format ipv4_cidr. Empty/expired a.dns_names does not prove no PTR. Resolve only missing working IPs
+    with resolve_dns(mode=reverse,force_refresh=false), group the complete saved result by target and collect distinct
+    non-null names. Join those names to original address rows by exact IP, keeping prefixes. A later DNS answer reuses
+    retained positive lookup results when resident bindings remain empty; negative responses must not erase successful
+    names.'
+
+  gpu_query_patterns: MATCH (g:SemanticGpu) WHERE g.host=$host AND g.component_class='compute_gpu' RETURN g.host AS
+    owner,g.pci_address AS gpu_key,g.model AS model,g.memory_bytes AS vram,g.driver_version AS driver,g.cuda_version
+    AS cuda ORDER BY gpu_key. Bind physical_gpus with owner, Model, VRAM, Driver and CUDA. Keep gpu_key as row identity
+    without displaying it. BMC/display devices remain available for explicit display-device queries. Never infer VRAM
+    from a model name.
+
+  vlan_query_patterns: VLAN members are v.members/v.active_members; observation-specific members are o.members/o.active_members,
+    never member_interfaces. Preserve routing-instance/RE context and differing observations. MATCH (h:Host) WHERE h.name=$host
+    UNWIND h.network.vlans AS v UNWIND v.observations AS o RETURN h.name AS owner,v.key AS vlan_id,o.name AS vlan,o.members
+    AS members,o.active_members AS active_members,o.instance AS instance,o.source_context AS context ORDER BY vlan_id,instance,context.
+    For VLANs without observations add a separate UNION ALL branch with WHERE size(coalesce(v.observations,[]))=0 and
+    return v.members/v.active_members. Use switch_vlans with scalar member lists. Empty top-level members do not prove
+    empty observation members.
+
+  nfs_export_query_patterns: MATCH (e:SemanticNfsExport) WHERE e.host=$host RETURN e.host AS owner,e.path AS export,e.allowed_clients
+    AS clients ORDER BY export. Bind nfs_exports with Export and Clients. Client selectors come from optional exportfs
+    -v server configuration, not observed mounts or firewall aliases. Null means ACL not acquired, not open or closed
+    access. Per-client options remain in h.storage.exports.clients for an explicit permissions query. NFS mounts have
+    a separate client/mount/server table.

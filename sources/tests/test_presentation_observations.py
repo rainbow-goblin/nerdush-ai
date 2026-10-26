@@ -25,3 +25,11 @@ def test_unknown_age_sources_share_one_compact_note():
     assert len(notes) == 1
     assert "check_mk" in notes[0] and "classification" in notes[0]
     assert "unknown" in notes[0]
+
+
+def test_predicate_counters_are_retained_but_displayed_only_during_diagnosis():
+    result={'rows':[], 'observations':{'groups':{},'selection':{'unknown_filter_inputs':41}}}
+    formats=default_message_formats()
+    assert observation_notes(result,formats,'en')==[]
+    assert '41' in ' '.join(observation_notes(result,formats,'en',diagnosis=True))
+    assert result['observations']['selection']['unknown_filter_inputs']==41

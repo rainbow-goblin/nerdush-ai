@@ -6,15 +6,19 @@ domain from aliases, acquires data or removes anything from a saved result.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from nerdush.presentation.records import projected_keys, projected_semantics, record_view
+from nerdush.presentation.records import (
+    projected_keys,
+    projected_semantics,
+    record_view,
+)
 from nerdush.topology2.field_references import same_value
 from nerdush.topology2.query_common import QueryError
 
@@ -31,6 +35,7 @@ class FieldPreference(BaseModel):
     role: str = ""
     column: dict[str, Any] = Field(default_factory=dict)
     sources: list[str] = Field(default_factory=list)
+    binding_keys: list[str] = Field(default_factory=list)
 
 
 class DisplayProfile(BaseModel):
@@ -84,6 +89,7 @@ class DisplayCatalog(BaseModel):
                 raise ValueError("invalid_display_profile:" + name)
             if set(profile.row_keys) - set(profile.fields):
                 raise ValueError("unknown_profile_row_key:" + name)
+            binding_keys = set(profile.fields)
             for key, field in profile.fields.items():
                 if key in field_ids or not field.labels.get("en"):
                     raise ValueError("duplicate_or_unlabeled_display_field:" + key)
@@ -92,6 +98,10 @@ class DisplayCatalog(BaseModel):
                     raise ValueError("invalid_display_assessment:" + key)
                 if set(field.column) & {"key", "label"}:
                     raise ValueError("display_style_cannot_bind_source_columns:" + key)
+                if (len(field.binding_keys) != len(set(field.binding_keys))
+                        or any(not alias or alias in binding_keys for alias in field.binding_keys)):
+                    raise ValueError("duplicate_profile_binding_key:" + key)
+                binding_keys.update(field.binding_keys)
         if len(field_ids) != self.source["field_count"]:
             raise ValueError("display_assessment_count_mismatch")
         for identity, policy in self.field_policies.items():
@@ -201,8 +211,29 @@ def profile_columns(selection, catalog, rows, keys, *, purpose, language, column
     custom = catalog is not None and selection.profile == catalog.selection.custom_profile
     if catalog is None or selection.profile not in catalog.profiles and not custom:
         raise QueryError("unknown_presentation_profile:" + selection.profile)
-    bindings = selection.bindings
+    bindings = dict(selection.bindings)
+    requested_fields = list(selection.requested_fields)
     profile = catalog.profiles.get(selection.profile)
+    if profile is not None:
+        # Only aliases explicitly declared in YAML are accepted. Query column
+        # names and captions do not supply semantic matches.
+        aliases = {alias: field_id for field_id, field in profile.fields.items() for alias in field.binding_keys}
+        resolved = {}
+        for key, value in bindings.items():
+            field_id = aliases.get(key, key)
+            if field_id in resolved and resolved[field_id] != value:
+                raise QueryError("conflicting_profile_bindings:" + selection.profile + ":" + field_id)
+            resolved[field_id] = value
+        bindings = resolved
+        requested_fields = [aliases.get(key, key) for key in requested_fields]
+        # requested_fields may refer to an exact, uniquely bound column. This
+        # is a reference translation through the model's own binding, not a
+        # guess based on a column name or its value.
+        by_column = {}
+        for field_id, value in bindings.items():
+            by_column.setdefault(value, []).append(field_id)
+        requested_fields = [key if key in profile.fields or len(by_column.get(key, [])) != 1
+                            else by_column[key][0] for key in requested_fields]
     if custom:
         if not selection.reason.strip():
             raise QueryError("custom_profile_requires_reason; use a matching named YAML profile when it covers the requested shape")
@@ -211,8 +242,9 @@ def profile_columns(selection, catalog, rows, keys, *, purpose, language, column
         declared = [*selection.columns, *selection.details]
         if not selection.columns:
             raise QueryError("custom_profile_requires_primary_columns")
-        if {column.key for column in declared} - set(keys) or set(selection.requested_fields) - set(keys):
-            raise QueryError("unknown_custom_profile_column")
+        unknown = ({column.key for column in declared} | set(requested_fields)) - set(keys)
+        if unknown:
+            raise QueryError("unknown_custom_profile_column:" + json.dumps({"unknown": sorted(unknown), "available_columns": sorted(keys)}, ensure_ascii=False))
         if len({column.key for column in declared}) != len(declared):
             raise QueryError("custom_primary_and_details_must_be_distinct")
         for column in declared:
@@ -221,8 +253,13 @@ def profile_columns(selection, catalog, rows, keys, *, purpose, language, column
         selected, details, owner = list(selection.columns), list(selection.details), None
     elif selection.columns or selection.details:
         raise QueryError("named_profile_uses_bindings_not_custom_columns")
-    elif set(bindings) - set(profile.fields) or set(selection.requested_fields) - set(bindings):
-        raise QueryError("unknown_or_unbound_profile_field:" + selection.profile)
+    elif set(bindings) - set(profile.fields) or set(requested_fields) - set(bindings):
+        raise QueryError("unknown_or_unbound_profile_field:" + selection.profile + ":" + json.dumps({
+            "unknown_fields": sorted(set(bindings) - set(profile.fields)),
+            "unbound_requested_fields": sorted(set(requested_fields) - set(bindings)),
+            "available_fields": {key: {"label": value.labels['en'], "binding_keys": value.binding_keys}
+                                 for key, value in profile.fields.items()},
+            "bindings": bindings, "available_columns": sorted(keys)}, ensure_ascii=False))
     if set(bindings.values()) - set(keys):
         raise QueryError("unknown_profile_column:" + ",".join(sorted(set(bindings.values()) - set(keys))))
     if selection.owner is not None and selection.owner not in keys:
@@ -239,7 +276,7 @@ def profile_columns(selection, catalog, rows, keys, *, purpose, language, column
             continue
         if field.placement == "hidden":
             continue
-        requested = field_id in selection.requested_fields
+        requested = field_id in requested_fields
         target = selected if requested or field.placement in primary else details if field.placement in catalog.selection.detail_placements else None
         if target is None:
             continue
@@ -274,8 +311,7 @@ def profile_columns(selection, catalog, rows, keys, *, purpose, language, column
         if len(identities) != len(set(identities)):
             raise QueryError("profile_row_identity_not_unique:" + selection.profile + ":" + ",".join(row_keys)
                              + "; keep the owner and project/group the declared row entity; retained rows are unchanged")
-    requested = (selection.requested_fields if custom else
-                 [bindings[field] for field in selection.requested_fields])
+    requested = (requested_fields if custom else [bindings[field] for field in requested_fields])
     selected, details = display_columns(selected, details, rows, metadata, catalog,
         requested=requested, purpose=purpose, language=language, apply_labels=custom)
     if not selected:
@@ -295,7 +331,7 @@ def validate_profile_selections(draft, reader, catalog, column_type, *, scope, r
     if set(selections) - set(draft.presentation.result_refs):
         raise QueryError("unselected_result_profile")
     for reference, selection in selections.items():
-        if (reference in draft.presentation.result_columns and draft.presentation.result_columns[reference]) or draft.presentation.columns:
+        if (draft.presentation.result_columns.get(reference)) or draft.presentation.columns:
             raise QueryError("choose_profile_or_explicit_columns:" + reference)
         result = reader.result(reference, scope=scope)
         rows, _ = record_view(result.get("rows", []), result.get("column_semantics", {}))

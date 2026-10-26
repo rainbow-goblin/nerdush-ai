@@ -51,6 +51,39 @@ def test_catalog_covers_all_reviewed_cells_with_distinct_authorship():
     assert all(spec.labels['ru'] and spec.labels['en'] for spec in fields.values())
 
 
+@pytest.mark.parametrize('profile,bindings,requested,rows', [
+    ('server_summary',{'F0001':'machine','F0002':'os','F0003':'cpu'},['os'],[{'machine':'alpha','os':'Debian','cpu':'Xeon'}]),
+    ('server_summary',{'F0005':'physical_cores','F0007':'usable_bytes'},['physical_cores','usable_bytes'],[{'physical_cores':32,'usable_bytes':1024**3}]),
+    ('adapter_comparison',{'interface':'nic','speed':'rate'},[],[{'nic':'eno1','rate':10000}]),
+    ('address_dns',{'interface':'nic','ipv4':'address','dns_names':'names'},[],[{'nic':'eno1','address':[{'ip':'192.0.2.1','prefix':24}],'names':['alpha.example']}]),
+    ('ptr',{'ip':'ip','ptr':'names'},[],[{'ip':'192.0.2.1','names':['alpha.example']}]),
+])
+def test_saved_failure_shapes_use_only_declared_aliases_or_exact_own_bindings(runtime,profile,bindings,requested,rows):
+    agent,_,_,graph=runtime
+    draft,ref=draft_for(agent,graph,rows,profile,bindings,requested=requested)
+    before=deepcopy(graph.result(ref,scope='profiles'))
+    answer=render(agent,graph,draft)
+    assert answer.tables and graph.result(ref,scope='profiles')==before
+    if profile=='address_dns': assert '192.0.2.1/24' in answer
+
+
+def test_unrecognized_profile_keys_report_the_actual_contract_without_guessing(runtime):
+    agent,_,_,graph=runtime
+    draft,_=draft_for(agent,graph,[{'nic':'eno1'}],'server_adapters',{'a_similar_caption':'nic'})
+    with pytest.raises(QueryError) as error: render(agent,graph,draft)
+    message=str(error.value)
+    assert 'a_similar_caption' in message and 'available_fields' in message and 'F0010' in message and 'available_columns' in message
+
+
+def test_unknown_custom_column_diagnostic_names_available_columns(runtime):
+    agent,_,_,graph=runtime
+    ref=graph.retain_report({'rows':[{'disk':'sda','capacity':123}], 'columns':['disk','capacity']},scope='profiles')['result_ref']
+    draft=agent.standard.answer_model.model_validate({'presentation':{'result_refs':[ref], 'result_profiles':{ref:{
+        'profile':'custom','reason':'Explicit different shape','columns':[{'key':'missing_usage','label':'Use'}]}}}})
+    with pytest.raises(QueryError) as error:render(agent,graph,draft)
+    assert 'missing_usage' in str(error.value) and 'capacity' in str(error.value) and 'available_columns' in str(error.value)
+
+
 @pytest.mark.asyncio
 async def test_profile_discovery_uses_real_query_boundary_without_source_io(runtime):
     agent,_,_,graph=runtime

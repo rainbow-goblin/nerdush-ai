@@ -41,6 +41,15 @@ def environment():
     return message, update, context, container, runtime
 
 
+@pytest.mark.asyncio
+async def test_explicit_next_count_without_delivered_result_does_not_query_the_model():
+    message,update,context,container,runtime=environment()
+    assert runtime.pending_reply('telegram:123:0:456') is None
+    assert await _continue_reply(update,context,'next 25')
+    message.reply_text.assert_awaited()
+    container.agent.respond.assert_not_awaited()
+
+
 def test_next_25_then_all_has_exact_ranges_and_never_calls_agent():
     async def exercise():
         message, update, context, container, runtime = environment()

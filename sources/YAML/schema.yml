@@ -1,4 +1,4 @@
-version: 27
+version: 28
 
 # Old Port field paths remain readable aliases of the same owner's exact
 # Interface entry. Different identities/contexts and unequal observations
@@ -335,6 +335,11 @@ normalization:
         subsystem_model: {from: [subsystem_model]}
         subsystem_device_id: {from: [subsystem_device_id]}
         revision: {from: [revision]}
+        uuid: {from: [uuid], reject_placeholder: true}
+        serial: {from: [serial], reject_placeholder: true}
+        memory_bytes: {from: [memory_bytes]}
+        driver_version: {from: [driver_version], reject_placeholder: true}
+        cuda_version: {from: [cuda_version], reject_placeholder: true}
     checkmk.disk:
       kinds: [Disk]
       key: {from: [fsnode], steps: [{op: basename}]}
@@ -892,11 +897,17 @@ normalization:
         kind: {from: [fstype], steps: [{op: map, values: {nfs: nfs, nfs4: nfs, cifs: cifs, smbfs: cifs}}]}
         source: {from: [device]}
         source_path: {from: [device], steps: [{op: remote_mount_path}]}
+    ansible.nfs_export:
+      kinds: [NfsExport]
+      fields:
+        path: {from: [path]}
+        clients: {from: [clients]}
     ansible.filesystem:
       kinds: [Filesystem]
       fields:
         name: {from: [mount]}
         mounted: {from: [mounted]}
+        is_snapshot: {from: [is_snapshot]}
         device: {from: [device]}
         filesystem: {from: [fstype]}
         locality:
@@ -1169,6 +1180,7 @@ indexing:
   - hosts.storage.zfs
   - hosts.storage.zfs.filesystems
   - hosts.storage.filesystems
+  - hosts.storage.exports
   - hosts.storage.mounts
   - hosts.dns_names
   - dns_lookups
@@ -1733,6 +1745,7 @@ kinds:
       host: {type: str, required: true, constructor_required: true, description: Canonical exporting server; prefer server_host.}
       path: {type: path, required: true, constructor_required: true, description: Server-side exported path; prefer export_path.}
       evidence: {type: 'list[str]', required: true, description: References to services declaring this server-side export; existence does not prove current accessibility.}
+      allowed_clients: {type: 'list[str]', description: "Exact client selectors from server export configuration. Null means not acquired; empty does not mean universal access."}
 
   SemanticGpu:
     description: "One PCI display device with a stable infrastructure component class."
@@ -1742,11 +1755,17 @@ kinds:
         pci_address: pci_address
         vendor: vendor
         model: model
+        memory_bytes: memory_bytes
+        driver_version: driver_version
+        cuda_version: cuda_version
     fields:
       host: {type: str, required: true, constructor_required: true, description: Canonical owner host of this PCI display component.}
       pci_address: {type: str, required: true, constructor_required: true, description: 'PCI identifier within the owner host, retained for component identity.'}
       vendor: {type: str, description: Selected component manufacturer.}
       model: {type: str, description: Selected original component model string.}
+      memory_bytes: {type: int, unit: byte, range: [0, null], description: 'Reported framebuffer capacity from nvidia-smi, not BAR1 or used/free memory. Read through the canonical GPU reference.'}
+      driver_version: {type: str, description: NVIDIA driver version reported by nvidia-smi.}
+      cuda_version: {type: str, description: 'Maximum CUDA version supported by the NVIDIA driver; does not establish the installed CUDA Toolkit version.'}
       component_class: {type: enum, values: [compute_gpu, integrated_gpu, bmc_display, virtual_display, unknown_display], required: true, constructor_required: true, description: 'Display-device role; compute, integrated, BMC and virtual devices remain distinct.'}
 
   SemanticPlacement:
@@ -2239,6 +2258,7 @@ kinds:
         type: map[str -> Filesystem]
         default: {}
       system_disk:  {type: SystemDisk, description: "System/root filesystem disk inventory."}
+      exports: {type: 'map[str -> NfsExport]', default: {}, description: "Reported server export configuration with exact allowed client selectors and per-client options."}
       raid:         {type: 'map[str -> RaidArray]', description: "RAID arrays keyed by source array identifier.", default: {}}
       raid_disks:   {type: 'map[str -> RaidPhysicalDisk]', description: "Physical RAID disks keyed by controller/enclosure/slot.", default: {}}
       zfs:          {type: 'map[str -> ZfsPool]', key: {form: pool_name}, description: "ZFS pools keyed by pool name.", default: {}}
@@ -2246,6 +2266,17 @@ kinds:
 
     construction:
       mutable: true
+
+  NfsExport:
+    description: "One server-side NFS export obtained from exportfs -v; selectors express access configuration, not observed mounts."
+    fields:
+      path: {type: path, required: true, constructor_required: true, description: Server-side exported path.}
+      clients: {type: 'list[NfsExportClient]', required: true, constructor_required: true, description: Exact configured client selectors with their access options.}
+  NfsExportClient:
+    description: "One NFS client selector and its options; names/netgroups are not hardware evidence."
+    fields:
+      client: {type: str, required: true, constructor_required: true, description: Client network, address, hostname, wildcard or netgroup as reported by exportfs.}
+      options: {type: 'list[str]', required: true, constructor_required: true, description: Exact reported per-client export options.}
 
   SystemDisk:
     description: "The disk/filesystem hosting the system mount."
@@ -2703,6 +2734,10 @@ kinds:
       subsystem_model: {type: str, description: "Source-reported PCI subsystem product name."}
       subsystem_device_id: {type: str, description: "Four-digit hexadecimal PCI subsystem device ID."}
       revision: {type: str, description: "Two-digit hexadecimal PCI device revision."}
+      uuid: {type: str, description: "NVIDIA device UUID reported by nvidia-smi; PCI identity remains host-local."}
+      memory_bytes: {type: int, unit: byte, range: [0, null], description: "Reported GPU framebuffer capacity in bytes; excludes BAR1 and current usage."}
+      driver_version: {type: str, description: "NVIDIA driver version reported by nvidia-smi."}
+      cuda_version: {type: str, description: "Maximum CUDA version supported by this NVIDIA driver, not proof of the installed CUDA Toolkit version."}
     construction:
       behavior: component_live
 
@@ -2731,6 +2766,7 @@ kinds:
         required: true
         constructor_required: true
       mounted: {type: bool, description: "True only for a reported mount record; absent for a monitoring-only filesystem name."}
+      is_snapshot: {type: bool, description: "True for a reported ZFS dataset@snapshot mount. Retain snapshots; ordinary filesystem query recipes exclude confirmed snapshots unless requested."}
       filesystem: {type: str, description: "Reported filesystem type, e.g. ext4, zfs or nfs4."}
       device: {type: str, description: "Reported block device, ZFS dataset or server:/export source. Never infer a physical disk from this string."}
       locality: {type: enum, values: [local, remote, unknown], description: "Filesystem locality from the declared filesystem-type mapping; unrecognized types remain unknown."}

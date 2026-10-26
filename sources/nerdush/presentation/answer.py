@@ -885,7 +885,7 @@ def render_answer(
                 "selection_reuse": result.get("selection_reuse"),
                 "rows": [{key: value for key, value in row.items() if key in {"host", "host_name", "target", "name"}}
                          for row in record_view(result.get("rows", []), result.get("column_semantics", {}))[0]]})
-        for note in observation_notes(result, values.formats, language):
+        for note in observation_notes(result, values.formats, language, diagnosis=presentation.purpose == "diagnosis"):
             if note not in emitted_observation_notes:
                 blocks.append(note)
                 emitted_observation_notes.add(note)

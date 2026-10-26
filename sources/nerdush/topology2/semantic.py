@@ -315,12 +315,17 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             pci = _text(_get(gpu, "pci_address")) or _text(key)
             gpus[f"{name}|{pci}"] = bind_fields(gpu_type(
                 host=name, pci_address=pci, vendor=_text(_get(gpu, "vendor")),
-                model=_text(_get(gpu, "model")), component_class=component_class), gpu)
+                model=_text(_get(gpu, "model")), component_class=component_class,
+                memory_bytes=_get(gpu, "memory_bytes"), driver_version=_text(_get(gpu, "driver_version")),
+                cuda_version=_text(_get(gpu, "cuda_version"))), gpu)
             base = f"hardware.gpus.{key}"
             retain("gpus", f"{name}|{pci}", local_paths(name, base), {
                 "vendor": local_paths(name, base + ".vendor"),
                 "model": local_paths(name, base + ".model"),
                 "pci_address": local_paths(name, base + ".pci_address"),
+                "memory_bytes": local_paths(name, base + ".memory_bytes"),
+                "driver_version": local_paths(name, base + ".driver_version"),
+                "cuda_version": local_paths(name, base + ".cuda_version"),
             })
         aliases = _unique_texts(_get(host, 'aliases', ()))
         groups = _unique_texts(_get(host, 'checkmk_groups', ()))
@@ -430,6 +435,18 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             if authority:
                 clients_by_authority.setdefault(authority, set()).add(name)
 
+        for export_key, export in _items(_get(storage, "exports", {})):
+            path = _text(_get(export, "path"))
+            if not path:
+                continue
+            key = f"{name}|{path}"
+            clients = _unique_texts([_get(client, "client") for client in _values(_get(export, "clients", []))])
+            exports[key] = export_type(name, path, ("configuration:exportfs",), allowed_clients=clients or None)
+            retain("nfs_exports", key, local_paths(name, f"storage.exports.{export_key}"), {
+                "allowed_clients": local_paths(name, f"storage.exports.{export_key}.clients"),
+                "path": local_paths(name, f"storage.exports.{export_key}.path"),
+            })
+            exporters_by_path.setdefault(path, set()).add(name)
         service_zfs = False
         for service_key, service in _items(_get(host, "services", {})):
             description = _service_name(service_key, service)
@@ -440,7 +457,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 previous = exports.get(key)
                 evidence = f"service:{description}"
                 proofs = tuple(dict.fromkeys((*previous.evidence, evidence))) if previous else (evidence,)
-                exports[key] = export_type(name, path, proofs)
+                exports[key] = export_type(name, path, proofs, allowed_clients=previous.allowed_clients if previous else None)
                 retain("nfs_exports", key, local_paths(name, f"services.{service_key}"))
                 exporters_by_path.setdefault(path, set()).add(name)
             if folded.startswith("md softraid "):

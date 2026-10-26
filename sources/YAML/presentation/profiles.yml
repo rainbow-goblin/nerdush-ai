@@ -2,7 +2,7 @@ version: nerdush-presentation/v2
 source:
   workbook: nerdush-observed-tables-predicted.ods
   approved_on: '2026-10-26'
-  field_count: 689
+  field_count: 696
   original_placements: 248
   approved_predictions: 428
   importance_and_priority: Approved trial suggestions, not independently supplied user ratings.
@@ -40,7 +40,7 @@ selection:
   implicit_details: false
   custom_profile: custom
 guidance: 'Every displayed result declares a YAML profile. Choose the matching named context, discover it, and bind
-  exact source keys. Custom is an explicit YAML layout for a genuinely different shape, not a shortcut around field
+  field IDs (or their explicit binding_keys) to exact source keys. requested_fields uses those IDs/keys or an exactly bound query column; it never names an unbound field. Custom is an explicit YAML layout for a genuinely different shape, not a shortcut around field
   preferences: it declares columns, details, owner and row_keys in the same binding. Never use Presentation.columns/result_columns
   while profiles are enabled. The model owns meaning, scope and requested exceptions; code checks structure and executes
   YAML. Row keys describe the displayed entity and must be unique within owner; a failed grain check requires correcting
@@ -58,6 +58,7 @@ profiles:
     source_table: Q001-G01
     fields:
       F0001:
+        binding_keys: [host, owner]
         labels:
           ru: Хост
           en: Host
@@ -71,6 +72,7 @@ profiles:
           compact: true
         role: owner
       F0002:
+        binding_keys: [os]
         labels:
           ru: ОС
           en: OS
@@ -83,6 +85,7 @@ profiles:
         column:
           compact: true
       F0003:
+        binding_keys: [cpu, cpu_model]
         labels:
           ru: CPU
           en: CPU
@@ -95,6 +98,7 @@ profiles:
         column:
           compact: true
       F0004:
+        binding_keys: [vcpu, vcpus, logical_cpu_count]
         labels:
           ru: vCPU
           en: vCPU
@@ -107,6 +111,7 @@ profiles:
         column:
           compact: true
       F0005:
+        binding_keys: [cores, physical_cores]
         labels:
           ru: Физические ядра
           en: Cores
@@ -119,6 +124,7 @@ profiles:
         column:
           compact: true
       F0006:
+        binding_keys: [ram, installed_bytes]
         labels:
           ru: RAM
           en: RAM
@@ -131,6 +137,7 @@ profiles:
         column:
           compact: true
       F0007:
+        binding_keys: [usable_bytes]
         labels:
           ru: Доступно RAM
           en: Usable RAM
@@ -183,6 +190,7 @@ profiles:
     source_table: Q002-G01
     fields:
       F0010:
+        binding_keys: [interface, adapter]
         labels:
           ru: Интерфейс
           en: Interface
@@ -195,6 +203,7 @@ profiles:
         column:
           compact: true
       F0011:
+        binding_keys: [speed, speed_mbps]
         labels:
           ru: Скорость
           en: Speed
@@ -209,6 +218,7 @@ profiles:
           unit: mbit_per_second
           display_unit: compact_rate
       F0012:
+        binding_keys: [mtu]
         labels:
           ru: MTU
           en: MTU
@@ -222,6 +232,7 @@ profiles:
           compact: true
           format: integer
       F0013:
+        binding_keys: [driver]
         labels:
           ru: Драйвер
           en: Driver
@@ -234,6 +245,7 @@ profiles:
         column:
           compact: true
       F0014:
+        binding_keys: [mac]
         labels:
           ru: MAC
           en: MAC
@@ -246,6 +258,7 @@ profiles:
         column:
           compact: true
       F0677:
+        binding_keys: [link, state]
         labels:
           en: Link
           ru: Линк
@@ -1161,6 +1174,56 @@ profiles:
         note: Главная характеристика в этом контексте.
         column:
           compact: true
+      F0693:
+        labels:
+          ru: VRAM
+          en: VRAM
+        observed_label: VRAM
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_request
+        note: NVIDIA device data collected by nvidia-smi; CUDA is driver-supported capability,
+          not installed Toolkit.
+        sources:
+        - Gpu.memory_bytes
+        - SemanticGpu.memory_bytes
+        column:
+          compact: true
+          unit: bytes
+          display_unit: GiB
+      F0694:
+        labels:
+          ru: Драйвер
+          en: Driver
+        observed_label: Драйвер
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_request
+        note: NVIDIA device data collected by nvidia-smi; CUDA is driver-supported capability,
+          not installed Toolkit.
+        sources:
+        - Gpu.driver_version
+        - SemanticGpu.driver_version
+        column:
+          compact: true
+      F0695:
+        labels:
+          ru: CUDA
+          en: CUDA
+        observed_label: CUDA
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_request
+        note: NVIDIA device data collected by nvidia-smi; CUDA is driver-supported capability,
+          not installed Toolkit.
+        sources:
+        - Gpu.cuda_version
+        - SemanticGpu.cuda_version
+        column:
+          compact: true
   q007_g02:
     labels:
       ru: GPU-устройства по хостам · раскрывающиеся детали
@@ -1272,6 +1335,7 @@ profiles:
     source_table: Q008-G01
     fields:
       F0088:
+        binding_keys: [bus]
         labels:
           en: Bus
           ru: Шина
@@ -1286,6 +1350,7 @@ profiles:
         sources:
         - Disk.bus
       F0089:
+        binding_keys: [model]
         labels:
           ru: Модель
           en: Model
@@ -1298,6 +1363,7 @@ profiles:
         column:
           compact: true
       F0090:
+        binding_keys: [size, capacity]
         labels:
           ru: Объём
           en: Size
@@ -1312,6 +1378,7 @@ profiles:
           unit: bytes
           display_unit: TiB
       F0091:
+        binding_keys: [count, disk_count]
         labels:
           ru: Количество
           en: Count
@@ -1324,6 +1391,7 @@ profiles:
         column:
           compact: true
       F0092:
+        binding_keys: [total_size]
         labels:
           ru: Всего
           en: Total size
@@ -1370,6 +1438,7 @@ profiles:
     source_table: Q008-G03
     fields:
       F0094:
+        binding_keys: [device, disk]
         labels:
           ru: Устройство
           en: Device
@@ -1382,6 +1451,7 @@ profiles:
         column:
           compact: true
       F0095:
+        binding_keys: [model]
         labels:
           ru: Модель
           en: Model
@@ -1394,6 +1464,7 @@ profiles:
         column:
           compact: true
       F0096:
+        binding_keys: [size, capacity]
         labels:
           ru: Ёмкость
           en: Size
@@ -1408,6 +1479,7 @@ profiles:
           unit: bytes
           display_unit: TiB
       F0097:
+        binding_keys: [bus]
         labels:
           en: Bus
           ru: Шина
@@ -1422,6 +1494,7 @@ profiles:
         sources:
         - Disk.bus
       F0098:
+        binding_keys: [serial]
         labels:
           ru: Серия
           en: Serial
@@ -1434,6 +1507,7 @@ profiles:
         column:
           compact: true
       F0099:
+        binding_keys: [kind]
         labels:
           ru: Категория
           en: Kind
@@ -1446,6 +1520,7 @@ profiles:
         column:
           compact: true
       F0679:
+        binding_keys: [usage, storage_roles]
         labels:
           en: Pool/RAID
           ru: Пул/RAID
@@ -1761,6 +1836,7 @@ profiles:
     source_table: Q012-G01
     fields:
       F0115:
+        binding_keys: [destination]
         labels:
           ru: Назначение
           en: Destination
@@ -1773,6 +1849,7 @@ profiles:
         column:
           compact: true
       F0116:
+        binding_keys: [type]
         labels:
           ru: Тип
           en: Type
@@ -1785,6 +1862,7 @@ profiles:
         column:
           compact: true
       F0117:
+        binding_keys: [gateway]
         labels:
           ru: Шлюз
           en: Gateway
@@ -1797,6 +1875,7 @@ profiles:
         column:
           compact: true
       F0118:
+        binding_keys: [interface]
         labels:
           ru: Интерфейс
           en: Interface
@@ -1817,6 +1896,7 @@ profiles:
     source_table: Q013-G01
     fields:
       F0119:
+        binding_keys: [interface, adapter]
         labels:
           ru: Интерфейс
           en: Interface
@@ -1829,6 +1909,7 @@ profiles:
         column:
           compact: true
       F0120:
+        binding_keys: [speed, speed_mbps]
         labels:
           ru: Скорость
           en: Speed
@@ -1843,6 +1924,7 @@ profiles:
           unit: mbit_per_second
           display_unit: compact_rate
       F0121:
+        binding_keys: [mtu]
         labels:
           ru: MTU
           en: MTU
@@ -1856,6 +1938,7 @@ profiles:
           compact: true
           format: integer
       F0122:
+        binding_keys: [driver]
         labels:
           ru: Драйвер
           en: Driver
@@ -1868,6 +1951,7 @@ profiles:
         column:
           compact: true
       F0123:
+        binding_keys: [mac]
         labels:
           ru: MAC
           en: MAC
@@ -1880,6 +1964,7 @@ profiles:
         column:
           compact: true
       F0124:
+        binding_keys: [state]
         labels:
           ru: Состояние
           en: State
@@ -2081,6 +2166,7 @@ profiles:
     source_table: Q016-G01
     fields:
       F0137:
+        binding_keys: [host, owner]
         labels:
           ru: Хост
           en: Host
@@ -2093,6 +2179,7 @@ profiles:
         column:
           compact: true
       F0138:
+        binding_keys: [search, search_domains]
         labels:
           en: Search
           ru: Поиск
@@ -2105,6 +2192,7 @@ profiles:
         column:
           compact: true
       F0139:
+        binding_keys: [dns, configured_resolvers]
         labels:
           en: DNS
           ru: DNS
@@ -2117,6 +2205,7 @@ profiles:
         column:
           compact: true
       F0678:
+        binding_keys: [ip, monitoring_address]
         labels:
           en: IP address
           ru: IP-адрес
@@ -2142,6 +2231,7 @@ profiles:
     source_table: Q016-G02
     fields:
       F0140:
+        binding_keys: [interface]
         labels:
           ru: Интерфейс
           en: Interface
@@ -2154,6 +2244,7 @@ profiles:
         column:
           compact: true
       F0141:
+        binding_keys: [ipv4, address]
         labels:
           ru: IPv4
           en: IPv4
@@ -2167,6 +2258,7 @@ profiles:
           compact: true
           format: ipv4_cidr
       F0142:
+        binding_keys: [dns, dns_names, known_dns_names]
         labels:
           ru: DNS-имена
           en: DNS
@@ -2970,6 +3062,7 @@ profiles:
     source_table: Q021-G01
     fields:
       F0196:
+        binding_keys: [aggregate]
         labels:
           ru: Агрегация
           en: Aggregate
@@ -2982,6 +3075,7 @@ profiles:
         column:
           compact: true
       F0197:
+        binding_keys: [member, members]
         labels:
           ru: Порт-участник
           en: Member
@@ -2994,6 +3088,7 @@ profiles:
         column:
           compact: true
       F0198:
+        binding_keys: [lacp, lacp_mode]
         labels:
           ru: Режим LACP
           en: LACP
@@ -3006,6 +3101,7 @@ profiles:
         column:
           compact: true
       F0199:
+        binding_keys: [collecting]
         labels:
           ru: Collecting
           en: Collecting
@@ -3018,6 +3114,7 @@ profiles:
         column:
           compact: true
       F0200:
+        binding_keys: [distributing]
         labels:
           ru: Distributing
           en: Distributing
@@ -3030,6 +3127,7 @@ profiles:
         column:
           compact: true
       F0201:
+        binding_keys: [sync, synchronization]
         labels:
           ru: Синхронизация
           en: Sync
@@ -3042,6 +3140,7 @@ profiles:
         column:
           compact: true
       F0202:
+        binding_keys: [expired]
         labels:
           ru: Expired
           en: Expired
@@ -3054,6 +3153,7 @@ profiles:
         column:
           compact: true
       F0203:
+        binding_keys: [defaulted]
         labels:
           ru: Defaulted
           en: Defaulted
@@ -3066,6 +3166,7 @@ profiles:
         column:
           compact: true
       F0204:
+        binding_keys: [timeout]
         labels:
           ru: Таймаут
           en: Timeout
@@ -3078,6 +3179,7 @@ profiles:
         column:
           compact: true
       F0687:
+        binding_keys: [speed, speed_mbps]
         labels:
           en: Speed
           ru: Скорость
@@ -3105,6 +3207,7 @@ profiles:
     source_table: Q022-G01
     fields:
       F0205:
+        binding_keys: [vlan_id]
         labels:
           ru: VLAN ID
           en: VLAN ID
@@ -3117,6 +3220,7 @@ profiles:
         column:
           compact: true
       F0206:
+        binding_keys: [name, vlan]
         labels:
           ru: VLAN
           en: VLAN
@@ -3129,6 +3233,7 @@ profiles:
         column:
           compact: true
       F0207:
+        binding_keys: [members, member_interfaces]
         labels:
           ru: Участники
           en: Members
@@ -3141,6 +3246,7 @@ profiles:
         column:
           compact: true
       F0208:
+        binding_keys: [active_members, active_interfaces]
         labels:
           ru: Активные участники
           en: Active members
@@ -3161,6 +3267,7 @@ profiles:
     source_table: Q023-G01
     fields:
       F0209:
+        binding_keys: [type]
         labels:
           ru: Тип маршрута
           en: Type
@@ -3173,6 +3280,7 @@ profiles:
         column:
           compact: true
       F0210:
+        binding_keys: [destination]
         labels:
           ru: Назначение
           en: Destination
@@ -3185,6 +3293,7 @@ profiles:
         column:
           compact: true
       F0211:
+        binding_keys: [gateway]
         labels:
           ru: Шлюз
           en: Gateway
@@ -3197,6 +3306,7 @@ profiles:
         column:
           compact: true
       F0212:
+        binding_keys: [interface]
         labels:
           ru: Интерфейс
           en: Interface
@@ -3209,6 +3319,7 @@ profiles:
         column:
           compact: true
       F0213:
+        binding_keys: [protocol]
         labels:
           ru: Протокол
           en: Protocol
@@ -3221,6 +3332,7 @@ profiles:
         column:
           compact: true
       F0214:
+        binding_keys: [table]
         labels:
           ru: Таблица маршрутизации
           en: Table
@@ -3233,6 +3345,7 @@ profiles:
         column:
           compact: true
       F0215:
+        binding_keys: [active]
         labels:
           ru: Активен
           en: Active
@@ -4617,6 +4730,7 @@ profiles:
     source_table: Q029-G01
     fields:
       F0319:
+        binding_keys: [firewall]
         labels:
           ru: Файрвол
           en: Firewall
@@ -4630,6 +4744,7 @@ profiles:
           compact: true
         role: owner
       F0320:
+        binding_keys: [name]
         labels:
           ru: Имя записи
           en: Name
@@ -4642,6 +4757,7 @@ profiles:
         column:
           compact: true
       F0321:
+        binding_keys: [type, record_type]
         labels:
           ru: Тип
           en: Type
@@ -4654,6 +4770,7 @@ profiles:
         column:
           compact: true
       F0322:
+        binding_keys: [value, address]
         labels:
           ru: Значение
           en: Value
@@ -4666,6 +4783,7 @@ profiles:
         column:
           compact: true
       F0323:
+        binding_keys: [source]
         labels:
           ru: Источник
           en: Source
@@ -5106,6 +5224,23 @@ profiles:
         placement: table
         assessment: approved_prediction
         note: Читаемый локальный/удалённый путь.
+        column:
+          compact: true
+      F0696:
+        labels:
+          ru: Клиенты
+          en: Clients
+        observed_label: Клиенты
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_request
+        note: Exact allowed client selectors from server export configuration.
+        sources:
+        - SemanticNfsExport.allowed_clients
+        binding_keys:
+        - clients
+        - allowed_clients
         column:
           compact: true
     row_keys:
@@ -5948,6 +6083,56 @@ profiles:
           compact: true
         sources:
         - SemanticGpu.component_class
+      F0690:
+        labels:
+          ru: VRAM
+          en: VRAM
+        observed_label: VRAM
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_request
+        note: NVIDIA device data collected by nvidia-smi; CUDA is driver-supported capability,
+          not installed Toolkit.
+        sources:
+        - Gpu.memory_bytes
+        - SemanticGpu.memory_bytes
+        column:
+          compact: true
+          unit: bytes
+          display_unit: GiB
+      F0691:
+        labels:
+          ru: Драйвер
+          en: Driver
+        observed_label: Драйвер
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_request
+        note: NVIDIA device data collected by nvidia-smi; CUDA is driver-supported capability,
+          not installed Toolkit.
+        sources:
+        - Gpu.driver_version
+        - SemanticGpu.driver_version
+        column:
+          compact: true
+      F0692:
+        labels:
+          ru: CUDA
+          en: CUDA
+        observed_label: CUDA
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_request
+        note: NVIDIA device data collected by nvidia-smi; CUDA is driver-supported capability,
+          not installed Toolkit.
+        sources:
+        - Gpu.cuda_version
+        - SemanticGpu.cuda_version
+        column:
+          compact: true
   server_vlans:
     labels:
       ru: VLAN-интерфейсы
@@ -7523,6 +7708,7 @@ profiles:
     source_table: Q064-G01
     fields:
       F0521:
+        binding_keys: [ip, address]
         labels:
           ru: IP-адрес
           en: IP
@@ -7535,6 +7721,7 @@ profiles:
         column:
           compact: true
       F0522:
+        binding_keys: [ptr, ptr_names]
         labels:
           ru: PTR-имя
           en: PTR
@@ -7547,6 +7734,7 @@ profiles:
         column:
           compact: true
       F0523:
+        binding_keys: [resolver]
         labels:
           ru: DNS-резолвер
           en: Resolver
@@ -7559,6 +7747,7 @@ profiles:
         column:
           compact: true
       F0524:
+        binding_keys: [status]
         labels:
           ru: Статус
           en: Status
@@ -8478,6 +8667,7 @@ profiles:
     source_table: Q072-G01
     fields:
       F0587:
+        binding_keys: [aggregate]
         labels:
           ru: Aggregate
           en: Aggregate
@@ -8490,6 +8680,7 @@ profiles:
         column:
           compact: true
       F0588:
+        binding_keys: [member, interface]
         labels:
           ru: Member port
           en: Member port
@@ -8502,6 +8693,7 @@ profiles:
         column:
           compact: true
       F0589:
+        binding_keys: [role]
         labels:
           ru: Role
           en: Role
@@ -8514,6 +8706,7 @@ profiles:
         column:
           compact: true
       F0590:
+        binding_keys: [activity]
         labels:
           ru: Activity
           en: Activity
@@ -8526,6 +8719,7 @@ profiles:
         column:
           compact: true
       F0591:
+        binding_keys: [aggregation]
         labels:
           ru: Aggregating
           en: Aggregating
@@ -8538,6 +8732,7 @@ profiles:
         column:
           compact: true
       F0592:
+        binding_keys: [collecting]
         labels:
           ru: Collecting
           en: Collecting
@@ -8550,6 +8745,7 @@ profiles:
         column:
           compact: true
       F0593:
+        binding_keys: [distributing]
         labels:
           ru: Distributing
           en: Distributing
@@ -8562,6 +8758,7 @@ profiles:
         column:
           compact: true
       F0594:
+        binding_keys: [synchronization, sync]
         labels:
           ru: Synchronized
           en: Synchronized
@@ -8574,6 +8771,7 @@ profiles:
         column:
           compact: true
       F0595:
+        binding_keys: [receive_state]
         labels:
           en: Rx state
           ru: Приём
@@ -8586,6 +8784,7 @@ profiles:
         column:
           compact: true
       F0596:
+        binding_keys: [transmit_state]
         labels:
           ru: Transmit state
           en: Transmit state
@@ -8598,6 +8797,7 @@ profiles:
         column:
           compact: true
       F0597:
+        binding_keys: [mux_state]
         labels:
           en: Mux
           ru: Mux
@@ -8610,6 +8810,7 @@ profiles:
         column:
           compact: true
       F0598:
+        binding_keys: [timeout]
         labels:
           ru: Timeout
           en: Timeout
@@ -8622,6 +8823,7 @@ profiles:
         column:
           compact: true
       F0599:
+        binding_keys: [expired]
         labels:
           ru: Expired
           en: Expired
@@ -8634,6 +8836,7 @@ profiles:
         column:
           compact: true
       F0600:
+        binding_keys: [defaulted]
         labels:
           ru: Defaulted
           en: Defaulted
@@ -8646,6 +8849,7 @@ profiles:
         column:
           compact: true
       F0601:
+        binding_keys: [key]
         labels:
           ru: Observation key
           en: Key
@@ -8658,6 +8862,7 @@ profiles:
         column:
           compact: true
       F0688:
+        binding_keys: [actor]
         labels:
           en: Actor
           ru: Локальная сторона
@@ -8670,6 +8875,7 @@ profiles:
         column:
           compact: true
       F0689:
+        binding_keys: [partner]
         labels:
           en: Partner
           ru: Соседняя сторона
@@ -9829,3 +10035,12 @@ field_policies:
     placement: hidden
   GpuLive.key:
     placement: hidden
+
+  Disk.bus:
+    placement: table
+    labels: {en: Bus, ru: Шина}
+  Disk.type:
+    placement: on_request
+    note: Medium category, not SAS/SATA/NVMe bus; ordinary disk classification uses Disk.bus.
+  Filesystem.is_snapshot:
+    placement: on_request

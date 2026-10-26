@@ -20,6 +20,37 @@ MOUNTS = r"""20 1 9:0 / / rw,relatime - ext4 /dev/md0p1 rw
 """
 
 
+def test_snapshot_mounts_are_identified_without_deleting_evidence(standard):
+    rows=filesystem_rows([],parse_mountinfo(MOUNTS+'24 20 0:44 / /snap rw - zfs tank/data@daily rw\n'))
+    assert len(rows)==5 and rows[-1]['is_snapshot'] is True
+    branches=project('ansible_facts',{'ansible_mounted_filesystems':rows},standard,
+        default_catalogue().declaration,platform='linux',observed_at=CAPTURED)
+    branch=next(b for b in branches if b.path=='storage.filesystems')
+    assert branch.value['/snap']['is_snapshot'] is True
+    assert branch.value['/data']['is_snapshot'] is False
+
+
+def test_real_yaml_filesystem_recipe_excludes_snapshots_but_keeps_canonical_rows(standard,settings):
+    import yaml
+    from pathlib import Path
+    from nerdush.config import Topology2QuerySettings
+    from nerdush.topology2.cypher_graph import GraphSchema, GraphView
+    from nerdush.topology2.cypher_parser import parse
+    from nerdush.topology2.cypher_runtime import Executor, Validator
+    from nerdush.topology2.query_common import WorkBudget
+    from test_ansible_gpu_inventory import snapshot
+    rows=filesystem_rows([],parse_mountinfo(MOUNTS+'24 20 0:44 / /snap rw - zfs tank/data@daily rw\n'))
+    graph=snapshot(standard,settings,{'ansible_mounted_filesystems':rows})
+    guide=yaml.safe_load((Path(__file__).parents[1]/'YAML/prompts/e0_contract.yml').read_text())['query_guides']['filesystem_query_patterns']
+    query=guide.split('Mounted filesystem rows: ',1)[1].split('. Locality',1)[0]
+    limits=Topology2QuerySettings();schema=GraphSchema(default_catalogue().declaration)
+    statement=parse(query,limits);Validator(schema,{'host':'srv'},{}).validate(statement)
+    runner=Executor(GraphView(graph,schema,WorkBudget(limits)),{'host':'srv'})
+    result=runner.result(runner.run(statement))['rows']
+    assert len(result)==4 and '/snap' not in [row['mount'] for row in result]
+    assert len(next(iter(graph.hosts.values())).storage.filesystems)==5
+
+
 def test_repeated_mount_paths_and_unknown_locality_do_not_lose_observations(standard):
     rows = parse_mountinfo(MOUNTS + "24 20 0:44 / /data rw - futurefs other-device rw\n")
     branches = project("ansible_facts", {"ansible_mounted_filesystems": rows}, standard,

@@ -108,7 +108,7 @@ def test_adapter_accepts_only_the_declared_read_command_and_guards(standard):
 
 def collect(monkeypatch, standard, settings, *, pci_result=None, pci_event="runner_on_ok", reverse=False,
             system="Linux", include_pci=True, fstab_result=None, link_result=None, setup_interfaces=None,
-            mount_result=None, setup_mounts=None):
+            mount_result=None, setup_mounts=None, nvidia_result=None, export_result=None):
     """Emulate runner's task events while inspecting the actual generated playbook."""
     events = [("Gather fixed read-only facts", "runner_on_ok", {"ansible_facts": {
         "system": system, "product_uuid": UUID, "memtotal_mb": 1024,
@@ -122,6 +122,10 @@ def collect(monkeypatch, standard, settings, *, pci_result=None, pci_event="runn
         events.append(("Read Linux link relationships", "runner_on_ok", link_result))
     if mount_result is not None:
         events.append(("Read Linux mounted filesystems", "runner_on_ok", mount_result))
+    if nvidia_result is not None:
+        events.append(("Read optional NVIDIA device inventory", "runner_on_ok", nvidia_result))
+    if export_result is not None:
+        events.append(("Read optional NFS export configuration", "runner_on_ok", export_result))
     if reverse:
         events.reverse()
     def run(**kwargs):
