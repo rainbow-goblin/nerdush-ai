@@ -1,0 +1,1722 @@
+purpose: documentation_only_not_runtime_policy
+schema_version: 26
+captured_graph: nerdush-graph2-20261026T005120Z.zip
+types: 132
+fields: 1262
+contract_sha256: 93d71bae439191b383738507185c490fe4d83ac959ffefdafa091ecf0e310fff
+reviewed_links:
+- owners: hosts
+  source: hardware.ports
+  target: network.interfaces
+  identity:
+  - name
+  - kind
+  - source_context
+  - snmp_index
+- owners: hosts
+  source: network.aggregates
+  target: network.interfaces
+  identity:
+  - source_context
+  - snmp_index
+  target_values:
+    kind: aggregate
+groups:
+  host_header:
+    reason: Mutable canonical header; views pin normalized generation-local dimensions. Equal immutable alias/group/parent
+      tuples are reused by identity. A view must not follow later Host mutation.
+  inventory:
+    reason: Canonical object attributes retain component identity, scope and units. RAM modules, flash, controller
+      disks and OS disks are distinct objects even when strings or capacities coincide.
+  network:
+    reason: Port and Aggregate share equal declared Interface fields. Physical, logical and family MTUs, current
+      and permanent MACs, observed routes and subnet declarations keep separate meanings.
+  monitoring_binding:
+    reason: These are service/component locators for lazy observations; a filesystem check or disk activity item
+      does not establish one-to-one hardware disk identity.
+  captured_observation:
+    reason: NETCONF/LLDP/ARP/FDB/VLAN/LACP/optical observations retain source, device/RE, member, lane, instance
+      and collection context. Consolidated values may summarize several observations.
+  configuration:
+    reason: Configured intent remains on its provider and is separate from observed state and DNS answers. Equal
+      pf01/pf02 records are independent observations. Firewall/NAT/aliases remain passive.
+  dns:
+    reason: DnsLookup is one resolver/question/time; DnsResolution is a union/association; DnsNameBinding belongs
+      to one unique asset. Only equal address/lookup-key fields share a resolution. TTL and coverage remain independent.
+  source_evidence:
+    reason: Raw captures, per-collector normalized patches, selected canonical values, conflicts and provenance
+      serve different purposes. They retain independent identity and are not rebound into canonical evidence.
+  live_observation:
+    reason: Lazy time-scoped observations, not static capacities. Values from different checks or collection times
+      remain distinct; no live read is performed during static compaction.
+  measurement:
+    reason: Metric occurrences, units, thresholds and original labels remain associated with the originating check;
+      equal values do not authorize merging measurements.
+  diagnostic:
+    reason: Acquisition/coverage/gap records describe particular attempts or selectors. Repeated error labels are
+      not duplicate inventory or proof of completeness.
+  reference_container:
+    reason: Containers and indexes retain object references, asset-key sets or lookup keys. Owner-local virtual
+      keys are query context and not extra stored record fields.
+  semantic_projection:
+    reason: All public semantic types are generated from schema.yml. Equal direct facts use declared references;
+      normalized dimensions, counts, parsed NFS fields, graph paths and consolidated evidence remain derived.
+reviewed:
+  Address:
+    group: network
+    fields:
+    - dns_names
+    - key
+    - prefix
+  Aggregate:
+    group: network
+    fields:
+    - description
+    - key
+    - lacp
+    - lacp_observations
+    - mac
+    - members
+    - mtu
+    - snmp_index
+    - source_context
+    - speed_mbps
+  AssetSet:
+    group: reference_container
+    fields:
+    - key
+  Bios:
+    group: inventory
+    fields:
+    - date
+    - key
+    - vendor
+    - version
+  Board:
+    group: inventory
+    fields:
+    - key
+    - model
+    - serial
+    - vendor
+  Chassis:
+    group: inventory
+    fields:
+    - description
+    - key
+    - model
+    - serial
+    - type
+    - vendor
+  Check:
+    group: monitoring_binding
+    fields:
+    - check_command
+    - checkmk_description
+    - checkmk_groups
+    - checkmk_host_name
+    - checkmk_labels
+    - display_name
+    - hostname
+    - key
+    - kind
+    - path
+    - port
+    - scheme
+    - source
+    - url
+  ComponentReport:
+    group: diagnostic
+    fields:
+    - coverage
+    - created
+    - gaps
+    - key
+  ConfiguredDnsRecord:
+    group: configuration
+    fields:
+    - description
+    - key
+    - name
+    - origin
+    - record_type
+    - redirect_zone
+    - value
+  ConfiguredRelation:
+    group: semantic_projection
+    fields:
+    - address
+    - backend_status
+    - binding
+    - condition
+    - configuration_status
+    - frontend
+    - key
+    - listener_address
+    - listener_port
+    - listener_status
+    - name
+    - observed_at
+    - port
+    - provider
+    - relation
+    - source
+    - source_path
+    - target_assets
+    - target_hosts
+  ConfiguredRoute:
+    group: configuration
+    fields:
+    - description
+    - destination
+    - disabled
+    - gateway
+    - gateway_name
+    - interface
+    - key
+    - reported_target
+  Controller:
+    group: inventory
+    fields:
+    - class
+    - key
+    - model
+  Cpu:
+    group: inventory
+    fields:
+    - architecture
+    - checkmk_descriptions
+    - cores_per_socket
+    - key
+    - logical_cpu_count
+    - logical_threads
+    - model
+    - physical_cores
+    - sockets
+    - threads_per_core
+    - vcpus
+  CpuLive:
+    group: live_observation
+    fields:
+    - context_switches
+    - guest
+    - iowait_percent
+    - issues
+    - key
+    - load1
+    - load15
+    - load5
+    - major_page_faults
+    - page_swap_in
+    - page_swap_out
+    - process_creations
+    - sources
+    - steal
+    - system
+    - user
+    - util
+  Dataset:
+    group: inventory
+    fields:
+    - filesystems
+    - key
+    - nfs_export
+  DeviceAlarm:
+    group: captured_observation
+    fields:
+    - category
+    - description
+    - key
+    - severity
+    - since
+    - since_epoch_seconds
+  DiscoveredAddress:
+    group: network
+    fields:
+    - dns_names
+    - key
+    - prefix
+  Disk:
+    group: inventory
+    fields:
+    - bus
+    - key
+    - kind
+    - model
+    - mount_points
+    - partitions
+    - sas_address
+    - serial
+    - size_bytes
+    - storage_roles
+    - type
+    - vendor
+    - wwn
+  DiskActivity:
+    group: monitoring_binding
+    fields:
+    - key
+    - name
+  DiskLive:
+    group: live_observation
+    fields:
+    - detail_text
+    - disk_average_read_request_size
+    - disk_average_read_wait
+    - disk_average_request_size
+    - disk_average_wait
+    - disk_average_write_request_size
+    - disk_average_write_wait
+    - disk_latency
+    - disk_queue_length
+    - disk_read_ios
+    - disk_read_ql
+    - disk_read_throughput
+    - disk_utilization
+    - disk_write_ios
+    - disk_write_ql
+    - disk_write_throughput
+    - issues
+    - key
+    - sources
+    - state
+    - status_text
+  DnsConfiguration:
+    group: configuration
+    fields:
+    - configured_listen_interfaces
+    - dnsmasq_enabled
+    - domain_overrides
+    - forwarder_listen_interfaces
+    - key
+    - listen_addresses
+    - listen_interfaces
+    - records
+    - unbound_enabled
+  DnsForwardZone:
+    group: configuration
+    fields:
+    - description
+    - domain
+    - key
+    - server
+    - tls_hostname
+  DnsLookup:
+    group: dns
+    fields:
+    - addresses
+    - attempted_at
+    - cached
+    - canonical_name
+    - complete
+    - error
+    - expires_at
+    - key
+    - observed_at
+    - query_name
+    - record_type
+    - records
+    - resolver
+    - status
+  DnsNameBinding:
+    group: dns
+    fields:
+    - addresses
+    - complete
+    - expires_at
+    - key
+    - lookup_keys
+    - observed_at
+  DnsRecord:
+    group: dns
+    fields:
+    - expires_at
+    - forward_confirmed
+    - key
+    - owner
+    - record_type
+    - ttl_seconds
+    - value
+  DnsReference:
+    group: dns
+    fields:
+    - host_asset
+    - host_name
+    - key
+    - path
+  DnsResolution:
+    group: dns
+    fields:
+    - addresses
+    - candidate_assets
+    - complete
+    - issues
+    - key
+    - lookup_keys
+    - references
+    - status
+    - target
+  EnvironmentObservation:
+    group: captured_observation
+    fields:
+    - category
+    - comment
+    - key
+    - name
+    - status
+    - temperature_celsius
+  ExtensionObject:
+    group: source_evidence
+    fields:
+    - complete
+    - fields
+    - issues
+    - key
+    - source_object_path
+    - source_path
+  ExtensionSource:
+    group: source_evidence
+    fields:
+    - attempted_at
+    - capture_complete
+    - complete
+    - issues
+    - key
+    - objects
+    - observed_at
+    - source
+    - state
+  ExtensionValue:
+    group: source_evidence
+    fields:
+    - boolean
+    - integer
+    - key
+    - number
+    - observed_at
+    - size
+    - text
+    - value_type
+  Filesystem:
+    group: monitoring_binding
+    fields:
+    - key
+    - name
+  FilesystemInventory:
+    group: captured_observation
+    fields:
+    - available_blocks
+    - device
+    - key
+    - mount
+    - total_blocks
+    - used_blocks
+    - used_percent
+  FilesystemLive:
+    group: live_observation
+    fields:
+    - detail_text
+    - fs_free
+    - fs_size
+    - fs_used
+    - fs_used_percent
+    - growth
+    - inodes_used
+    - issues
+    - key
+    - sources
+    - state
+    - status_text
+    - trend
+  FirewallConfiguration:
+    group: configuration
+    fields:
+    - aliases
+    - key
+    - outbound_mode
+    - outbound_nat
+    - rules
+  FirewallRule:
+    group: configuration
+    fields:
+    - action
+    - description
+    - destination
+    - destination_negated
+    - destination_port
+    - disabled
+    - id
+    - interface
+    - ip_version
+    - key
+    - protocol
+    - source
+    - source_negated
+    - source_port
+  ForwardingEngine:
+    group: captured_observation
+    fields:
+    - cpu_interrupt_percent
+    - cpu_total_percent
+    - key
+    - memory_buffer_percent
+    - memory_bytes
+    - memory_heap_percent
+    - name
+    - slot
+    - status
+    - temperature_celsius
+  Gpu:
+    group: inventory
+    fields:
+    - class_id
+    - class_name
+    - device_id
+    - inventory_reported
+    - key
+    - model
+    - pci_address
+    - revision
+    - serial
+    - subsystem_device_id
+    - subsystem_model
+    - subsystem_vendor
+    - subsystem_vendor_id
+    - vendor
+    - vendor_id
+  GpuLive:
+    group: live_observation
+    fields:
+    - bar1_mem_usage_free
+    - bar1_mem_usage_total
+    - bar1_mem_usage_used
+    - decoder_utilization
+    - encoder_utilization
+    - fb_mem_usage_free
+    - fb_mem_usage_total
+    - fb_mem_usage_used
+    - gpu_utilization
+    - issues
+    - key
+    - mem_used_percent
+    - power_usage
+    - sources
+    - temp
+  Hardware:
+    group: inventory
+    fields:
+    - alarms
+    - chassis
+    - controllers
+    - cpu
+    - disks
+    - environment
+    - fans
+    - forwarding_engines
+    - gpus
+    - key
+    - memory
+    - modules
+    - ports
+    - power_supplies
+    - routing_engines
+    - sensor_groups
+    - sensors
+    - server
+    - temperature_sensors
+    - virtual_chassis_members
+  HighAvailability:
+    group: configuration
+    fields:
+    - config_sync_peer
+    - key
+    - pfsync_enabled
+    - pfsync_interface
+    - pfsync_peer
+    - synchronized_sections
+  Host:
+    group: host_header
+    fields:
+    - aliases
+    - asset
+    - checkmk_address
+    - checkmk_alias
+    - checkmk_group
+    - checkmk_groups
+    - checkmk_labels
+    - checkmk_parents
+    - criticality
+    - device_type
+    - dns_names
+    - extensions
+    - hardware
+    - hosted_on
+    - identity_anchor
+    - identity_interface
+    - identity_mac
+    - key
+    - machine_type
+    - name
+    - network
+    - os
+    - platform
+    - reported_checkmk_address
+    - resolution
+    - services
+    - sources
+    - storage
+    - timezone
+    - virtualization
+  HostLive:
+    group: live_observation
+    fields:
+    - acknowledged
+    - key
+    - last_check
+    - last_state_change
+    - next_check
+    - observed_at
+    - perf_data
+    - plugin_output
+    - scheduled_downtime_depth
+    - state
+  HostedOn:
+    group: inventory
+    fields:
+    - host
+    - key
+    - provider
+  IdentityReference:
+    group: reference_container
+    fields:
+    - count
+    - hosts
+    - key
+  Interface:
+    group: network
+    fields:
+    - addresses
+    - admin_status
+    - counters
+    - description
+    - encapsulation
+    - issues
+    - key
+    - kind
+    - last_flapped
+    - link_type
+    - lldp_neighbors
+    - mac
+    - master
+    - members
+    - mtu
+    - mtu_by_family
+    - name
+    - network_id
+    - oper_status
+    - parent
+    - permanent_mac
+    - reported_mac
+    - snmp_description
+    - snmp_index
+    - snmp_type
+    - source_context
+    - speed_mbps
+    - unprefixed_addresses
+    - vlan_id
+  InterfaceCounters:
+    group: captured_observation
+    fields:
+    - input_bps
+    - input_bytes
+    - input_drops
+    - input_errors
+    - input_packets
+    - input_pps
+    - key
+    - output_bps
+    - output_bytes
+    - output_drops
+    - output_errors
+    - output_packets
+    - output_pps
+  InterfaceLive:
+    group: live_observation
+    fields:
+    - detail_text
+    - inbcast
+    - inbound
+    - indisc
+    - inerr
+    - inmcast
+    - innucast
+    - inucast
+    - ip4_in_blocked
+    - issues
+    - key
+    - outbcast
+    - outbound
+    - outdisc
+    - outerr
+    - outmcast
+    - outnucast
+    - outqlen
+    - outucast
+    - sources
+    - state
+    - status_text
+  LacpObservation:
+    group: captured_observation
+    fields:
+    - activity
+    - aggregation
+    - collecting
+    - defaulted
+    - distributing
+    - expired
+    - interface
+    - key
+    - mux_state
+    - receive_state
+    - role
+    - synchronization
+    - timeout
+    - transmit_state
+  Listen:
+    group: monitoring_binding
+    fields:
+    - key
+    - port
+    - protocol
+  LiveSource:
+    group: measurement
+    fields:
+    - check_command
+    - description
+    - host_name
+    - key
+    - observation
+  LldpNeighbor:
+    group: captured_observation
+    fields:
+    - chassis_id
+    - issues
+    - key
+    - local_parent
+    - local_port_id
+    - local_port_id_subtype
+    - local_port_number
+    - management_address
+    - management_addresses
+    - port
+    - port_label
+    - reported_chassis_id
+    - reported_chassis_subtype
+    - reported_management_address
+    - reported_port_subtype
+    - reported_system
+    - source_context
+    - source_row
+    - system
+    - system_description
+  LldpObservation:
+    group: captured_observation
+    fields:
+    - key
+    - local_port
+    - matches
+    - neighbor
+    - source_row
+  MacTableEntry:
+    group: captured_observation
+    fields:
+    - age
+    - flags
+    - instance
+    - interface
+    - interfaces
+    - key
+    - mac
+    - reported_mac
+    - vlan
+    - vlan_tag
+  ManagementAddress:
+    group: network
+    fields:
+    - family
+    - key
+    - value
+  Memory:
+    group: inventory
+    fields:
+    - error_correction
+    - flash_devices
+    - installed_bytes
+    - key
+    - modules
+    - scope
+    - usable_bytes
+  MemoryDevice:
+    group: inventory
+    fields:
+    - bank
+    - form_factor
+    - issues
+    - key
+    - locator
+    - manufacturer
+    - part_number
+    - serial
+    - size_bytes
+    - source_index
+    - type
+  MemoryLive:
+    group: live_observation
+    fields:
+    - active
+    - active_anon
+    - active_file
+    - anon_huge_pages
+    - anon_pages
+    - balloon
+    - bounce
+    - buffers
+    - cached
+    - caches
+    - cma_free
+    - cma_total
+    - commit_limit
+    - dirty
+    - file_huge_pages
+    - file_pmd_mapped
+    - hardware_corrupted
+    - huge_pages_free
+    - huge_pages_rsvd
+    - huge_pages_surp
+    - huge_pages_total
+    - hugetlb
+    - inactive
+    - inactive_anon
+    - inactive_file
+    - issues
+    - kernel_stack
+    - key
+    - kreclaimable
+    - mapped
+    - mem_available
+    - mem_free
+    - mem_lnx_committed_as
+    - mem_lnx_page_tables
+    - mem_lnx_shmem
+    - mem_lnx_total_used
+    - mem_total
+    - mem_used
+    - mem_used_percent
+    - mlocked
+    - nfs_unstable
+    - pagefile_free
+    - pagefile_used
+    - pagefile_used_percent
+    - pending
+    - percpu
+    - sec_page_tables
+    - shmem_huge_pages
+    - shmem_pmd_mapped
+    - slab
+    - sources
+    - sreclaimable
+    - sunreclaim
+    - swap_cached
+    - swap_free
+    - swap_total
+    - swap_used
+    - total_total
+    - total_used
+    - unaccepted
+    - unevictable
+    - writeback
+    - writeback_tmp
+    - zswap
+    - zswapped
+  MemoryModule:
+    group: inventory
+    fields:
+    - bank
+    - form_factor
+    - issues
+    - key
+    - locator
+    - manufacturer
+    - part_number
+    - serial
+    - size_bytes
+    - source_index
+    - type
+  Metric:
+    group: measurement
+    fields:
+    - critical
+    - issues
+    - key
+    - maximum
+    - minimum
+    - name
+    - raw
+    - unit
+    - value
+    - warning
+  MetricSet:
+    group: measurement
+    fields:
+    - issues
+    - key
+    - observations
+    - raw
+  Module:
+    group: inventory
+    fields:
+    - clei
+    - key
+    - model
+    - model_number
+    - part_number
+    - serial
+    - version
+  MonitoringTarget:
+    group: monitoring_binding
+    fields:
+    - checkmk_alias
+    - checkmk_group
+    - checkmk_groups
+    - checkmk_labels
+    - checkmk_parents
+    - checks
+    - criticality
+    - hardware
+    - key
+    - name
+    - network
+    - object_role
+    - platform
+    - reported_checkmk_address
+    - services
+    - sources
+    - storage
+  Mount:
+    group: inventory
+    fields:
+    - key
+    - kind
+    - local_mount_path
+    - remote_path
+    - reported_remote_source
+    - resolved_server_host
+    - source
+    - source_host
+    - source_path
+  NeighborTableEntry:
+    group: captured_observation
+    fields:
+    - address
+    - flags
+    - interface
+    - key
+    - mac
+    - state
+  NetworkAlias:
+    group: configuration
+    fields:
+    - description
+    - key
+    - name
+    - type
+    - values
+  NetworkEndpoint:
+    group: monitoring_binding
+    fields:
+    - key
+    - name
+  NetworkGateway:
+    group: configuration
+    fields:
+    - address
+    - configured_interface
+    - description
+    - disabled
+    - interface
+    - key
+    - monitor
+    - monitor_disabled
+    - name
+  NetworkSection:
+    group: network
+    fields:
+    - aggregates
+    - configured_routes
+    - discovered_addresses
+    - dns_search
+    - dns_servers
+    - gateways
+    - high_availability
+    - interfaces
+    - key
+    - lldp_unresolved
+    - mac_table
+    - monitored_interfaces
+    - neighbor_table
+    - routes
+    - routing
+    - virtual_ips
+    - vlans
+  NtpConfiguration:
+    group: configuration
+    fields:
+    - configured_listen_interfaces
+    - enabled
+    - key
+    - listen_addresses
+    - listen_interfaces
+    - orphan_mode
+    - pool_servers
+    - preferred_servers
+    - servers
+  OpticsChannel:
+    group: captured_observation
+    fields:
+    - bias_current_ma
+    - key
+    - lane
+    - rx_power_dbm
+    - tx_power_dbm
+  OpticsObservation:
+    group: captured_observation
+    fields:
+    - active_alarms
+    - channels
+    - key
+    - temperature_celsius
+    - voltage_volts
+  Os:
+    group: inventory
+    fields:
+    - base
+    - base_version
+    - codename
+    - description
+    - kernel
+    - key
+    - product
+    - uptime
+    - version
+  OutboundNatRule:
+    group: configuration
+    fields:
+    - description
+    - destination
+    - destination_negated
+    - disabled
+    - interface
+    - key
+    - source
+    - source_negated
+    - target
+  Port:
+    group: network
+    fields:
+    - admin_status
+    - description
+    - driver
+    - issues
+    - key
+    - kind
+    - lldp_neighbor
+    - lldp_neighbors
+    - mac
+    - master
+    - members
+    - model
+    - mtu
+    - name
+    - oper_status
+    - optics
+    - parent
+    - pci_address
+    - permanent_mac
+    - promiscuous
+    - reported_mac
+    - snmp_description
+    - snmp_index
+    - snmp_type
+    - source_context
+    - speed_mbps
+    - transceiver
+    - vendor
+  ProxyAcl:
+    group: configuration
+    fields:
+    - expression
+    - key
+    - name
+    - negated
+    - redacted
+    - value
+  ProxyAction:
+    group: configuration
+    fields:
+    - action
+    - backend
+    - condition
+    - key
+  ProxyConfiguration:
+    group: configuration
+    fields:
+    - carp_device
+    - enabled
+    - frontends
+    - key
+    - pools
+    - resolvers
+  ProxyEndpoint:
+    group: configuration
+    fields:
+    - address
+    - key
+    - name
+    - port
+    - reported_address
+    - status
+  ProxyFrontend:
+    group: configuration
+    fields:
+    - acls
+    - actions
+    - default_pool
+    - key
+    - listeners
+    - mode
+    - name
+    - primary_frontend
+    - secondary
+    - status
+  ProxyPool:
+    group: configuration
+    fields:
+    - balance
+    - health_check
+    - key
+    - name
+    - servers
+  ProxyResolver:
+    group: configuration
+    fields:
+    - address
+    - key
+    - name
+    - port
+  RaidArray:
+    group: inventory
+    fields:
+    - key
+    - kind
+    - level
+    - members
+  RaidPhysicalDisk:
+    group: inventory
+    fields:
+    - key
+    - model
+    - role
+    - serial
+  Resolution:
+    group: source_evidence
+    fields:
+    - branches
+    - classification
+    - conflicts
+    - key
+  ResolutionBranch:
+    group: source_evidence
+    fields:
+    - key
+    - origins
+  Route:
+    group: network
+    fields:
+    - active
+    - age_seconds
+    - destination
+    - gateway
+    - interface
+    - issues
+    - key
+    - preference
+    - protocol
+    - reported_gateway
+    - reported_target
+    - reported_type
+    - source_row
+    - table
+    - type
+  RoutingEngine:
+    group: captured_observation
+    fields:
+    - boot_time
+    - cpu_idle_percent
+    - cpu_interrupt_percent
+    - cpu_system_percent
+    - cpu_temperature_celsius
+    - cpu_user_percent
+    - installed_memory_bytes
+    - key
+    - last_reboot_reason
+    - load_fifteen
+    - load_five
+    - load_one
+    - memory_used_percent
+    - model
+    - name
+    - role
+    - serial
+    - slot
+    - source_context
+    - status
+    - temperature_celsius
+    - uptime_seconds
+    - usable_memory_bytes
+  RoutingInstance:
+    group: network
+    fields:
+    - key
+    - protocols
+  Run:
+    group: diagnostic
+    fields:
+    - asset
+    - attempted_at
+    - function
+    - key
+    - missing_fields
+    - observed_at
+    - path
+    - reason
+    - rejected
+    - state
+  SelectorCoverage:
+    group: diagnostic
+    fields:
+    - key
+    - matched
+    - selected
+    - unmatched
+  SelectorGap:
+    group: diagnostic
+    fields:
+    - command
+    - component
+    - host
+    - item_pattern
+    - key
+    - service
+  SemanticDependency:
+    group: semantic_projection
+    fields:
+    - dependent
+    - depth
+    - key
+    - monitoring_ancestor_host
+    - monitoring_descendant_host
+    - monitoring_hops
+    - monitoring_host_path
+    - path
+    - root
+  SemanticGpu:
+    group: semantic_projection
+    fields:
+    - component_class
+    - host
+    - key
+    - model
+    - owner_host
+    - pci_address
+    - vendor
+  SemanticHost:
+    group: semantic_projection
+    fields:
+    - aliases
+    - asset
+    - bmc_displays
+    - canonical_cpu_model
+    - canonical_host
+    - canonical_os
+    - canonical_vendor
+    - checkmk_address
+    - checkmk_groups
+    - checkmk_parents
+    - compute_gpus
+    - cpu_family
+    - cpu_model
+    - criticality
+    - device_type
+    - hardware_model
+    - hardware_serial
+    - host
+    - hypervisor
+    - installed_memory_bytes
+    - integrated_gpus
+    - key
+    - logical_threads
+    - machine_type
+    - normalized_os
+    - normalized_vendor
+    - os_major
+    - os_release
+    - physical_cores
+    - platform
+    - reported_logical_cpus
+    - usable_memory_bytes
+    - virtual_displays
+  SemanticLink:
+    group: semantic_projection
+    fields:
+    - evidence
+    - key
+    - local_host
+    - local_port
+    - management_address
+    - remote_host
+    - remote_port
+    - reported_remote_port
+    - reported_remote_system
+    - reported_system
+    - resolved
+    - resolved_remote_host
+  SemanticNfsExport:
+    group: semantic_projection
+    fields:
+    - evidence
+    - export_path
+    - host
+    - key
+    - path
+    - server_host
+  SemanticNfsMount:
+    group: semantic_projection
+    fields:
+    - authority
+    - authority_type
+    - client_host
+    - host
+    - key
+    - local_mount_path
+    - mount
+    - remote_path
+    - reported_remote_source
+    - reported_server
+    - resolved_server_host
+    - source
+    - source_host
+    - source_path
+  SemanticPlacement:
+    group: semantic_projection
+    fields:
+    - confidence
+    - evidence
+    - guest
+    - guest_host
+    - hypervisor
+    - hypervisor_host
+    - key
+    - provider
+  SemanticStorageFact:
+    group: semantic_projection
+    fields:
+    - confidence
+    - evidence
+    - host
+    - key
+    - kind
+    - name
+    - owner_host
+    - storage_kind
+    - storage_name
+  SemanticSubnetAttachment:
+    group: semantic_projection
+    fields:
+    - address
+    - attachment_basis
+    - cidr
+    - host
+    - interface
+    - key
+    - observed_address
+    - source
+  SemanticView:
+    group: semantic_projection
+    fields:
+    - configured_relations
+    - dependencies
+    - gpus
+    - hosts
+    - key
+    - links
+    - nfs_exports
+    - nfs_mounts
+    - placements
+    - storage
+    - subnets
+  Sensor:
+    group: monitoring_binding
+    fields:
+    - key
+    - kind
+    - name
+  SensorGroup:
+    group: monitoring_binding
+    fields:
+    - key
+    - name
+  SensorGroupLive:
+    group: live_observation
+    fields:
+    - ambient_temp
+    - detail_text
+    - issues
+    - key
+    - sensors
+    - sources
+    - state
+    - status_text
+  SensorLive:
+    group: live_observation
+    fields:
+    - detail_text
+    - issues
+    - key
+    - sources
+    - state
+    - status_text
+    - temp
+  SensorReading:
+    group: measurement
+    fields:
+    - key
+    - name
+    - source_service
+    - status
+    - text
+  Server:
+    group: inventory
+    fields:
+    - bios
+    - board
+    - family
+    - form_factor
+    - key
+    - model
+    - product_uuid
+    - serial
+    - vendor
+    - version
+  Service:
+    group: monitoring_binding
+    fields:
+    - check_command
+    - checkmk_description
+    - checkmk_groups
+    - checkmk_host_name
+    - checkmk_labels
+    - display_name
+    - dns
+    - firewall
+    - key
+    - kind
+    - listen
+    - ntp
+    - provides
+    - proxy
+    - source
+  ServiceLive:
+    group: live_observation
+    fields:
+    - acknowledged
+    - hard_state
+    - key
+    - last_check
+    - last_state_change
+    - long_plugin_output
+    - next_check
+    - observed_at
+    - perf_data
+    - plugin_output
+    - scheduled_downtime_depth
+    - state
+  Snapshot:
+    group: reference_container
+    fields:
+    - by_branch
+    - by_ip
+    - by_mac
+    - by_name
+    - by_serial
+    - component_report
+    - dns_lookups
+    - dns_resolutions
+    - hosts
+    - identity_references
+    - key
+    - monitoring_targets
+    - runs
+    - semantic
+    - skipped_hosts
+    - source_failures
+    - subnets
+  SourceConflict:
+    group: source_evidence
+    fields:
+    - branch
+    - canonical_branch
+    - canonical_field_path
+    - conflicting_source
+    - key
+    - other
+    - path
+    - preferred
+    - reason
+    - source
+  SourceCoverage:
+    group: source_evidence
+    fields:
+    - acquisition_attempted_at
+    - acquisition_state
+    - attempted_at
+    - complete
+    - coverage_complete
+    - coverage_only
+    - issues
+    - key
+    - observed_at
+    - origins
+    - source_observed_at
+    - state
+  SourceEvidence:
+    group: source_evidence
+    fields:
+    - contribution
+    - coverage
+    - key
+    - metadata
+    - patch
+    - raw
+  SourceMetadata:
+    group: source_evidence
+    fields:
+    - acquisition_attempted_at
+    - acquisition_state
+    - adapter
+    - attempted_at
+    - content_hash
+    - key
+    - observed_at
+    - reason
+    - source_observed_at
+    - state
+  SourceOrigin:
+    group: source_evidence
+    fields:
+    - acquisition_attempted_at
+    - attempted_at
+    - collector_source
+    - contributors
+    - freshness_max_age_seconds
+    - key
+    - observed_at
+    - source
+    - source_observed_at
+    - state
+  SourcePatch:
+    group: source_evidence
+    fields:
+    - aliases
+    - asset
+    - checkmk_address
+    - checkmk_alias
+    - checkmk_group
+    - checkmk_groups
+    - checkmk_labels
+    - checkmk_parents
+    - criticality
+    - device_type
+    - hardware
+    - hosted_on
+    - identity_anchor
+    - identity_interface
+    - identity_mac
+    - key
+    - machine_type
+    - name
+    - network
+    - os
+    - platform
+    - reported_checkmk_address
+    - services
+    - storage
+    - timezone
+    - virtualization
+  Storage:
+    group: inventory
+    fields:
+    - checks
+    - disk_activity
+    - filesystem_inventory
+    - filesystems
+    - key
+    - mounts
+    - raid
+    - raid_disks
+    - system_disk
+    - zfs
+  StorageCheck:
+    group: monitoring_binding
+    fields:
+    - key
+    - name
+  StorageLive:
+    group: live_observation
+    fields:
+    - CRC_Errors
+    - End_to_End_Errors
+    - Power_Cycles
+    - Power_On_Hours
+    - Reallocated_Sectors
+    - arc_meta_limit
+    - arc_meta_max
+    - arc_meta_used
+    - detail_text
+    - fs_free
+    - fs_size
+    - fs_used
+    - fs_used_percent
+    - growth
+    - hit_ratio
+    - issues
+    - key
+    - l2_hit_ratio
+    - l2_size
+    - prefetch_data_hit_ratio
+    - prefetch_metadata_hit_ratio
+    - size
+    - sources
+    - state
+    - status_text
+    - trend
+  Subnet:
+    group: network
+    fields:
+    - cidr
+    - declaration
+    - dns_servers
+    - key
+    - name
+    - network_id
+  SystemDisk:
+    group: inventory
+    fields:
+    - device
+    - filesystem
+    - key
+    - mount
+    - size_bytes
+  Threshold:
+    group: measurement
+    fields:
+    - inverted
+    - key
+    - lower
+    - raw
+    - upper
+  Timezone:
+    group: inventory
+    fields:
+    - key
+    - name
+    - utc_offset
+  Transceiver:
+    group: inventory
+    fields:
+    - key
+    - model
+    - part_number
+    - serial
+    - vendor
+    - version
+  UptimeObservation:
+    group: captured_observation
+    fields:
+    - boot_time
+    - key
+    - last_configured
+    - uptime_seconds
+  VirtualChassisMember:
+    group: captured_observation
+    fields:
+    - key
+    - model
+    - name
+    - priority
+    - role
+    - serial
+    - status
+  VirtualIp:
+    group: configuration
+    fields:
+    - address
+    - advbase
+    - advskew
+    - configured_interface
+    - description
+    - id
+    - interface
+    - key
+    - mode
+    - prefix
+    - reported_address
+    - reported_prefix
+    - shared
+    - vhid
+  Virtualization:
+    group: inventory
+    fields:
+    - guest_technologies
+    - host_technologies
+    - key
+    - role
+    - type
+  Vlan:
+    group: network
+    fields:
+    - active_members
+    - key
+    - l3_interface
+    - members
+    - name
+    - observations
+    - owner
+    - status
+  VlanObservation:
+    group: captured_observation
+    fields:
+    - active_members
+    - instance
+    - key
+    - l3_interface
+    - members
+    - name
+    - owner
+    - source_context
+    - status
+    - tag
+  ZfsPool:
+    group: inventory
+    fields:
+    - filesystems
+    - key

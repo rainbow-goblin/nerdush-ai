@@ -209,6 +209,34 @@ def lookup_origin(lookup):
             if lookup.observed_at and lookup.expires_at else None}
 
 
+def compact_bindings(owners, resolutions, *, cancel=None):
+    """Share equal DNS operands only for the same uniquely owned name/IP binding.
+
+    TTL, observation time and completeness stay on the independent binding.
+    A changed or missing resolution never replaces the previously selected value.
+    """
+    from .field_references import bind_fields, unbind_fields
+    from .indexes import check_cancel
+    updated = None
+    for asset, host in owners.items():
+        check_cancel(cancel)
+        bindings = None
+        for name, binding in host.dns_names.items():
+            target = resolutions.get(name)
+            valid = (target is not None and target.target == name and target.status == 'resolved'
+                     and tuple(target.candidate_assets or ()) == (asset,))
+            linked = bind_fields(binding, target) if valid else unbind_fields(binding)
+            if linked is not binding:
+                if bindings is None:
+                    bindings = dict(host.dns_names)
+                bindings[name] = linked
+        if bindings is not None:
+            if updated is None:
+                updated = dict(owners)
+            updated[asset] = replace(host, dns_names=bindings)
+    return owners if updated is None else updated
+
+
 def reported_address_names(host):
     """Source patches retain reported names before DNS decorates canonical IPs."""
     reported = {}

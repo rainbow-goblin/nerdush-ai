@@ -189,6 +189,8 @@ class QuerySchema:
                 if shared:
                     target = ('first_present(' + ', '.join(shared) + ')') if isinstance(shared, list) else shared
                     metadata.append('shared_when_equal=' + target)
+                if field.get('storage_alias_when'):
+                    metadata.append('shared_if=' + ', '.join(f'{k}={v}' for k,v in field['storage_alias_when'].items()))
                 if field.get("key"):
                     metadata.append("entry key=" + str(field["key"]))
                 if metadata:

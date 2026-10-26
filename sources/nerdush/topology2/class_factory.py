@@ -77,7 +77,10 @@ class ClassFactory:
                 if attribute in aliases.values():
                     raise SchemaError(f"{name}.{key}: duplicate Python field name")
                 aliases[key] = attribute
-                declared.append((attribute, Any, self._default(spec)))
+                default = self._default(spec)
+                if 'constructor_keyword_only' in spec:
+                    default.kw_only = spec['constructor_keyword_only']
+                declared.append((attribute, Any, default))
             storage = kind.get("storage_aliases", {}).get("fields", {})
             field_groups = {
                 key: (tuple(tuple(p.split('.')[:-1]) for p in alias_paths(path)),
@@ -132,7 +135,7 @@ class ClassFactory:
         """Allocate each collection/container separately for each instance."""
         if spec.get("construct") and (spec["type"] not in self.kinds or "default" in spec):
             raise SchemaError("constructed fields need a record type and no literal default")
-        for key in ("construct", "constructor_required", "mutable_list", "pair_keys"):
+        for key in ("construct", "constructor_required", "constructor_keyword_only", "mutable_list", "pair_keys"):
             if key in spec and type(spec[key]) is not bool:
                 raise SchemaError(f"construction field {key} must be boolean")
         if spec.get("construct"):

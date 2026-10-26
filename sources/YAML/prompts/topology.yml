@@ -34,6 +34,11 @@ prompt:
     - >-
       Exact storage authorities are significant: never use substring matching for stor versus store. Count compute GPUs
       with component_class=compute_gpu; BMC, integrated and virtual display controllers are separate classes.
+    - >-
+      ConfiguredRelation dns_record and provider Service.dns.records describe configured DNS intent. DnsLookup,
+      DnsResolution and Host.dns_names describe resolver observations and observed asset associations. Preserve both
+      when they disagree, with the provider or resolver context and the exact name/IP pairing. A shared configuration
+      operand is not proof that a resolver currently returns it or that the target host uses that DNS service.
   - heading: Examples
     code_language: cypher
     code: |-

@@ -1,4 +1,4 @@
-version: 25
+version: 26
 
 # Old Port field paths remain readable aliases of the same owner's exact
 # Interface entry. Different identities/contexts and unequal observations
@@ -1566,8 +1566,9 @@ kinds:
 
   SemanticView:
     description: "Read-only domain projections derived atomically with one graph generation."
+    construction: {keyword_only: false}
     fields:
-      configured_relations: {type: 'map[str -> ConfiguredRelation]', description: 'Provider-owned configuration operands and all registered candidates; rebuilt with indexes.'}
+      configured_relations: {type: 'map[str -> ConfiguredRelation]', constructor_keyword_only: true, description: 'Provider-owned configuration operands and all registered candidates; rebuilt with indexes.'}
       hosts: {type: 'map[str -> SemanticHost]', description: "Canonical host dimensions keyed by host name."}
       storage: {type: 'map[str -> SemanticStorageFact]', description: "ZFS and MD RAID facts from structured inventory and Checkmk services."}
       nfs_mounts: {type: 'map[str -> SemanticNfsMount]', description: "NFS client mounts with exact parsed authority and export path."}
@@ -1622,6 +1623,7 @@ kinds:
 
   SemanticStorageFact:
     description: "Storage technology fact retaining every canonical or service-derived proof."
+    construction: {keyword_only: false}
     fields:
       host: {type: str, required: true, constructor_required: true, description: Canonical owner of this storage observation; prefer owner_host.}
       kind: {type: enum, values: [zfs, mdraid], required: true, constructor_required: true, description: Storage technology; prefer storage_kind.}
@@ -1649,6 +1651,7 @@ kinds:
 
   SemanticNfsExport:
     description: "One server-side NFS export derived from source monitoring evidence."
+    construction: {keyword_only: false}
     fields:
       host: {type: str, required: true, constructor_required: true, description: Canonical exporting server; prefer server_host.}
       path: {type: path, required: true, constructor_required: true, description: Server-side exported path; prefer export_path.}
@@ -1671,15 +1674,17 @@ kinds:
 
   SemanticPlacement:
     description: "Guest placement with explicit confidence and supporting evidence."
+    construction: {keyword_only: false}
     fields:
       guest: {type: str, required: true, constructor_required: true, description: Canonical guest host; prefer guest_host.}
       hypervisor: {type: str, required: true, constructor_required: true, description: Placement provider host; prefer hypervisor_host. Confidence determines whether placement is recorded or inferred.}
-      provider: {type: str, description: 'Placement evidence provider, such as recorded inventory or LLDP.'}
+      provider: {type: str, constructor_required: true, description: 'Placement evidence provider, such as recorded inventory or LLDP.'}
       confidence: {type: enum, values: [recorded, strong_indirect, indirect], required: true, constructor_required: true, description: Evidence strength of the placement relation; inferred placement is not a recorded confirmation.}
       evidence: {type: 'list[str]', required: true, description: References supporting this guest-to-hypervisor relationship.}
 
   SemanticDependency:
     description: "One transitive parent-tree dependency and its complete path."
+    construction: {keyword_only: false}
     fields:
       root: {type: str, required: true, constructor_required: true, description: Monitoring ancestor host; prefer monitoring_ancestor_host. Does not establish a physical link.}
       dependent: {type: str, required: true, constructor_required: true, description: Monitoring descendant host; prefer monitoring_descendant_host.}
@@ -1688,24 +1693,26 @@ kinds:
 
   SemanticLink:
     description: "One unique LLDP observation; resolved=false retains an unmatched reported neighbor."
+    construction: {keyword_only: false}
     fields:
       local_host: {type: str, required: true, constructor_required: true, description: Canonical host on the local side of this LLDP observation.}
       local_port: {type: str, required: true, constructor_required: true, description: Local port associated with this LLDP observation.}
-      remote_host: {type: str, description: Uniquely resolved neighbor host; does not prove remote port resolution.}
-      reported_system: {type: str, description: Neighbor system identifier reported in this same observation.}
-      remote_port: {type: str, description: Reported port belonging to this neighbor observation; keep its association with the reported remote system.}
-      management_address: {type: str, description: Neighbor management address reported in this observation; not a resolved host identity.}
+      remote_host: {type: str, constructor_required: true, description: Uniquely resolved neighbor host; does not prove remote port resolution.}
+      reported_system: {type: str, constructor_required: true, description: Neighbor system identifier reported in this same observation.}
+      remote_port: {type: str, constructor_required: true, description: Reported port belonging to this neighbor observation; keep its association with the reported remote system.}
+      management_address: {type: str, constructor_required: true, description: Neighbor management address reported in this observation; not a resolved host identity.}
       resolved: {type: bool, required: true, constructor_required: true, description: Whether the reported neighbor host resolves uniquely. Does not assert physical peer port resolution.}
       evidence: {type: 'list[str]', required: true, description: References to the canonical LLDP observations supporting this link.}
 
   SemanticSubnetAttachment:
     description: "A management-address declared subnet or observed interface address/prefix, even without network_id."
+    construction: {keyword_only: false}
     fields:
       host: {type: str, required: true, constructor_required: true, description: Canonical owner of the observed address.}
       address: {type: str, required: true, constructor_required: true, description: Observed IP used by this attachment; prefer observed_address.}
       cidr: {type: str, required: true, constructor_required: true, description: Subnet prefix established by an observed interface prefix or configured subnet membership.}
       source: {type: str, required: true, constructor_required: true, description: 'Derivation basis for attachment, not the collector name; prefer attachment_basis.'}
-      interface: {type: str, description: "Interface name for observed address-prefix evidence; empty for management address."}
+      interface: {type: str, default: '', description: "Interface name for observed address-prefix evidence; empty for management address."}
 
   Host:
     description: "An asset with validated hardware evidence; keyed by a generation-unique hash, distinct from monitoring-only targets."
@@ -1988,17 +1995,9 @@ kinds:
   MemoryDevice:
     description: "Reported flash memory device using the memory module inventory shape."
     require_one_of: [[size_bytes, type, form_factor, manufacturer, part_number, serial, locator, source_index]]
+    fields_from: {kind: MemoryModule, exclude: [type]}
     fields:
-      size_bytes:    {type: int, unit: byte, description: "Reported capacity in bytes; static inventory, not current usage. Unit: byte."}
       type:          {type: str, description: "Reported flash/device memory technology/type."}
-      form_factor:   {type: str, description: "Reported physical packaging/form factor."}
-      manufacturer:  {type: str, description: "Reported component manufacturer."}
-      part_number:   {type: str, description: "Manufacturer part number as reported."}
-      serial:        {type: str, description: "Source-reported serial identity; uniqueness must not be assumed without resolving all candidates."}
-      bank:          {type: str, description: "Reported memory bank identifier."}
-      locator:       {type: str, description: "Reported physical memory slot/device locator."}
-      source_index:  {type: int, range: [1, 2147483647], description: "Original source inventory row/index used to distinguish observations."}
-      issues:        {type: 'list[str]', description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."}
 
   Controller:
     description: "Storage controller inventory; public field class maps to the internal Python name cls."
@@ -4037,6 +4036,11 @@ kinds:
   DnsNameBinding:
     source: dns
     description: "A DNS name associated with one existing asset through uniquely owned observed IPs; virtual key is the DNS name."
+    storage_aliases:
+      target: DnsResolution
+      fields:
+        addresses: addresses
+        lookup_keys: lookup_keys
     fields:
       addresses: {type: 'list[ip]', default: [], description: "Forward answer addresses, each uniquely owned by this same existing asset."}
       lookup_keys: {type: 'list[str]', default: [], description: "Supporting original DNS questions in Snapshot.dns_lookups."}
@@ -4531,24 +4535,31 @@ kinds:
   ConfiguredRelation:
     source: pfsense_config
     description: Derived configuration reference. Configuration is intent, not observed health or hardware identity. Unknown and shared addresses retain all candidates. Firewall, NAT and aliases are passive and excluded.
+    construction: {keyword_only: false}
+    storage_aliases:
+      target: ConfiguredDnsRecord
+      when: {relation: dns_record}
+      fields:
+        address: value
+        name: name
     fields:
-      provider: {type: str, description: Canonical provider host or unresolved inventory target name.}
-      relation: {type: str, description: Typed operand role such as dns_record or proxy_backend.}
-      source_path: {type: str, description: Exact path within the provider canonical configuration.}
-      address: {type: str, description: Reported address or hostname operand.}
+      provider: {type: str, constructor_required: true, description: Canonical provider host or unresolved inventory target name.}
+      relation: {type: str, constructor_required: true, description: Typed operand role such as dns_record or proxy_backend.}
+      source_path: {type: str, constructor_required: true, description: Exact path within the provider evidence patch used for this configuration operand.}
+      address: {type: str, constructor_required: true, description: Reported address or hostname operand.}
       target_assets: {type: 'list[str]', description: All registered candidate asset keys.}
       target_hosts: {type: 'list[str]', description: All registered candidate host names.}
-      binding: {type: enum, values: [unique, ambiguous, unresolved], description: Address/name mapping status.}
-      name: {type: str, description: Configured record name or containing pool/frontend/zone.}
+      binding: {type: enum, values: [unique, ambiguous, unresolved], default: unresolved, description: Address/name mapping status.}
+      name: {type: str, default: '', description: Configured record name or containing pool/frontend/zone.}
       port: {type: int, description: Configured endpoint port.}
-      configuration_status: {type: str, description: Configured status; never a health observation.}
-      backend_status: {type: str, description: Configured backend endpoint status; not a health check.}
-      listener_status: {type: str, description: Configured listener frontend status; not a health check.}
-      frontend: {type: str, description: Frontend containing the configured route.}
-      condition: {type: str, description: Configured routing condition; not evaluated.}
-      listener_address: {type: str, description: Configured entry address of the routing chain.}
+      configuration_status: {type: str, default: '', description: Configured status; never a health observation.}
+      frontend: {type: str, default: '', description: Frontend containing the configured route.}
+      condition: {type: str, default: '', description: Configured routing condition; not evaluated.}
+      listener_address: {type: str, default: '', description: Configured entry address of the routing chain.}
       listener_port: {type: int, description: Configured entry port of the routing chain.}
-      source: {type: str, description: Collector responsible for the configuration.}
+      backend_status: {type: str, default: '', description: Configured backend endpoint status; not a health check.}
+      listener_status: {type: str, default: '', description: Configured listener frontend status; not a health check.}
+      source: {type: str, default: pfsense_config, description: Collector responsible for the configuration.}
       observed_at: {type: iso8601, description: Original configuration capture time.}
   ProxyAcl:
     description: Configured proxy ACL condition; not an evaluated permission.

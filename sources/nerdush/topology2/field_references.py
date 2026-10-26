@@ -100,6 +100,12 @@ def bind_fields(record, target):
     """
     if not isinstance(record, ReferenceFields) or not is_dataclass(target):
         return record
+    factory = type(record)._FACTORY
+    declaration = factory.kinds[type(record).__name__]['storage_aliases']
+    if (type(target) is not factory.classes[declaration['target']] or not all(
+            same_value(path_value(record, (field,)), value)
+            for field, value in declaration.get('when', {}).items())):
+        return unbind_fields(record)
     policy = type(record)._STORAGE_ALIASES
     previous = object.__getattribute__(record, "_storage_mask")
     targets = tuple(group_target(target, group) for group in type(record)._STORAGE_GROUPS)
@@ -147,6 +153,12 @@ def compact_storage(snapshot, declaration, *, cancel=None):
                 updated[key] = result
         if updated is not None:
             updates[rule["owners"]] = updated
+    if declaration.kinds.get('DnsNameBinding', {}).get('storage_aliases', {}).get('target') == 'DnsResolution':
+        from .dns_enrichment import compact_bindings
+        owners = updates.get('hosts', snapshot.hosts)
+        linked = compact_bindings(owners, snapshot.dns_resolutions, cancel=cancel)
+        if linked is not owners:
+            updates['hosts'] = linked
     check_cancel(cancel)
     for name, owners in updates.items():
         setattr(snapshot, name, owners)

@@ -2,32 +2,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
 import hashlib
 import ipaddress
 
-
-@dataclass(frozen=True, slots=True)
-class ConfiguredRelation:
-    """A provider-owned operand and all matching registered assets."""
-    provider: str
-    relation: str
-    source_path: str
-    address: str
-    target_assets: tuple[str, ...] = ()
-    target_hosts: tuple[str, ...] = ()
-    binding: str = "unresolved"
-    name: str = ""
-    port: int | None = None
-    configuration_status: str = ""
-    frontend: str = ""
-    condition: str = ""
-    listener_address: str = ""
-    listener_port: int | None = None
-    backend_status: str = ""
-    listener_status: str = ""
-    source: str = "pfsense_config"
-    observed_at: str | None = None
+from .field_references import bind_fields
+from .records import ConfiguredRelation
 
 
 def build_relations(snapshot):
@@ -35,6 +14,8 @@ def build_relations(snapshot):
     from .dns_enrichment import fresh_names
     from .discovery_enrichment import fresh_addresses
     from .records import to_mapping
+    factory = getattr(type(snapshot), '_FACTORY', None)
+    relation_type = factory.classes['ConfiguredRelation'] if factory else ConfiguredRelation
     providers = [host for host in [*snapshot.hosts.values(), *getattr(snapshot, "monitoring_targets", {}).values()]
                  if 'pfsense_config' in getattr(host, 'sources', {})]
     if not providers:
@@ -74,7 +55,7 @@ def build_relations(snapshot):
         captured_at = evidence.raw.observed_at if evidence.raw else evidence.metadata.observed_at
 
         def add(relation, path, address, *, name='', port=None, status='',
-                frontend='', condition='', listener_address='', listener_port=None, proofs=(), backend_status='', listener_status=''):
+                frontend='', condition='', listener_address='', listener_port=None, proofs=(), backend_status='', listener_status='', operand=None):
             """Keep source paths, original capture time and ambiguous candidates."""
             if not address:
                 return
@@ -93,11 +74,11 @@ def build_relations(snapshot):
                 owners = names.get(normalized, set())
                 target_proofs = name_proofs.get(normalized, ())
             key = hashlib.sha256(f'{host.name}|{relation}|{path}|{address}|{port}|{frontend}|{condition}|{listener_address}|{listener_port}'.encode()).hexdigest()
-            result[key] = ConfiguredRelation(host.name, relation, path, address,
+            result[key] = bind_fields(relation_type(host.name, relation, path, address,
                 tuple(sorted(owners)), tuple(sorted(snapshot.hosts[a].name for a in owners)),
                 'unique' if len(owners) == 1 else 'ambiguous' if owners else 'unresolved',
                 name, port, status, frontend, condition, listener_address, listener_port,
-                backend_status, listener_status, observed_at=captured_at)
+                backend_status, listener_status, observed_at=captured_at), operand)
             origins[f'semantic.configured_relations.{key}'] = tuple(dict.fromkeys(
                 ((host.name, path), *((host.name, p) for p in proofs), *sorted(target_proofs))))
 
@@ -107,7 +88,7 @@ def build_relations(snapshot):
             base = f'{prefix}services.{key}'
             if service.dns:
                 for i, record in enumerate(service.dns.records):
-                    add('dns_record', f'{base}.dns.records.{i}', record.value, name=record.name)
+                    add('dns_record', f'{base}.dns.records.{i}', record.value, name=record.name, operand=record)
                 for i, zone in enumerate(service.dns.domain_overrides):
                     add('dns_forward_zone', f'{base}.dns.domain_overrides.{i}', zone.server, name=zone.domain)
             if service.ntp:

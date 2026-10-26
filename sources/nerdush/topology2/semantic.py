@@ -13,9 +13,11 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
-from .configuration_relations import ConfiguredRelation
-from .field_references import bind_fields
-from .records import SemanticHost, SemanticGpu, SemanticNfsMount
+from .configuration_relations import ConfiguredRelation as ConfiguredRelation
+from .field_references import bind_fields, same_value
+from .records import (SemanticHost, SemanticGpu, SemanticNfsMount, SemanticStorageFact,
+                      SemanticNfsExport, SemanticPlacement, SemanticDependency, SemanticLink,
+                      SemanticSubnetAttachment, SemanticView)
 
 
 def _get(value: Any, name: str, default=None):
@@ -133,74 +135,6 @@ def classify_gpu(record: Any) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class SemanticStorageFact:
-    host: str
-    kind: str
-    name: str
-    confidence: str
-    evidence: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class SemanticNfsExport:
-    host: str
-    path: str
-    evidence: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class SemanticPlacement:
-    guest: str
-    hypervisor: str
-    provider: str
-    confidence: str
-    evidence: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class SemanticDependency:
-    root: str
-    dependent: str
-    depth: int
-    path: tuple[str, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class SemanticLink:
-    local_host: str
-    local_port: str
-    remote_host: str
-    reported_system: str
-    remote_port: str
-    management_address: str
-    resolved: bool
-    evidence: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class SemanticSubnetAttachment:
-    host: str
-    address: str
-    cidr: str
-    source: str
-    interface: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class SemanticView:
-    configured_relations: dict[str, ConfiguredRelation] = field(default_factory=dict, kw_only=True)
-    hosts: dict[str, SemanticHost] = field(default_factory=dict)
-    storage: dict[str, SemanticStorageFact] = field(default_factory=dict)
-    nfs_mounts: dict[str, SemanticNfsMount] = field(default_factory=dict)
-    nfs_exports: dict[str, SemanticNfsExport] = field(default_factory=dict)
-    gpus: dict[str, SemanticGpu] = field(default_factory=dict)
-    placements: dict[str, SemanticPlacement] = field(default_factory=dict)
-    dependencies: dict[str, SemanticDependency] = field(default_factory=dict)
-    links: dict[str, SemanticLink] = field(default_factory=dict)
-    subnets: dict[str, SemanticSubnetAttachment] = field(default_factory=dict)
-
-
-@dataclass(frozen=True, slots=True)
 class SemanticIndexes:
     """Secondary maps paired atomically with the public semantic records."""
     view: SemanticView
@@ -251,11 +185,17 @@ def _service_name(key: Any, service: Any) -> str:
 
 
 def _add_storage(target: dict[str, SemanticStorageFact], host: str, kind: str, name: str,
-                 evidence: str, confidence: str = "confirmed") -> None:
+                 evidence: str, confidence: str = "confirmed", *, record_type=SemanticStorageFact) -> None:
     key = f"{host}|{kind}|{name}"
     previous = target.get(key)
     proofs = tuple(dict.fromkeys((*previous.evidence, evidence))) if previous else (evidence,)
-    target[key] = SemanticStorageFact(host, kind, name, confidence, proofs)
+    target[key] = record_type(host, kind, name, confidence, proofs)
+
+
+def _unique_texts(value):
+    """Reuse an unchanged immutable tuple without following a mutable Host."""
+    result = tuple(dict.fromkeys(_text(item) for item in _values(value) if _text(item)))
+    return value if type(value) is tuple and same_value(result, value) else result
 
 
 def _is_hypervisor(host: Any) -> bool:
@@ -285,6 +225,11 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
     profile_type = factory.classes.get("SemanticHost", SemanticHost) if factory else SemanticHost
     gpu_type = factory.classes.get("SemanticGpu", SemanticGpu) if factory else SemanticGpu
     mount_type = factory.classes.get("SemanticNfsMount", SemanticNfsMount) if factory else SemanticNfsMount
+    def record_type(default):
+        return factory.classes.get(default.__name__, default) if factory else default
+    storage_type, export_type = record_type(SemanticStorageFact), record_type(SemanticNfsExport)
+    placement_type, dependency_type = record_type(SemanticPlacement), record_type(SemanticDependency)
+    link_type, subnet_type, view_type = record_type(SemanticLink), record_type(SemanticSubnetAttachment), record_type(SemanticView)
     hosts, canonical_names = _host_names(snapshot)
     hosts_by_name = {_text(_get(host, "name")): host for host in hosts.values()}
     profiles: dict[str, SemanticHost] = {}
@@ -314,7 +259,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
         return tuple((host, path) for path in paths)
 
     def add_storage(host, kind, name, evidence, source_path):
-        _add_storage(storage_facts, host, kind, name, evidence)
+        _add_storage(storage_facts, host, kind, name, evidence, record_type=storage_type)
         retain("storage", f"{host}|{kind}|{name}", local_paths(host, source_path))
     for _key, subnet in _items(_get(snapshot, "subnets", {})):
         try:
@@ -330,7 +275,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
         key = "|".join((local_host, local_port, reported, remote_port, management))
         previous = links.get(key)
         proofs = tuple(dict.fromkeys((*previous.evidence, evidence))) if previous else (evidence,)
-        links[key] = SemanticLink(local_host, local_port, remote, reported, remote_port,
+        links[key] = link_type(local_host, local_port, remote, reported, remote_port,
                                   management, bool(remote), proofs)
         retain("links", key, source_paths)
 
@@ -342,7 +287,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
         proofs = tuple(dict.fromkeys((*previous.evidence, evidence))) if previous else (evidence,)
         selected_confidence = confidence if previous is None or _placement_rank(confidence) > _placement_rank(previous.confidence) else previous.confidence
         selected_provider = provider or (previous.provider if previous else "")
-        placements[key] = SemanticPlacement(guest, hypervisor, selected_provider, selected_confidence, proofs)
+        placements[key] = placement_type(guest, hypervisor, selected_provider, selected_confidence, proofs)
         retain("placements", key, source_paths)
 
     for asset, host in hosts.items():
@@ -377,9 +322,9 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 "model": local_paths(name, base + ".model"),
                 "pci_address": local_paths(name, base + ".pci_address"),
             })
-        aliases = tuple(dict.fromkeys(_text(value) for value in _values(_get(host, "aliases", ())) if _text(value)))
-        groups = tuple(dict.fromkeys(_text(value) for value in _values(_get(host, "checkmk_groups", ())) if _text(value)))
-        parents = tuple(dict.fromkeys(_text(value) for value in _values(_get(host, "checkmk_parents", ())) if _text(value)))
+        aliases = _unique_texts(_get(host, 'aliases', ()))
+        groups = _unique_texts(_get(host, 'checkmk_groups', ()))
+        parents = _unique_texts(_get(host, 'checkmk_parents', ()))
         profiles[name] = bind_fields(profile_type(
             asset=asset, host=name, aliases=aliases, platform=_text(_get(host, "platform")),
             machine_type=_text(_get(host, "machine_type")), device_type=_text(_get(host, "device_type")),
@@ -444,7 +389,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 except ValueError:
                     continue
                 key = f"{name}|{interface_name}|{address}"
-                subnet_attachments[key] = SemanticSubnetAttachment(name, _text(address), cidr,
+                subnet_attachments[key] = subnet_type(name, _text(address), cidr,
                     "interface_address_prefix", interface_name)
                 retain("subnets", key, local_paths(name, f"network.interfaces.{interface_key}.addresses.{address}.prefix"))
 
@@ -495,7 +440,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 previous = exports.get(key)
                 evidence = f"service:{description}"
                 proofs = tuple(dict.fromkeys((*previous.evidence, evidence))) if previous else (evidence,)
-                exports[key] = SemanticNfsExport(name, path, proofs)
+                exports[key] = export_type(name, path, proofs)
                 retain("nfs_exports", key, local_paths(name, f"services.{service_key}"))
                 exporters_by_path.setdefault(path, set()).add(name)
             if folded.startswith("md softraid "):
@@ -546,7 +491,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             matches = [network for network in subnets if parsed_address in network]
             if matches:
                 selected = max(matches, key=lambda network: network.prefixlen)
-                subnet_attachments[name] = SemanticSubnetAttachment(name, address, str(selected), "checkmk_address")
+                subnet_attachments[name] = subnet_type(name, address, str(selected), "checkmk_address")
                 retain("subnets", name, local_paths(name, "checkmk_address"))
 
     dependencies: dict[str, SemanticDependency] = {}
@@ -565,7 +510,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 queue.append((child, (*path, child)))
         descendants[root] = tuple(sorted(best))
         for dependent, path in best.items():
-            dependencies[f"{root}|{dependent}"] = SemanticDependency(root, dependent, len(path) - 1, path)
+            dependencies[f"{root}|{dependent}"] = dependency_type(root, dependent, len(path) - 1, path)
             retain("dependencies", f"{root}|{dependent}", tuple((child, "checkmk_parents") for child in path[1:]))
 
     placements_by_guest: dict[str, set[str]] = {}
@@ -581,7 +526,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
     from .configuration_relations import build_relations
     configured_relations, configured_origins = build_relations(snapshot)
     origins.update(configured_origins)
-    view = SemanticView(profiles, storage_facts, mounts, exports, gpus, placements, dependencies,
+    view = view_type(profiles, storage_facts, mounts, exports, gpus, placements, dependencies,
                         links, subnet_attachments, configured_relations=configured_relations)
     return SemanticIndexes(
         view=view,

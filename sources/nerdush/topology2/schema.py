@@ -261,11 +261,14 @@ class Declaration:
             policy = kind.get("storage_aliases")
             if policy is None:
                 continue
-            if (not isinstance(policy, dict) or set(policy) != {"target", "fields"}
+            if (not isinstance(policy, dict) or {'target', 'fields'} - set(policy)
+                    or set(policy) - {'target', 'fields', 'when'}
                     or not isinstance(policy["target"], str)
                     or policy["target"] not in self.kinds or not isinstance(policy["fields"], dict)
                     or not policy["fields"] or kind.get("construction", {}).get("mutable", False)):
                 raise SchemaError(f"{name}: invalid storage_aliases")
+            if 'when' in policy:
+                self._check_storage_values(name, policy['when'])
             for field, path in policy["fields"].items():
                 source = kind["fields"].get(field)
                 paths = path if isinstance(path, list) else [path]
@@ -289,6 +292,8 @@ class Declaration:
                 targets = [policy['target'] + '.' + p for p in paths]
                 source["storage_alias_of"] = targets if isinstance(path, list) else targets[0]
                 source["storage_alias_conditional"] = True
+                if 'when' in policy:
+                    source['storage_alias_when'] = deepcopy(policy['when'])
         finished, active = set(), set()
 
         def visit_field(node):
@@ -356,15 +361,20 @@ class Declaration:
             for field in rule["identity"]:
                 if field not in self.kinds[source]["fields"] or field not in self.kinds[target]["fields"]:
                     raise SchemaError("storage link identity field is not declared on both endpoints")
-            guard = rule.get('target_values', {})
-            if not isinstance(guard, dict) or ('target_values' in rule and not guard):
-                raise SchemaError('storage link target_values needs declared scalar fields')
-            for field, value in guard.items():
-                spec = self.kinds[target]['fields'].get(field, {})
-                expected = str if spec.get('type') in text_types else {'int': int, 'bool': bool}.get(spec.get('type'))
-                if (expected is None or type(value) is not expected
-                        or (spec.get('values') and value not in spec['values'])):
-                    raise SchemaError('storage link target value has an undeclared field, type or enum value')
+            if 'target_values' in rule:
+                self._check_storage_values(target, rule['target_values'])
+
+    def _check_storage_values(self, kind: str, values: dict) -> None:
+        """Storage conditions are typed constants on declared scalar fields."""
+        text_types = {'str', 'text', 'enum', 'mac', 'ip', 'ipv4', 'ipv6', 'path', 'iso8601'}
+        if not isinstance(values, dict) or not values:
+            raise SchemaError('storage condition needs declared scalar fields')
+        for field, value in values.items():
+            spec = self.kinds[kind]['fields'].get(field, {})
+            expected = str if spec.get('type') in text_types else {'int': int, 'bool': bool}.get(spec.get('type'))
+            if (expected is None or type(value) is not expected
+                    or (spec.get('values') and value not in spec['values'])):
+                raise SchemaError('storage condition has an undeclared field, type or enum value')
 
     def _check_normalization(self) -> None:
         """Reject malformed or executable source rules before a pass starts."""

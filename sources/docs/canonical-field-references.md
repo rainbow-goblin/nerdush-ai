@@ -1,6 +1,6 @@
 # Canonical field references
 
-Schema 25 extends lossless, conditional storage aliases. Public Python, GET and
+Schema 26 extends lossless, conditional storage aliases. Public Python, GET and
 Cypher paths retain their names, types and cardinalities. References are internal
 record state; ordinary query results contain the resolved values.
 
@@ -35,6 +35,23 @@ server/chassis selection behavior is preserved.
 SemanticNfsMount references exact equal `source`, `source_path` and `source_host`
 values on its own Mount. Parsed authority/type and paths derived from the source
 string remain computed. Trimming or parsing differences never overwrite a Mount.
+
+DnsNameBinding can share equal addresses/lookup keys with the same exact
+DnsResolution target only when that resolution names one candidate asset: its
+owner. Binding timestamps, expiry and completeness stay independent. Compaction
+copies changed owner spines and commits them with the other references only
+after the cancellation check. A changed or missing target detaches old values.
+
+ConfiguredRelation has a schema-declared source condition `relation=dns_record`.
+Only its exact name/address operands reference the provider's own immutable
+ConfiguredDnsRecord. Resolver observations and active host usage are separate
+records and never replaced by this reference. Other configuration relationships
+retain their independently derived operands. Target record classes are checked.
+
+All public semantic projection classes and ConfiguredRelation are generated from
+the schema. Historical constructors remain usable, including the keyword-only
+configured_relations argument on SemanticView. Unchanged immutable host name/group
+tuples are reused directly; mutable Host headers are not followed by a pinned view.
 
 Only equal typed values are shared. Missing source fields remain missing.
 Conflicting values retain their own slots. Physical, logical,
@@ -95,6 +112,8 @@ then restore typed objects and internal links without mutating the input.
 Aliases with simultaneous stored values, foreign keys or undeclared fields are
 rejected. Versions before 1.1.40 do not understand Aggregate references in
 format 10; callers needing the old JSON shape can use the expanded export API.
+The additional DNS/configuration links in schema 26 are internal references;
+their existing JSON representation expands them, so dump format 10 is unchanged.
 
 ## Model-facing contract
 
@@ -105,6 +124,10 @@ Detailed schema responses retain the structured `storage_alias_of` and
 `storage_alias_conditional` metadata. Historical fields, all query aliases and
 conflicting values remain queryable. No question classifier, semantic veto or
 usefulness filter selects fields in code; answer guidance remains in YAML.
+
+The complete reviewed model surface and retained-data rationale are recorded in
+`deduplication-audit.md` and `deduplication-audit.yml`. They are documentation and
+contract checks, not runtime visibility policies.
 
 ## Verification
 
@@ -119,3 +142,10 @@ expanded graph values, all semantic views and ten Cypher selections. Both yielde
 exactly, including after a compact dump round trip. That graph bound 4,955 Port
 fields across 451 pairs. Raw/source evidence dominates the export size; this
 migration does not claim a large archive-size or latency improvement.
+
+The schema-26 audit also replays the 67-host format-10 capture from 1.1.40.
+All graph/semantic values, ten Cypher and three GET selections remain exact,
+including the original compact wire representation. Additional regressions
+cover unique DNS owners, detached old values, source-role guards, mismatched
+configured/observed DNS answers, generated view constructors and complete audit
+coverage. The transient metric adapters retain every source occurrence.
