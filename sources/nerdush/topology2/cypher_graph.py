@@ -150,6 +150,7 @@ class GraphSchema:
         from .query_schema import QuerySchema
         exposed = object.__new__(QuerySchema)
         exposed.kinds, exposed.scalars = self.document()["kinds"], self.schema.scalars
+        exposed.declaration = self.schema.declaration
         lines = [exposed.model_catalogue(), "CYPHER RELATIONSHIPS (start -[:TYPE]-> end; field path):"]
         for name in sorted(self.relationships):
             for owner, path, child in self.relationships[name]:

@@ -164,7 +164,10 @@ class QuerySchema:
         includes generated projection kinds such as SourcePatch and query aliases,
         while omitting private runtime fields that queries cannot traverse.
         """
-        lines = ["DECLARED TOPOLOGY TYPES (field:type; enum choices in brackets):"]
+        lines = ["DECLARED TOPOLOGY TYPES (field:type; enum choices in brackets):",
+                 "shared_when_equal marks conditional reads of an existing canonical field, not independent evidence. "
+                 "Owner/key/context must match; unequal observations remain independent. "
+                 "first_present lists declared fallback paths in priority order; values keep their ordinary types."]
         if self.scalars:
             lines.append("Scalars: " + ", ".join(self.scalars))
         for kind in sorted(self.kinds):
@@ -182,12 +185,23 @@ class QuerySchema:
                 for attribute in ("description", "unit", "ref", "alias_of"):
                     if field.get(attribute):
                         metadata.append(f"{attribute}=" + str(field[attribute]).strip().replace("\n", " "))
+                shared = field.get('storage_alias_of')
+                if shared:
+                    target = ('first_present(' + ', '.join(shared) + ')') if isinstance(shared, list) else shared
+                    metadata.append('shared_when_equal=' + target)
                 if field.get("key"):
                     metadata.append("entry key=" + str(field["key"]))
                 if metadata:
                     declared += " (" + "; ".join(metadata) + ")"
                 fields.append(f"{name}:{declared}")
             lines.append(f"{kind}" + (f" — {summary}" if summary else "") + ": " + ", ".join(fields))
+        for rule in getattr(getattr(self, 'declaration', None), 'storage_links', ()):
+            owner = collection_type(self.declaration.kinds['Snapshot']['fields'][rule['owners']]['type'])[1]
+            context = ', '.join(rule['identity'])
+            guard = ', '.join(f'{k}={v}' for k, v in rule.get('target_values', {}).items())
+            lines.append(f"Shared field owner: {owner}.{rule['source']}[key] -> "
+                         f"{owner}.{rule['target']}[same key]; equal context: {context}" +
+                         (f'; target role: {guard}' if guard else '') + '.')
         return "\n".join(lines)
 
     def description(self, *, page_size: int | None = None) -> str:

@@ -1,13 +1,14 @@
 # Canonical field references
 
-Schema 24 adds lossless, conditional storage aliases. Public Python, GET and
+Schema 25 extends lossless, conditional storage aliases. Public Python, GET and
 Cypher paths retain their names, types and cardinalities. References are internal
 record state; ordinary query results contain the resolved values.
 
 ## Scope
 
-The first migration covers shared network fields in `hardware.ports` and
-`network.interfaces`, exact server/CPU/memory facts in `SemanticHost`, and exact
+The migration covers shared network fields in `hardware.ports`,
+`network.aggregates` and `network.interfaces`, exact server/chassis/CPU/memory
+facts in `SemanticHost`, original Mount fields in `SemanticNfsMount`, and exact
 PCI/vendor/model facts in `SemanticGpu`. Other entities keep their existing
 ownership. Equal strings or numeric values do not establish entity identity.
 
@@ -18,6 +19,22 @@ The schema owns two declarations:
 * `storage_links` binds owner-local record maps using the **same collection key**
   and explicit identity context. The shipped rule requires equal name, kind,
   source context and SNMP index in the same Host.
+
+The Aggregate rule also requires equal source context and SNMP index, the same
+Host/key and `Interface.kind=aggregate`. These declarative endpoint constraints
+only control storage sharing; they do not remove records or their independent
+values from queries. Aggregate-specific LACP observations remain on Aggregate.
+
+An alias can declare ordered fallback paths ending in the same field, such as
+`hardware.server.model` followed by `hardware.chassis.model`. The first nonempty
+immutable leaf supplies the candidate. Equality is checked afterward: a later
+matching value cannot override a different present primary value. Model and
+serial select their leaves independently. The semantic builder's existing
+server/chassis selection behavior is preserved.
+
+SemanticNfsMount references exact equal `source`, `source_path` and `source_host`
+values on its own Mount. Parsed authority/type and paths derived from the source
+string remain computed. Trimming or parsing differences never overwrite a Mount.
 
 Only equal typed values are shared. Missing source fields remain missing.
 Conflicting values retain their own slots. Physical, logical,
@@ -54,7 +71,8 @@ for one source collection. No global interning cache retains old generations.
 representation. `compact=True` enables reference encoding when the entire owner
 is available; a standalone Port expands rather than emitting a dangling link.
 
-Graph dump format **9** uses compact canonical hosts. An aliased Port can contain:
+Graph dump format **10** uses compact canonical hosts, including aggregate
+references. An aliased Port can contain:
 
 ```json
 {
@@ -71,12 +89,22 @@ slashes in interface/observation keys are never split. Source patches/raw record
 are not compacted into canonical aliases.
 
 `from_mapping(Host, mapping)` and `from_mapping(Snapshot, root)` accept both the
-old expanded records and format-9 aliases. Compact imports validate the declared
+old expanded records and format-9/10 aliases. Compact imports validate the declared
 source, exact owner/key, field names, target existence and identity context,
 then restore typed objects and internal links without mutating the input.
 Aliases with simultaneous stored values, foreign keys or undeclared fields are
-rejected. Older application versions do not understand format 9; callers needing
-the old JSON shape can use the expanded export API.
+rejected. Versions before 1.1.40 do not understand Aggregate references in
+format 10; callers needing the old JSON shape can use the expanded export API.
+
+## Model-facing contract
+
+The generated type catalogue publishes `shared_when_equal` on every declared
+shared field and explains `first_present` fallback priority. Owner-local rule
+summaries name the canonical target, key/context match and target-role guard.
+Detailed schema responses retain the structured `storage_alias_of` and
+`storage_alias_conditional` metadata. Historical fields, all query aliases and
+conflicting values remain queryable. No question classifier, semantic veto or
+usefulness filter selects fields in code; answer guidance remains in YAML.
 
 ## Verification
 

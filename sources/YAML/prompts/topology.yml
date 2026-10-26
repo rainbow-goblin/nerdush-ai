@@ -14,6 +14,11 @@ prompt:
     - Declared storage aliases preserve historical field paths and ordinary value types. Query them normally; internal
       references are resolved by the graph. Conditional aliases retain independent conflicting observations. An alias is
       not an additional entity or independent evidence; physical, logical and per-family characteristics remain distinct.
+    - The catalogue's shared_when_equal metadata identifies the canonical field behind a conditional compatibility path.
+      Use one column per requested characteristic rather than duplicate alias columns. Interface owns shared link properties;
+      Port adds hardware details and Aggregate adds LACP. SemanticNfsMount reuses original Mount fields while exposing parsed
+      server/path dimensions. Inspect both paths when investigating conflicting observations. first_present lists explicit
+      fallback paths in priority order; it never establishes identity between unrelated objects.
     - CALL topology.result($ref) YIELD row reads a complete retained selection for further computation. Reuse an already
       suitable result_ref for presentation; preview is not the full input. No write clauses, APOC or arbitrary procedures.
   - heading: Semantic projections

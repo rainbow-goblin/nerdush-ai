@@ -22,7 +22,7 @@ from .record_behaviors import (HostLiveProperties, ServiceLiveProperties,
                                ComponentLiveProperties, CpuInventoryProperties, SnapshotOperations)
 from .metrics import ComponentObservation, PerformanceProperties
 from .schema import Declaration, SchemaError, load_declaration
-from .field_references import ReferenceFields
+from .field_references import ReferenceFields, alias_paths
 
 _SCALARS = {name: str for name in (
     "str", "text", "enum", "mac", "ipv4", "ipv6", "cidr", "ip",
@@ -79,7 +79,11 @@ class ClassFactory:
                 aliases[key] = attribute
                 declared.append((attribute, Any, self._default(spec)))
             storage = kind.get("storage_aliases", {}).get("fields", {})
-            groups = tuple(dict.fromkeys(tuple(path.split(".")[:-1]) for path in storage.values()))
+            field_groups = {
+                key: (tuple(tuple(p.split('.')[:-1]) for p in alias_paths(path)),
+                      alias_paths(path)[0].split('.')[-1] if isinstance(path, list) else None)
+                for key, path in storage.items()}
+            groups = tuple(dict.fromkeys(field_groups.values()))
             bases = ((ReferenceFields,) if storage else ()) + ((_BEHAVIORS[behavior],) if behavior else ())
             cls = make_dataclass(
                 name, declared, bases=bases,
@@ -89,7 +93,7 @@ class ClassFactory:
                            "_FACTORY": self, "__post_init__": self._post_init,
                            "_STORAGE_GROUPS": groups,
                            "_STORAGE_ALIASES": {
-                               aliases[key]: (1 << index, (groups.index(tuple(path.split(".")[:-1])), path.split(".")[-1]))
+                               aliases[key]: (1 << index, (groups.index(field_groups[key]), alias_paths(path)[0].split('.')[-1]))
                                for index, (key, path) in enumerate(storage.items())},
                            **({"__getstate__": ReferenceFields.__getstate__,
                                "__setstate__": ReferenceFields.__setstate__} if storage else {})},

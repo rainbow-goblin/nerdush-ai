@@ -10,6 +10,11 @@ from dataclasses import fields, is_dataclass, replace
 from decimal import Decimal
 
 
+def alias_paths(value):
+    """Read one declared path or an ordered list of fallback paths."""
+    return tuple(value) if isinstance(value, list) else (value,)
+
+
 def path_value(value, path):
     """Read a declared sequence of record fields or exact mapping keys."""
     for part in path:
@@ -18,6 +23,26 @@ def path_value(value, path):
         value = value.get(part) if isinstance(value, dict) else getattr(
             value, getattr(type(value), "_ALIASES", {}).get(part, part))
     return value
+
+
+def group_target(target, group):
+    """Pin the first present immutable owner in a compiled path group."""
+    paths, selector = group
+    for path in paths:
+        owner = path_value(target, path)
+        if not is_dataclass(owner) or not type(owner).__dataclass_params__.frozen:
+            continue
+        if selector is None or path_value(owner, (selector,)) not in (None, '', (), {}, []):
+            return owner
+    return None
+
+
+def endpoint_matches(record, target, rule):
+    """Check exact owner-local endpoint context and declared target role."""
+    return target is not None and all(
+        same_value(path_value(record, (field,)), path_value(target, (field,))) for field in rule['identity']
+    ) and all(same_value(path_value(target, (field,)), value)
+              for field, value in rule.get('target_values', {}).items())
 
 
 def same_value(left, right):
@@ -77,11 +102,9 @@ def bind_fields(record, target):
         return record
     policy = type(record)._STORAGE_ALIASES
     previous = object.__getattribute__(record, "_storage_mask")
-    targets = tuple(path_value(target, path) for path in type(record)._STORAGE_GROUPS)
+    targets = tuple(group_target(target, group) for group in type(record)._STORAGE_GROUPS)
     # Pin immutable leaf owners, not the mutable Host/Hardware spine. An older
     # semantic view must retain its CPU/server record after a branch replacement.
-    targets = tuple(item if is_dataclass(item) and type(item).__dataclass_params__.frozen else None
-                    for item in targets)
     mask = 0
     for name, (bit, (group, field)) in policy.items():
         value = getattr(record, name)
@@ -139,8 +162,7 @@ def compact_owner(owner, rules):
         updated = None
         for key, record in source.items():
             target = targets.get(key) if targets else None
-            same_identity = target is not None and all(
-                same_value(getattr(record, field), getattr(target, field)) for field in rule["identity"])
+            same_identity = endpoint_matches(record, target, rule)
             linked = bind_fields(record, target) if same_identity else unbind_fields(record)
             if linked is not record:
                 if updated is None:
@@ -161,7 +183,7 @@ def replace_path(record, path, value):
 def bound_to(record, target):
     """Check a portable target against every actually referenced immutable leaf."""
     targets = record._storage_target
-    return all(not record._storage_mask & bit or targets[group] is path_value(
+    return all(not record._storage_mask & bit or targets[group] is group_target(
         target, type(record)._STORAGE_GROUPS[group])
         for bit, (group, _field) in type(record)._STORAGE_ALIASES.values())
 
@@ -271,9 +293,14 @@ def expand_aliases(cls, value):
         target_kind = factory.kinds[kind]["storage_aliases"]["target"]
         typed_target = from_mapping(factory.classes[target_kind], target)
         expanded = {k: v for k, v in record.items() if k != "$field_aliases"}
-        expanded.update({name: path_value(typed_target, allowed[name].split(".")) for name in names})
+        for name in names:
+            paths = alias_paths(allowed[name])
+            values = [path_value(typed_target, p.split('.')) for p in paths]
+            expanded[name] = next((v for v in values if v not in (None, '', (), {}, [])), values[-1])
         if not all(same_value(expanded.get(n), target.get(n)) for n in rule["identity"]):
             raise RecordError("field alias endpoint identity context differs")
+        if not all(same_value(path_value(typed_target, (n,)), v) for n, v in rule.get('target_values', {}).items()):
+            raise RecordError("field alias target role differs")
         visiting.remove(path)
         resolved[path] = expanded
         return expanded

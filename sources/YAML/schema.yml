@@ -1,4 +1,4 @@
-version: 24
+version: 25
 
 # Old Port field paths remain readable aliases of the same owner's exact
 # Interface entry. Different identities/contexts and unequal observations
@@ -8,6 +8,11 @@ storage_links:
     source: hardware.ports
     target: network.interfaces
     identity: [name, kind, source_context, snmp_index]
+  - owners: hosts
+    source: network.aggregates
+    target: network.interfaces
+    identity: [source_context, snmp_index]
+    target_values: {kind: aggregate}
 
 scalars: [str, text, int, float, decimal, bool, mac, ipv4, ipv6, cidr, ip, ip_network, path, url, iso8601]
 
@@ -1578,8 +1583,8 @@ kinds:
     storage_aliases:
       target: Host
       fields:
-        hardware_model: hardware.server.model
-        hardware_serial: hardware.server.serial
+        hardware_model: [hardware.server.model, hardware.chassis.model]
+        hardware_serial: [hardware.server.serial, hardware.chassis.serial]
         cpu_model: hardware.cpu.model
         reported_logical_cpus: hardware.cpu.vcpus
         installed_memory_bytes: hardware.memory.installed_bytes
@@ -1626,6 +1631,13 @@ kinds:
 
   SemanticNfsMount:
     description: "One client NFS mount parsed into exact authority and export path."
+    storage_aliases:
+      target: Mount
+      fields:
+        source: source
+        source_path: source_path
+        source_host: source_host
+    construction: {keyword_only: false}
     fields:
       host: {type: str, required: true, constructor_required: true, description: Canonical client host; prefer client_host in new queries.}
       mount: {type: path, required: true, constructor_required: true, description: Local client mount path; prefer local_mount_path in new queries.}
@@ -1633,7 +1645,7 @@ kinds:
       authority: {type: str, required: true, constructor_required: true, description: Exact reported server name or IP; prefer reported_server. This is not necessarily a resolved Host.}
       authority_type: {type: enum, values: [hostname, short_name, ipv4, ipv6], required: true, constructor_required: true, description: 'Syntax of the reported server identifier, independent of identity resolution.'}
       source_path: {type: path, required: true, constructor_required: true, description: Remote filesystem path on the server; prefer remote_path. Never substitute for the local mount path.}
-      source_host: {type: str, description: 'Uniquely resolved server Host name, when known; prefer resolved_server_host.'}
+      source_host: {type: str, default: '', description: 'Uniquely resolved server Host name, when known; prefer resolved_server_host.'}
 
   SemanticNfsExport:
     description: "One server-side NFS export derived from source monitoring evidence."
@@ -2353,6 +2365,16 @@ kinds:
   Aggregate:
     description: "Link aggregation configuration and member interface names."
     platforms: [junos, comware]
+    storage_aliases:
+      target: Interface
+      fields:
+        source_context: source_context
+        members: members
+        description: description
+        snmp_index: snmp_index
+        speed_mbps: speed_mbps
+        mtu: mtu
+        mac: mac
     fields:
       source_context: {type: str, description: "Explicit source Routing Engine context."}
       lacp_observations:

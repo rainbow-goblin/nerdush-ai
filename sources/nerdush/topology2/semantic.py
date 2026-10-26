@@ -15,7 +15,7 @@ from typing import Any
 
 from .configuration_relations import ConfiguredRelation
 from .field_references import bind_fields
-from .records import SemanticHost, SemanticGpu
+from .records import SemanticHost, SemanticGpu, SemanticNfsMount
 
 
 def _get(value: Any, name: str, default=None):
@@ -139,17 +139,6 @@ class SemanticStorageFact:
     name: str
     confidence: str
     evidence: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class SemanticNfsMount:
-    host: str
-    mount: str
-    source: str
-    authority: str
-    authority_type: str
-    source_path: str
-    source_host: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,6 +284,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
     factory = getattr(type(snapshot), "_FACTORY", None)
     profile_type = factory.classes.get("SemanticHost", SemanticHost) if factory else SemanticHost
     gpu_type = factory.classes.get("SemanticGpu", SemanticGpu) if factory else SemanticGpu
+    mount_type = factory.classes.get("SemanticNfsMount", SemanticNfsMount) if factory else SemanticNfsMount
     hosts, canonical_names = _host_names(snapshot)
     hosts_by_name = {_text(_get(host, "name")): host for host in hosts.values()}
     profiles: dict[str, SemanticHost] = {}
@@ -482,8 +472,8 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 continue
             source = _text(_get(mount, "source"))
             authority, source_path, authority_type = parse_nfs_source(source, _get(mount, "source_path"))
-            fact = SemanticNfsMount(name, _text(mount_name), source, authority, authority_type,
-                                    source_path, _text(_get(mount, "source_host")))
+            fact = bind_fields(mount_type(name, _text(mount_name), source, authority, authority_type,
+                                          source_path, _text(_get(mount, "source_host"))), mount)
             mounts[f"{name}|{mount_name}"] = fact
             base = f"storage.mounts.{mount_name}"
             retain("nfs_mounts", f"{name}|{mount_name}", local_paths(name, base), {

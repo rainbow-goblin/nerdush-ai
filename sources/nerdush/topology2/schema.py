@@ -268,27 +268,42 @@ class Declaration:
                 raise SchemaError(f"{name}: invalid storage_aliases")
             for field, path in policy["fields"].items():
                 source = kind["fields"].get(field)
-                target_owner, target = self._storage_path(policy["target"], path)
-                if self.kinds[target_owner].get("construction", {}).get("mutable", False):
-                    raise SchemaError(f"{name}.{field}: storage alias needs an immutable field owner")
-                if source is None or (source["type"] != target["type"]
-                                     and not {source["type"], target["type"]} <= text_types):
-                    raise SchemaError(f"{name}.{field}: incompatible storage alias type")
+                paths = path if isinstance(path, list) else [path]
+                if (not paths or any(not isinstance(p, str) for p in paths)
+                        or len(set(paths)) != len(paths)
+                        or len({p.split('.')[-1] for p in paths}) != 1):
+                    raise SchemaError(f"{name}.{field}: invalid storage alias fallback paths")
+                for candidate in paths:
+                    target_owner, target = self._storage_path(policy["target"], candidate)
+                    if self.kinds[target_owner].get("construction", {}).get("mutable", False):
+                        raise SchemaError(f"{name}.{field}: storage alias needs an immutable field owner")
+                    if source is None or (source["type"] != target["type"]
+                                         and not {source["type"], target["type"]} <= text_types):
+                        raise SchemaError(f"{name}.{field}: incompatible storage alias type")
+                    if source.get("unit") and target.get("unit") and source["unit"] != target["unit"]:
+                        raise SchemaError(f"{name}.{field}: storage alias cannot change unit")
+                    edges.setdefault((name, field), set()).add((target_owner, candidate.split('.')[-1]))
+                    kind_edges.setdefault(name, set()).add(target_owner)
                 if source.get("python_name", field) != field:
                     raise SchemaError(f"{name}.{field}: storage alias requires its declared Python name")
-                if source.get("unit") and target.get("unit") and source["unit"] != target["unit"]:
-                    raise SchemaError(f"{name}.{field}: storage alias cannot change unit")
-                edges[(name, field)] = (target_owner, path.split(".")[-1])
-                kind_edges.setdefault(name, set()).add(target_owner)
-                source["storage_alias_of"] = policy["target"] + "." + path
+                targets = [policy['target'] + '.' + p for p in paths]
+                source["storage_alias_of"] = targets if isinstance(path, list) else targets[0]
                 source["storage_alias_conditional"] = True
-        for start in edges:
-            visited, node = set(), start
-            while node in edges:
-                if node in visited:
-                    raise SchemaError("cyclic storage aliases")
-                visited.add(node)
-                node = edges[node]
+        finished, active = set(), set()
+
+        def visit_field(node):
+            if node in active:
+                raise SchemaError("cyclic storage aliases")
+            if node in finished:
+                return
+            active.add(node)
+            for target in edges.get(node, ()):
+                visit_field(target)
+            active.remove(node)
+            finished.add(node)
+
+        for node in edges:
+            visit_field(node)
         finished, active = set(), set()
 
         def visit(kind):
@@ -308,7 +323,8 @@ class Declaration:
             raise SchemaError("storage_links must be a list")
         endpoints_seen = set()
         for rule in self.storage_links:
-            if not isinstance(rule, dict) or set(rule) != {"owners", "source", "target", "identity"}:
+            required = {"owners", "source", "target", "identity"}
+            if not isinstance(rule, dict) or required - set(rule) or set(rule) - required - {'target_values'}:
                 raise SchemaError("invalid storage link rule")
             if not isinstance(rule["owners"], str) or "." in rule["owners"]:
                 raise SchemaError("storage link owners must be a root collection")
@@ -340,6 +356,15 @@ class Declaration:
             for field in rule["identity"]:
                 if field not in self.kinds[source]["fields"] or field not in self.kinds[target]["fields"]:
                     raise SchemaError("storage link identity field is not declared on both endpoints")
+            guard = rule.get('target_values', {})
+            if not isinstance(guard, dict) or ('target_values' in rule and not guard):
+                raise SchemaError('storage link target_values needs declared scalar fields')
+            for field, value in guard.items():
+                spec = self.kinds[target]['fields'].get(field, {})
+                expected = str if spec.get('type') in text_types else {'int': int, 'bool': bool}.get(spec.get('type'))
+                if (expected is None or type(value) is not expected
+                        or (spec.get('values') and value not in spec['values'])):
+                    raise SchemaError('storage link target value has an undeclared field, type or enum value')
 
     def _check_normalization(self) -> None:
         """Reject malformed or executable source rules before a pass starts."""

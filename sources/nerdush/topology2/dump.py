@@ -182,7 +182,7 @@ def write_graph2_dump(
         raise ValueError("resident metadata belongs to another graph")
 
     manifest = {
-        "format_version": 9,
+        "format_version": 10,
         "generated_at": f"{datetime.now(UTC):%Y-%m-%dT%H:%M:%SZ}",
         "version": __version__,
         "hosts": len(snapshot.hosts),

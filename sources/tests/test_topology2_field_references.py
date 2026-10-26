@@ -209,7 +209,7 @@ def test_compact_dump_and_expanded_compatibility_export_round_trip_exactly(key):
     output = BytesIO()
     write_graph2_dump(snapshot, None, output)
     with ZipFile(output) as archive:
-        assert json.loads(archive.read("manifest.json"))["format_version"] == 9
+        assert json.loads(archive.read("manifest.json"))["format_version"] == 10
         assert json.loads(archive.read("graph2.json"))["root"]["hosts"][asset] == compact
 
 
