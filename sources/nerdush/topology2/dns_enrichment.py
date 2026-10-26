@@ -331,7 +331,7 @@ async def enrich(snapshot, resolver, declaration, *, rebuild_indexes=True):
     claims = {}
     for name, item in answers["names"].items():
         assets = set(snapshot.by_name.get(name, ()))
-        if len(assets) != 1 or not consistent_forward(item, resolver.servers):
+        if len(assets) != 1 or not consistent_forward(item, resolver.servers, getattr(resolver, "forward_types", ("A", "AAAA"))):
             continue
         for address in item.get("addresses", []):
             try:
@@ -348,7 +348,7 @@ async def enrich(snapshot, resolver, declaration, *, rebuild_indexes=True):
         asset = next(iter(assets))
         keys = {key for name, item in answers["names"].items()
                 if snapshot.by_name.get(name) == {asset} and address in item.get("addresses", [])
-                and consistent_forward(item, resolver.servers) for key in item["lookup_keys"]}
+                and consistent_forward(item, resolver.servers, getattr(resolver, "forward_types", ("A", "AAAA"))) for key in item["lookup_keys"]}
         positives = [snapshot.dns_lookups[key] for key in keys if address in snapshot.dns_lookups[key].addresses]
         if not positives:
             continue

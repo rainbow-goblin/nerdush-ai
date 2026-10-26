@@ -69,15 +69,17 @@ class SetupAdapter(Adapter):
         }
         link_fallback = {key: value for key, value in link_read.items() if key != "ansible.builtin.command"}
         link_fallback["ansible.builtin.shell"] = "ip -j -d link show 2>/dev/null || ip -d link show"
+        mount_read = {**link_read, "ansible.builtin.command": {"argv": ["cat", "/proc/self/mountinfo"]},
+                      "register": "linux_mounts"}
         if (set(tasks[0]) - {"name", "ansible.builtin.setup"}
                 or "ansible.builtin.setup" not in tasks[0]
-                or len(tasks) > 4
+                or len(tasks) > 5
                 or len({task.get("register") for task in tasks[1:]}) != len(tasks[1:])
                 or any({key: value for key, value in task.items()
                         if key != "name" and not (task.get("register") == "lspci_gpu" and key == "when")}
-                       not in (pci_read, fstab_read, link_read, link_fallback)
+                       not in (pci_read, fstab_read, link_read, link_fallback, mount_read)
                        for task in tasks[1:])):
-            raise ValueError("graph facts playbook only allows setup, the fixed PCI display read, fixed fstab read and fixed link read")
+            raise ValueError("graph facts playbook only allows setup, the fixed PCI display read, fstab, link and mountinfo reads")
 
     async def acquire(self, targets, settings, standard):
         """Return per-target capture times through the retained setup transport."""

@@ -35,20 +35,94 @@ tools:
         description: False reuses unexpired DNS observations; true bypasses the DNS TTL cache without changing the
           graph.
   query_infrastructure:
-    description: |-
-      Read-only Cypher over a pinned resident topology, explicit source procedures and complete saved selections. Supply query, optional parameters and freshness=auto|snapshot|live. MATCH reads registered resident assets and never refreshes inventory. MonitoringTarget and collector hosts are distinct populations. Unknown fields are contract errors; null is unknown, never absence.
-      DISCOVERY: The generated capability index lists every declared field/type, directed relationship and executable CALL signature. All procedures YIELD row, never value. Discovery rows contain row.catalog; CALL topology.schema('Host') YIELD row RETURN row.catalog returns complete declared fields/units/relationships. CALL topology.catalog() returns the full catalogue. CALL infrastructure.schema('services') describes actual source fields. CALL infrastructure.capabilities() lists functions, collections, enabled sources and options. CALL infrastructure.guide() lists detailed recipe topics; call infrastructure.guide(topic) before an unfamiliar domain query. No catalogue fields or collected data are hidden.
-      EXECUTION: MATCH/OPTIONAL MATCH, WHERE, WITH/RETURN, UNWIND, CALL subqueries, UNION, ordering/pagination, aggregates, list/map expressions and supported read-only functions execute over full selections. CALL infrastructure.functions() lists executable functions; infrastructure.metricSchema() lists numeric component metric IDs/units/bindings. Use exact declared fields; expand typed lists/maps with UNWIND or relationships. Bind component joins to the same owner and canonical key, preserving unmatched/ambiguous observations.
-      SOURCES: CALL infrastructure.collection(collection,{host:$host,hosts:$hosts,columns:$columns,selector:$selector,table:$table,time_range:$window,freshness:'live'}) YIELD row RETURN row uses only applicable options (host OR hosts, not both). Use fields whose declarations are already known; fetch the relevant schemas and applicable options before constructing an unfamiliar selection. Registered Linux, NETCONF, SNMP, pfSense and Checkmk services retain their existing read-only validations. MATCH freshness is always resident; a fresh CALL does not change it. CALL infrastructure.problems() returns current monitoring problems. CALL infrastructure.metrics(metric_ids,{hosts:$hosts}) retains every component/service/check time and per-target gaps.
-      RESULTS: CALL topology.result($ref) reads all retained rows in this session. Views {record_view:true} and {details:true,record_view:true} expose original records/component detail with provenance. Compute summaries/filters on complete saved inputs, not previews; no source refresh is needed. Return scalar columns and use source-backed result_ref in the terminal answer. A zero-row preview with retained rows means the projection is too large: UNWIND its named collection and RETURN scalar fields from it; RETURN row repeats the same oversized projection. Completeness, unknown values and source evidence survive transformations. Do not derive outage/service ownership from names, DNS aliases or firewall aliases.
-      PRESENTATION: Servers and switches require different columns and sections. Read the network_selections, switch_inventory, component_metrics and time_and_quantities guides for those domains. Group repeated owner values under headings, keep MTU in the table as integer bytes, format link capacity compactly, and keep routes/logical interfaces separate. Retain full details without exposing routine diagnostic metadata in ordinary answers.
-      QUERY SHAPES: A table column should contain selected scalars or a short scalar list. RETURN i.lldp_neighbors, a.lacp_observations, h.network.interfaces or h.services selects complete nested records, not their display names. UNWIND the collection to select its fields, preserving the requested row entity. For confirmed physical neighbors use Port-[:LLDP]->Port with owning Host, not raw LldpNeighbor.system/port or an arbitrary null-subtype filter. For switch link-up ports start at Host-[:HAS_PORT]->Port with kind='physical' and oper_status='up'; Interface also contains logical units. For DNS providers select Service.kind='dns' before reading s.dns; other service kinds have no DNS configuration. For source comparisons UNWIND h.sources AS source, then source.patch.hardware.ports or source.patch.network.interfaces, returning source.key and the exact component key and fields. Reported/current mac and permanent_mac are separate observations; compare sources before explaining a difference. The graph permits WHERE immediately after UNWIND as the exact equivalent of WITH * WHERE.
-      OWNER JOINS: Bind physical Port and address-bearing Interface to the same Host with OPTIONAL MATCH (h)-[:HAS_INTERFACE]->(i:Interface) WHERE i.key=p.key. Equal display names or MACs do not replace this owner-local key. A VLAN's bridge can be explicitly evidenced by its presence in a same-host bridge Interface.members, even when the VLAN's own master field is empty. For LACP use an aggregate summary (key, members, speed, mode) plus a separate member-state table; select scalar states for each member/role from lacp_observations instead of returning that record collection as one column.
-      DELIVERY: Use delivery=page for an initial table, including questions asking for all records in a selection. Use delivery=all when the user explicitly asks to deliver every page now. Put the complete selected data in result_refs; pagination never narrows the query. Read infrastructure.guide('network_query_patterns') for executable scalar projections covering bridges, VLAN membership, DNS and LACP.
-      DNS TABLES: For host DNS information return a settings selection plus one row per Interface.addresses entry with interface, IPv4 CIDR and that entry's dns_names. Example: MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface) WHERE h.name=$host UNWIND i.addresses AS a RETURN i.name AS interface,a.key+'/'+toString(a.prefix) AS ipv4,a.dns_names AS names. Returning h.network.interfaces includes MAC, LLDP, counters and internal fields; it is a raw inventory inspection, not the requested DNS table. For a provider return separate settings, UNWIND s.dns.records and UNWIND s.dns.domain_overrides selections. Their own rows and pagination must remain visible, rather than hiding every record in one parent cell.
-      BOND TABLES: Linux bonds are Interface.kind='aggregate'; network.aggregates is not a substitute when empty. Return the bond's own speed/MTU/MAC and its members identified by same-owner Port.master=b.name or explicit members. A query returning every hardware port is not a bond/member selection. For MAC explanations fetch source.patch.hardware.ports and return source.key, p.key, p.mac and p.permanent_mac for the exact selected members. Canonical preferred MACs do not identify the individual source values. If source comparison failed, report that gap instead of attributing values to a source or a different port.
-      ROUTE TABLES: Read Route.type with destination, gateway and interface. For type='connected' show gateway as on-link; an absent next hop there is meaningful, not an unknown gateway. Other missing gateways remain unknown. Keep labels short (IPv4, MAC, MTU, Driver); units/format declarations carry the remaining context. Native client width is not the text-grid width budget.
-      SAVED TYPES: Graph fields retain their declared paths across CALL topology.result: after UNWIND row.ports AS p use p.name, p.key and p.mtu; after UNWIND row.sources AS s use s.patch. No synthetic properties layer is required. Literal map values retain their own original keys. RETURN row returns a plain projected row, and repeating it does not add internal label/key/properties wrappers.
+    description: 'Read-only Cypher over a pinned resident topology, explicit source procedures and complete saved selections.
+      Supply query, optional parameters and freshness=auto|snapshot|live. MATCH reads registered resident assets and
+      never refreshes inventory. MonitoringTarget and collector hosts are distinct populations. Unknown fields are contract
+      errors; null is unknown, never absence.
+
+      DISCOVERY: The generated capability index lists every declared field/type, directed relationship and executable
+      CALL signature. All procedures YIELD row, never value. Discovery rows contain row.catalog; CALL topology.schema(''Host'')
+      YIELD row RETURN row.catalog returns complete declared fields/units/relationships. CALL topology.catalog() returns
+      the full catalogue. CALL infrastructure.schema(''services'') describes actual source fields. CALL infrastructure.capabilities()
+      lists functions, collections, enabled sources and options. CALL infrastructure.guide() lists detailed recipe topics;
+      call infrastructure.guide(topic) before an unfamiliar domain query. No catalogue fields or collected data are hidden.
+
+      EXECUTION: MATCH/OPTIONAL MATCH, WHERE, WITH/RETURN, UNWIND, CALL subqueries, UNION, ordering/pagination, aggregates,
+      list/map expressions and supported read-only functions execute over full selections. CALL infrastructure.functions()
+      lists executable functions; infrastructure.metricSchema() lists numeric component metric IDs/units/bindings. Use
+      exact declared fields; expand typed lists/maps with UNWIND or relationships. Bind component joins to the same owner
+      and canonical key, preserving unmatched/ambiguous observations.
+
+      SOURCES: CALL infrastructure.collection(collection,{host:$host,hosts:$hosts,columns:$columns,selector:$selector,table:$table,time_range:$window,freshness:''live''})
+      YIELD row RETURN row uses only applicable options (host OR hosts, not both). Use fields whose declarations are
+      already known; fetch the relevant schemas and applicable options before constructing an unfamiliar selection. Registered
+      Linux, NETCONF, SNMP, pfSense and Checkmk services retain their existing read-only validations. MATCH freshness
+      is always resident; a fresh CALL does not change it. CALL infrastructure.problems() returns current monitoring
+      problems. CALL infrastructure.metrics(metric_ids,{hosts:$hosts}) retains every component/service/check time and
+      per-target gaps.
+
+      RESULTS: CALL topology.result($ref) reads all retained rows in this session. Views {record_view:true} and {details:true,record_view:true}
+      expose original records/component detail with provenance. Compute summaries/filters on complete saved inputs, not
+      previews; no source refresh is needed. Return scalar columns and use source-backed result_ref in the terminal answer.
+      A zero-row preview with retained rows means the projection is too large: UNWIND its named collection and RETURN
+      scalar fields from it; RETURN row repeats the same oversized projection. Completeness, unknown values and source
+      evidence survive transformations. Do not derive outage/service ownership from names, DNS aliases or firewall aliases.
+
+      PRESENTATION: Every displayed result declares the matching named YAML profile, or the YAML custom profile for an
+      uncovered shape with an internal reason and explicit columns/details/owner/row_keys. Discover presentation.<id>
+      before binding. Unselected evidence never becomes automatic Details. Canonical field visibility applies to all
+      layouts. Servers, switches and filesystem mounts have different profiles. Format chosen MTU as integer bytes and
+      capacity compactly; the profile decides placement. Read filesystem_query_patterns, disk_query_patterns, lacp_query_patterns
+      and dns_presentation for the reviewed shapes.
+
+      QUERY SHAPES: A table column should contain selected scalars or a short scalar list. RETURN i.lldp_neighbors, a.lacp_observations,
+      h.network.interfaces or h.services selects complete nested records, not their display names. UNWIND the collection
+      to select its fields, preserving the requested row entity. For confirmed physical neighbors use Port-[:LLDP]->Port
+      with owning Host, not raw LldpNeighbor.system/port or an arbitrary null-subtype filter. For switch link-up ports
+      start at Host-[:HAS_PORT]->Port with kind=''physical'' and oper_status=''up''; Interface also contains logical
+      units. For DNS providers select Service.kind=''dns'' before reading s.dns; other service kinds have no DNS configuration.
+      For source comparisons UNWIND h.sources AS source, then source.patch.hardware.ports or source.patch.network.interfaces,
+      returning source.key and the exact component key and fields. Reported/current mac and permanent_mac are separate
+      observations; compare sources before explaining a difference. The graph permits WHERE immediately after UNWIND
+      as the exact equivalent of WITH * WHERE.
+
+      OWNER JOINS: Bind physical Port and address-bearing Interface to the same Host with OPTIONAL MATCH (h)-[:HAS_INTERFACE]->(i:Interface)
+      WHERE i.key=p.key. Equal display names or MACs do not replace this owner-local key. A VLAN''s bridge can be explicitly
+      evidenced by its presence in a same-host bridge Interface.members, even when the VLAN''s own master field is empty.
+      For LACP use an aggregate summary (key, members, speed, mode) plus a separate member-state table; pair scalar Actor/Partner/Protocol
+      states by exact aggregate and member, keeping one row per member and differences as scalar lists. Raw roles are
+      not three default rows per member.
+
+      DELIVERY: Use delivery=page for an initial table, including questions asking for all records in a selection. Use
+      delivery=all when the user explicitly asks to deliver every page now. Put the complete selected data in result_refs;
+      pagination never narrows the query. Read infrastructure.guide(''network_query_patterns'') for executable scalar
+      projections covering bridges, VLAN membership, DNS and LACP.
+
+      DNS TABLES: For host DNS information return a settings selection plus one row per Interface.addresses entry with
+      interface, IPv4 CIDR and that entry''s dns_names. Example: MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface) WHERE
+      h.name=$host UNWIND i.addresses AS a RETURN h.name AS owner,i.name AS interface,[{ip:a.key,prefix:a.prefix}] AS
+      ipv4,a.dns_names AS names. Returning h.network.interfaces includes MAC, LLDP, counters and internal fields; it
+      is a raw inventory inspection, not the requested DNS table. For a provider return separate settings, UNWIND s.dns.records
+      and UNWIND s.dns.domain_overrides selections. Keep those row entities separate; apply the selected profile and
+      normal pagination. PTR defaults to one row per IP with distinct known names, not one row per resolver; resolver/status/owner/TTL/times
+      are requested diagnostics.
+
+      BOND TABLES: Linux bonds are Interface.kind=''aggregate''; network.aggregates is not a substitute when empty. Return
+      the bond''s own speed/MTU/MAC and its members identified by same-owner Port.master=b.name or explicit members.
+      A query returning every hardware port is not a bond/member selection. For MAC explanations fetch source.patch.hardware.ports
+      and return source.key, p.key, p.mac and p.permanent_mac for the exact selected members. Canonical preferred MACs
+      do not identify the individual source values. If source comparison failed, report that gap instead of attributing
+      values to a source or a different port.
+
+      ROUTE TABLES: Read Route.type with destination, gateway and interface. For type=''connected'' show gateway as on-link;
+      an absent next hop there is meaningful, not an unknown gateway. Other missing gateways remain unknown. Keep labels
+      short (IPv4, MAC, MTU, Driver); units/format declarations carry the remaining context. Native client width is not
+      the text-grid width budget.
+
+      SAVED TYPES: Graph fields retain their declared paths across CALL topology.result: after UNWIND row.ports AS p
+      use p.name, p.key and p.mtu; after UNWIND row.sources AS s use s.patch. No synthetic properties layer is required.
+      Literal map values retain their own original keys. RETURN row returns a plain projected row, and repeating it does
+      not add internal label/key/properties wrappers.'
     arguments:
       query:
         description: One read-only Cypher query; use declared labels, fields, relationships and CALL procedures.
@@ -99,41 +173,126 @@ runtime_messages:
     {data}
   response_language: 'RESPONSE LANGUAGE: {language}. Answer in this language unless the current user explicitly
     requests another.'
-  answer_repair: |-
-    The final answer contract failed: {errors}
+  answer_repair: 'The final answer contract failed: {errors}
+
     Ready retained selections (complete rows are available to the renderer): {results}
+
     Correct the final structured answer using the supplied schema. Keep useful prose and specific gaps.
-    Repair only the reported schema, reference or path error; retain your interpretation of the user's task. For different projections, use result_columns keyed by each selected ref; keys must exist in that projection. For scalar facts use the catalogue scalar_keys (singleton aliases) or explicit scalar paths; do not bind a multirow column as a scalar.
-    Choose suitable evidence using the question and conversation. Unselected ready queries do not impose target, metric or presentation requirements. Call a data tool only when needed evidence is missing.
+
+    Repair only the reported schema, reference or path error; retain your interpretation of the user''s task. For displayed
+    projections use a discovered named YAML profile and exact bindings. presentation_profile_required is a missing structural
+    declaration: discover and select the matching profile. Only an uncovered shape uses profile=custom with a reason
+    and explicit columns/details. Do not return the same empty result_profiles again. A row-identity error requires grouping/projecting
+    the declared entity and preserving owner, not deleting rows. Correct source-mismatch bindings using the reported
+    expected canonical property. For scalar facts use the catalogue scalar_keys (singleton aliases) or explicit scalar
+    paths; do not bind a multirow column as a scalar.
+
+    Choose suitable evidence using the question and conversation. Unselected ready queries do not impose target, metric
+    or presentation requirements. Call a data tool only when needed evidence is missing.'
 query_guides:
-  presentation_profiles: |-
-    Layouts are YAML display declarations, not data filters. Use the compact presentation_profiles index, then read only the profile needed for this answer:
-    CALL infrastructure.schema('presentation.server_adapters') YIELD row RETURN row.catalog
-    Query the owner's identity and human scalar columns using their actual canonical paths. Bind IDs from the discovered profile to those exact result keys. Query raw numeric values for declared quantities; the YAML profile formats them. Keep the question's meaning, filters, joins, requested population and row entity in the model's plan.
-    Example final transport entry for one retained result with columns machine, nic, rate and frame: result_profiles=[{key:<result_ref>,value:{profile:'server_adapters',bindings:[{key:'F0010',value:'nic'},{key:'F0011',value:'rate'},{key:'F0012',value:'frame'}],owner:'machine',requested_fields:['F0012'],members:null}}]. Here MTU was explicitly requested; its ordinary server placement remains on_request. The code never decides from user text whether MTU was requested.
-    Primary fields stay in the table; only declared details appear in disclosures. on_request and diagnostic fields remain fully queryable without being copied into every answer. Supply a separate members profile for grouped source components, or retrieve those retained source rows explicitly through topology.result(ref,{details:true}). Unknown or differently shaped projections require a corrected binding/query, not new labels over unrelated values. A custom layout is still available through result_columns when the request needs fields outside an existing profile.
-  network_query_patterns: |-
-    These are query shapes, not automatic routing or restrictions. Bind $host explicitly. Adapt the selected columns to the question; retain owner-local keys where identity can be ambiguous. Read the complete schema for additional fields.
-    DNS settings: MATCH (h:Host) WHERE h.name=$host RETURN h.network.dns_servers AS resolvers,h.network.dns_search AS search_domains
-    Address-specific DNS names (one row per IPv4 address): MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface) WHERE h.name=$host UNWIND i.addresses AS a WITH h,i,a WHERE infra.inCidr(a.key,'0.0.0.0/0') RETURN i.key AS interface_key,i.name AS interface,[{ip:a.key,prefix:a.prefix}] AS ipv4,a.dns_names AS names ORDER BY interface_key,a.key
+  presentation_profiles: 'Layouts are YAML display declarations, not data filters. Use the compact presentation_profiles
+    index, then read only the profile needed for this answer:
+
+    CALL infrastructure.schema(''presentation.server_adapters'') YIELD row RETURN row.catalog
+
+    Query the owner''s identity and human scalar columns using their actual canonical paths. Bind IDs from the discovered
+    profile to those exact result keys. Query raw numeric values for declared quantities; the YAML profile formats them.
+    Keep the question''s meaning, filters, joins, requested population and row entity in the model''s plan.
+
+    Example final transport entry for one retained result with columns machine, nic, rate and frame: result_profiles=[{key:<result_ref>,value:{profile:''server_adapters'',bindings:[{key:''F0010'',value:''nic''},{key:''F0011'',value:''rate''},{key:''F0012'',value:''frame''}],owner:''machine'',requested_fields:[''F0012''],columns:[],details:[],row_keys:[],reason:'''',members:null}}].
+    Here MTU was explicitly requested; its ordinary server placement remains on_request. The code never decides from
+    user text whether MTU was requested.
+
+    Primary fields stay in the table; only declared details appear in disclosures. on_request and diagnostic fields remain
+    fully queryable without being copied into every answer. Supply a separate members profile for grouped source components,
+    or retrieve those retained source rows explicitly through topology.result(ref,{details:true}). Unknown or differently
+    shaped projections require a corrected binding/query, not new labels over unrelated values. An uncovered shape uses
+    the discovered YAML custom profile, with reason, columns, details, owner and row_keys in that binding; requested_fields
+    then contains exact retained column keys. Do not use free Presentation.columns/result_columns as a shortcut. Global
+    canonical field policies apply to both forms.'
+  network_query_patterns: 'These are query shapes, not automatic routing or restrictions. Bind $host explicitly. Adapt
+    the selected columns to the question; retain owner-local keys where identity can be ambiguous. Read the complete
+    schema for additional fields.
+
+    DNS settings: MATCH (h:Host) WHERE h.name=$host RETURN h.name AS host,h.checkmk_address AS ip,h.network.dns_servers
+    AS resolvers,h.network.dns_search AS search_domains
+
+    Address-specific DNS names (one row per IPv4 address): MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface) WHERE h.name=$host
+    UNWIND i.addresses AS a WITH h,i,a WHERE infra.inCidr(a.key,''0.0.0.0/0'') RETURN i.key AS interface_key,i.name AS
+    interface,[{ip:a.key,prefix:a.prefix}] AS ipv4,a.dns_names AS names ORDER BY interface_key,a.key
+
     Use format=ipv4_cidr for the ipv4 column. Do not return the whole interface to obtain its addresses or DNS names.
-    IPv4 routes with explicit next-hop applicability: MATCH (h:Host) WHERE h.name=$host UNWIND h.network.routes AS r WHERE infra.inCidr(split(r.destination,'/')[0],'0.0.0.0/0') RETURN r.destination AS destination,CASE WHEN r.type='connected' THEN 'on-link' ELSE r.gateway END AS gateway,r.interface AS interface,r.type AS route_type ORDER BY destination
-    Present destination, gateway and interface. Retain route_type as evidence for on-link; a missing gateway without that explicit type remains unknown.
-    VLAN bridge membership is also explicitly recorded in bridge members: MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface) WHERE h.name=$host AND i.kind='vlan' RETURN i.name AS interface,i.vlan_id AS vlan_id,i.parent AS parent,[b IN h.network.interfaces WHERE b.kind='bridge' AND i.name IN coalesce(b.members,[]) | b.name] AS bridges,i.mtu AS mtu
-    Bridge members are observed references, while a missing VLAN tag/parent remains unknown. Do not derive tags from interface names.
-    Active physical switch ports, compact confirmed neighbors: MATCH (h:Host)-[:HAS_PORT]->(p:Port) WHERE h.name=$host AND p.kind='physical' AND p.oper_status='up' OPTIONAL MATCH (p)-[:LLDP]->(q:Port)<-[:HAS_PORT]-(peer:Host) RETURN p.key AS port_key,p.name AS port,p.speed_mbps AS speed_mbps,p.mtu AS mtu,p.description AS description,collect(DISTINCT CASE WHEN peer IS NULL THEN null ELSE peer.name+' / '+q.name END) AS neighbors,collect(DISTINCT CASE WHEN peer IS NULL THEN null ELSE {asset:peer.asset,port_key:q.key} END) AS neighbor_keys ORDER BY port_key
-    Keep neighbor_keys retained; present port, speed, MTU, description and neighbors. Raw numeric LLDP IDs/MACs are not the resolved neighbor port name. Confirmed link pairs: MATCH (h:Host)-[:HAS_PORT]->(p:Port)-[:LLDP]->(q:Port)<-[:HAS_PORT]-(peer:Host) WHERE h.name=$host RETURN DISTINCT p.key AS local_key,p.name AS local_port,peer.asset AS neighbor_asset,peer.name AS neighbor,q.key AS remote_key,q.name AS neighbor_port ORDER BY local_key
-    Aggregate summary: MATCH (h:Host) WHERE h.name=$host UNWIND h.network.aggregates AS a RETURN a.key AS aggregate,a.members AS members,a.speed_mbps AS speed_mbps,a.lacp AS mode
-    LACP member states belong in a separate table, one row per explicit aggregate member. Preserve multiple observations as scalar lists rather than choosing one arbitrarily: MATCH (h:Host) WHERE h.name=$host UNWIND h.network.aggregates AS a UNWIND a.members AS member RETURN a.key AS aggregate,member,[o IN a.lacp_observations WHERE o.interface=member AND o.role='Actor' | o.synchronization] AS actor_sync,[o IN a.lacp_observations WHERE o.interface=member AND o.role='Partner' | o.synchronization] AS partner_sync,[o IN a.lacp_observations WHERE o.interface=member AND o.role='Protocol' | o.mux_state] AS protocol_state ORDER BY aggregate,member
-    DNS provider settings: MATCH (h:Host)-[:HAS_SERVICE]->(s:Service) WHERE h.name=$host AND s.kind='dns' RETURN s.dns.configured_listen_interfaces AS configured_listen_interfaces,s.dns.listen_interfaces AS listen_interfaces,s.dns.listen_addresses AS listen_addresses,s.dns.unbound_enabled AS unbound_enabled,s.dns.dnsmasq_enabled AS dnsmasq_enabled
-    Configured DNS host records: MATCH (h:Host)-[:HAS_SERVICE]->(s:Service) WHERE h.name=$host AND s.kind='dns' UNWIND s.dns.records AS r RETURN r.name AS name,r.record_type AS type,r.value AS value,r.origin AS origin ORDER BY name,value
-    Domain forwarding: MATCH (h:Host)-[:HAS_SERVICE]->(s:Service) WHERE h.name=$host AND s.kind='dns' UNWIND s.dns.domain_overrides AS z RETURN z.domain AS domain,z.server AS server,z.tls_hostname AS tls_hostname ORDER BY domain,server
-    These are separate row entities and result_refs. Listen selector all is meaningful configured intent; retain it even when specific listen_addresses is empty. It is not a live process/socket measurement.
-    Bond members with hardware fields: MATCH (h:Host)-[:HAS_INTERFACE]->(b:Interface) WHERE h.name=$host AND b.kind='aggregate' OPTIONAL MATCH (h)-[:HAS_PORT]->(p:Port) WHERE p.master=b.name RETURN b.name AS bond,p.key AS member_key,p.name AS member,p.speed_mbps AS speed_mbps,p.mtu AS mtu,p.driver AS driver,p.mac AS mac,p.permanent_mac AS permanent_mac ORDER BY bond,member_key
-    Bond summary: MATCH (h:Host)-[:HAS_INTERFACE]->(b:Interface) WHERE h.name=$host AND b.kind='aggregate' RETURN b.key AS bond_key,b.name AS bond,b.speed_mbps AS speed_mbps,b.mtu AS mtu,b.mac AS mac,[p IN h.hardware.ports WHERE p.master=b.name OR p.key IN coalesce(b.members,[]) | p.name] AS members ORDER BY bond_key
-    Bond member source observations: MATCH (h:Host)-[:HAS_INTERFACE]->(b:Interface) WHERE h.name=$host AND b.kind='aggregate' UNWIND h.hardware.ports AS member WITH h,b,member WHERE member.master=b.name OR member.key IN coalesce(b.members,[]) UNWIND h.sources AS source UNWIND source.patch.hardware.ports AS p WITH b,member,source,p WHERE p.key=member.key RETURN b.name AS bond,member.key AS member_key,source.key AS source,p.mac AS current_mac,p.permanent_mac AS permanent_mac ORDER BY bond,member_key,source
-    Source comparison: MATCH (h:Host) WHERE h.name=$host UNWIND h.sources AS source UNWIND source.patch.hardware.ports AS p WITH source,p WHERE p.key=$member RETURN source.key AS source,p.key AS port_key,p.name AS port,p.mac AS mac,p.permanent_mac AS permanent_mac,p.master AS master,p.mtu AS mtu,p.driver AS driver
-    Missing fields in one canonical record do not establish absence from all source patches. Inspect explicit observations for requested comparisons and preserve genuine conflicts.
+
+    IPv4 routes with explicit next-hop applicability: MATCH (h:Host) WHERE h.name=$host UNWIND h.network.routes AS r
+    WHERE infra.inCidr(split(r.destination,''/'')[0],''0.0.0.0/0'') RETURN r.destination AS destination,CASE WHEN r.type=''connected''
+    THEN ''on-link'' ELSE r.gateway END AS gateway,r.interface AS interface,r.type AS route_type ORDER BY destination
+
+    Present destination, gateway and interface. Retain route_type as evidence for on-link; a missing gateway without
+    that explicit type remains unknown.
+
+    VLAN bridge membership is also explicitly recorded in bridge members: MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface)
+    WHERE h.name=$host AND i.kind=''vlan'' RETURN i.name AS interface,i.vlan_id AS vlan_id,i.parent AS parent,[b IN h.network.interfaces
+    WHERE b.kind=''bridge'' AND i.name IN coalesce(b.members,[]) | b.name] AS bridges,i.mtu AS mtu
+
+    Bridge members are observed references, while a missing VLAN tag/parent remains unknown. Do not derive tags from
+    interface names.
+
+    Active physical switch ports, compact confirmed neighbors: MATCH (h:Host)-[:HAS_PORT]->(p:Port) WHERE h.name=$host
+    AND p.kind=''physical'' AND p.oper_status=''up'' OPTIONAL MATCH (p)-[:LLDP]->(q:Port)<-[:HAS_PORT]-(peer:Host) RETURN
+    p.key AS port_key,p.name AS port,p.speed_mbps AS speed_mbps,p.mtu AS mtu,p.description AS description,collect(DISTINCT
+    CASE WHEN peer IS NULL THEN null ELSE peer.name+'' / ''+q.name END) AS neighbors,collect(DISTINCT CASE WHEN peer
+    IS NULL THEN null ELSE {asset:peer.asset,port_key:q.key} END) AS neighbor_keys ORDER BY port_key
+
+    Keep neighbor_keys retained; present port, speed, MTU, description and neighbors. Raw numeric LLDP IDs/MACs are not
+    the resolved neighbor port name. Confirmed link pairs: MATCH (h:Host)-[:HAS_PORT]->(p:Port)-[:LLDP]->(q:Port)<-[:HAS_PORT]-(peer:Host)
+    WHERE h.name=$host RETURN DISTINCT p.key AS local_key,p.name AS local_port,peer.asset AS neighbor_asset,peer.name
+    AS neighbor,q.key AS remote_key,q.name AS neighbor_port ORDER BY local_key
+
+    Aggregate summary: MATCH (h:Host) WHERE h.name=$host UNWIND h.network.aggregates AS a RETURN a.key AS aggregate,a.members
+    AS members,a.speed_mbps AS speed_mbps,a.lacp AS mode
+
+    MATCH (h:Host) WHERE h.name=$host UNWIND h.network.aggregates AS a UNWIND a.members AS member RETURN h.name AS owner,a.key
+    AS aggregate,member AS port,[o IN a.lacp_observations WHERE o.interface=member AND o.role=''Actor'' | o.activity]
+    AS actor,[o IN a.lacp_observations WHERE o.interface=member AND o.role=''Partner'' | o.activity] AS partner,[o IN
+    a.lacp_observations WHERE o.interface=member AND o.role=''Protocol'' | o.receive_state] AS rx,[o IN a.lacp_observations
+    WHERE o.interface=member AND o.role=''Protocol'' | o.mux_state] AS mux ORDER BY aggregate,port. This shape is one
+    member per row. If a role has several differing observations, retain scalar lists and expose disagreement instead
+    of arbitrarily choosing head. Raw Actor/Partner/Protocol records remain available for explicit diagnosis.
+
+    DNS provider settings: MATCH (h:Host)-[:HAS_SERVICE]->(s:Service) WHERE h.name=$host AND s.kind=''dns'' RETURN s.dns.configured_listen_interfaces
+    AS configured_listen_interfaces,s.dns.listen_interfaces AS listen_interfaces,s.dns.listen_addresses AS listen_addresses,s.dns.unbound_enabled
+    AS unbound_enabled,s.dns.dnsmasq_enabled AS dnsmasq_enabled
+
+    Configured DNS host records: MATCH (h:Host)-[:HAS_SERVICE]->(s:Service) WHERE h.name=$host AND s.kind=''dns'' UNWIND
+    s.dns.records AS r RETURN r.name AS name,r.record_type AS type,r.value AS value,r.origin AS origin ORDER BY name,value
+
+    Domain forwarding: MATCH (h:Host)-[:HAS_SERVICE]->(s:Service) WHERE h.name=$host AND s.kind=''dns'' UNWIND s.dns.domain_overrides
+    AS z RETURN z.domain AS domain,z.server AS server,z.tls_hostname AS tls_hostname ORDER BY domain,server
+
+    These are separate row entities and result_refs. Listen selector all is meaningful configured intent; retain it even
+    when specific listen_addresses is empty. It is not a live process/socket measurement.
+
+    Bond members with hardware fields: MATCH (h:Host)-[:HAS_INTERFACE]->(b:Interface) WHERE h.name=$host AND b.kind=''aggregate''
+    OPTIONAL MATCH (h)-[:HAS_PORT]->(p:Port) WHERE p.master=b.name RETURN b.name AS bond,p.key AS member_key,p.name AS
+    member,p.speed_mbps AS speed_mbps,p.mtu AS mtu,p.driver AS driver,p.mac AS mac,p.permanent_mac AS permanent_mac ORDER
+    BY bond,member_key
+
+    Bond summary: MATCH (h:Host)-[:HAS_INTERFACE]->(b:Interface) WHERE h.name=$host AND b.kind=''aggregate'' RETURN b.key
+    AS bond_key,b.name AS bond,b.speed_mbps AS speed_mbps,b.mtu AS mtu,b.mac AS mac,[p IN h.hardware.ports WHERE p.master=b.name
+    OR p.key IN coalesce(b.members,[]) | p.name] AS members ORDER BY bond_key
+
+    Bond member source observations: MATCH (h:Host)-[:HAS_INTERFACE]->(b:Interface) WHERE h.name=$host AND b.kind=''aggregate''
+    UNWIND h.hardware.ports AS member WITH h,b,member WHERE member.master=b.name OR member.key IN coalesce(b.members,[])
+    UNWIND h.sources AS source UNWIND source.patch.hardware.ports AS p WITH b,member,source,p WHERE p.key=member.key
+    RETURN b.name AS bond,member.key AS member_key,source.key AS source,p.mac AS current_mac,p.permanent_mac AS permanent_mac
+    ORDER BY bond,member_key,source
+
+    Source comparison: MATCH (h:Host) WHERE h.name=$host UNWIND h.sources AS source UNWIND source.patch.hardware.ports
+    AS p WITH source,p WHERE p.key=$member RETURN source.key AS source,p.key AS port_key,p.name AS port,p.mac AS mac,p.permanent_mac
+    AS permanent_mac,p.master AS master,p.mtu AS mtu,p.driver AS driver
+
+    Missing fields in one canonical record do not establish absence from all source patches. Inspect explicit observations
+    for requested comparisons and preserve genuine conflicts.'
   overview: Read-only Cypher over a pinned resident topology generation, explicit registered source procedures and
     complete saved selections. Supply one query, an optional parameters map and freshness=auto|snapshot|live for
     source CALL defaults. MATCH always reads resident inventory; live freshness does not refresh it. This is a documented
@@ -171,16 +330,57 @@ query_guides:
     Example configured DNS: MATCH (h:Host) WHERE h.name=$host RETURN h.name AS host,h.network.dns_servers AS servers,h.network.dns_search AS search_domains
     For DNS names attached to an interface address, read that Address.dns_names rather than repeating the complete Host.dns_names set on every interface row. Example address/name pairs: MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface) WHERE h.name=$host UNWIND i.addresses AS a WITH h,i,a WHERE infra.inCidr(a.key,'0.0.0.0/0') UNWIND a.dns_names AS name RETURN h.name AS host,i.name AS interface,a.key AS ip,name AS dns_name ORDER BY interface,ip,dns_name
     Example resolved LLDP: MATCH (h:Host)-[:HAS_PORT]->(p:Port)-[:LLDP]->(q:Port)<-[:HAS_PORT]-(peer:Host) WHERE h.name=$host RETURN h.name AS host,p.name AS interface,peer.name AS neighbor,q.name AS neighbor_port ORDER BY interface
-  switch_inventory: |-
-    Switch identity belongs to hardware.chassis, with vendor/model/serial/description, or SemanticHost's documented canonical fields. A missing chassis model field can coexist with a useful description; preserve its status as description text. Do not inspect server-only hardware and claim the chassis inventory is absent. An Interface record is not necessarily L3, physical, a VLAN or an aggregate. Report per-kind counts and retain software subinterfaces; kind=subinterface plus parent is a logical unit, not evidence of a VLAN tag. Keep physical ports and logical/software interface counts separate. Counts suffice for a summary; do not print collect(names) as an enormous summary cell.
-    Example switch port summary: MATCH (h:Host)-[:HAS_PORT]->(p:Port) WHERE h.name=$host AND p.kind='physical' RETURN h.name AS host,p.oper_status AS state,count(DISTINCT p) AS ports ORDER BY state
-    Example switch identity: MATCH (h:Host) WHERE h.name=$host RETURN h.name AS host,h.platform AS platform,h.checkmk_address AS management_ip,h.hardware.chassis.vendor AS vendor,h.hardware.chassis.model AS model,h.hardware.chassis.serial AS serial,h.hardware.chassis.description AS description
-    Example active switch ports: MATCH (h:Host)-[:HAS_PORT]->(p:Port) WHERE h.name=$host AND p.kind='physical' AND p.oper_status='up' OPTIONAL MATCH (p)-[:LLDP]->(q:Port)<-[:HAS_PORT]-(peer:Host) RETURN h.name AS host,p.key AS port_key,p.name AS port,p.speed_mbps AS speed_mbps,p.mtu AS mtu,p.description AS description,collect(DISTINCT CASE WHEN peer IS NULL THEN null ELSE {asset:peer.asset,port_key:q.key,host:peer.name,port:q.name} END) AS neighbors ORDER BY port
-    Example aggregates: MATCH (h:Host) WHERE h.name=$host UNWIND h.network.aggregates AS a RETURN h.name AS host,a.key AS aggregate,a.members AS members,a.speed_mbps AS speed_mbps,a.mtu AS mtu,a.lacp AS lacp_mode ORDER BY aggregate
-    Example active switch counts from that selection: CALL topology.result($ref) YIELD row RETURN count(*) AS active_ports,sum(CASE WHEN size(row.neighbors)>0 THEN 1 ELSE 0 END) AS resolved_ports,sum(CASE WHEN size(row.neighbors)=0 THEN 1 ELSE 0 END) AS unresolved_ports
-    Example compact confirmed switch ports: CALL topology.result($ref) YIELD row WHERE size(row.neighbors)>0 RETURN row.host AS host,row.port AS port,row.speed_mbps AS speed_mbps,[peer IN row.neighbors | peer.host+' / '+peer.port] AS peer ORDER BY port
-    Example other active switch ports: CALL topology.result($ref) YIELD row WHERE size(row.neighbors)=0 RETURN row.host AS host,row.port AS port,row.speed_mbps AS speed_mbps,row.description AS description ORDER BY port
-    The active-port projection groups each owner's exact port identity once and keeps each neighbor host/port pair together. Keep the neighbor asset and port key in each DISTINCT map: identical display names do not prove identical endpoints. The compact confirmed view projects display labels while the identity keys remain retained. Derive separate confirmed and unresolved tables and scalar counts through CALL topology.result on this saved selection; use size(row.neighbors)>0 for resolved-port counts and size(row.neighbors)=0 for the other active ports. This avoids repeated acquisitions and duplicate rows caused by multiple LLDP observations. A count of distinct neighbor names is a host count, not a port count. Preserve multiple different peer endpoints and ambiguity instead of selecting one arbitrarily. Named local/remote-port queries can use RETURN DISTINCT endpoint keys. For reported LLDP evidence UNWIND p.lldp_neighbors AS n and project n.reported_system, n.port and n.management_address explicitly. Raw numeric IDs are not named remote ports. Host identity and remote port resolution are separate; SemanticLink.resolved refers only to the host. Use the existing LLDP relationship for uniquely resolved port pairs. Self-links remain observations and must be distinguished from links to other hosts.
+  switch_inventory: 'Switch identity belongs to hardware.chassis, with vendor/model/serial/description, or SemanticHost''s
+    documented canonical fields. A missing chassis model field can coexist with a useful description; preserve its status
+    as description text. Do not inspect server-only hardware and claim the chassis inventory is absent. An Interface
+    record is not necessarily L3, physical, a VLAN or an aggregate. Report per-kind counts and retain software subinterfaces;
+    kind=subinterface plus parent is a logical unit, not evidence of a VLAN tag. Keep physical ports and logical/software
+    interface counts separate. Counts suffice for a summary; do not print collect(names) as an enormous summary cell.
+
+    Example switch port summary: MATCH (h:Host)-[:HAS_PORT]->(p:Port) WHERE h.name=$host AND p.kind=''physical'' RETURN
+    h.name AS host,p.oper_status AS state,count(DISTINCT p) AS ports ORDER BY state
+
+    Example switch identity: MATCH (h:Host) WHERE h.name=$host RETURN h.name AS host,h.platform AS platform,h.checkmk_address
+    AS management_ip,h.hardware.chassis.vendor AS vendor,h.hardware.chassis.model AS model,h.hardware.chassis.serial
+    AS serial,h.hardware.chassis.description AS description
+
+    Example active switch ports: MATCH (h:Host)-[:HAS_PORT]->(p:Port) WHERE h.name=$host AND p.kind=''physical'' AND
+    p.oper_status=''up'' OPTIONAL MATCH (p)-[:LLDP]->(q:Port)<-[:HAS_PORT]-(peer:Host) RETURN h.name AS host,p.key AS
+    port_key,p.name AS port,p.speed_mbps AS speed_mbps,p.mtu AS mtu,p.description AS description,collect(DISTINCT CASE
+    WHEN peer IS NULL THEN null ELSE {asset:peer.asset,port_key:q.key,host:peer.name,port:q.name} END) AS neighbors ORDER
+    BY port
+
+    Example aggregates: MATCH (h:Host) WHERE h.name=$host UNWIND h.network.aggregates AS a RETURN h.name AS host,a.key
+    AS aggregate,a.members AS members,a.speed_mbps AS speed_mbps,a.mtu AS mtu,a.lacp AS lacp_mode ORDER BY aggregate
+
+    Example active switch counts from that selection: CALL topology.result($ref) YIELD row RETURN count(*) AS active_ports,sum(CASE
+    WHEN size(row.neighbors)>0 THEN 1 ELSE 0 END) AS resolved_ports,sum(CASE WHEN size(row.neighbors)=0 THEN 1 ELSE 0
+    END) AS unresolved_ports
+
+    Example compact confirmed switch ports: CALL topology.result($ref) YIELD row WHERE size(row.neighbors)>0 RETURN row.host
+    AS host,row.port AS port,row.speed_mbps AS speed_mbps,[peer IN row.neighbors | peer.host+'' / ''+peer.port] AS peer
+    ORDER BY port
+
+    Example other active switch ports: CALL topology.result($ref) YIELD row WHERE size(row.neighbors)=0 RETURN row.host
+    AS host,row.port AS port,row.speed_mbps AS speed_mbps,row.description AS description ORDER BY port
+
+    The active-port projection groups each owner''s exact port identity once and keeps each neighbor host/port pair together.
+    Keep the neighbor asset and port key in each DISTINCT map: identical display names do not prove identical endpoints.
+    The compact confirmed view projects display labels while the identity keys remain retained. Derive separate confirmed
+    and unresolved tables and scalar counts through CALL topology.result on this saved selection; use size(row.neighbors)>0
+    for resolved-port counts and size(row.neighbors)=0 for the other active ports. This avoids repeated acquisitions
+    and duplicate rows caused by multiple LLDP observations. A count of distinct neighbor names is a host count, not
+    a port count. Preserve multiple different peer endpoints and ambiguity instead of selecting one arbitrarily. Named
+    local/remote-port queries can use RETURN DISTINCT endpoint keys. For reported LLDP evidence UNWIND p.lldp_neighbors
+    AS n and project n.reported_system, n.port and n.management_address explicitly. Raw numeric IDs are not named remote
+    ports. Host identity and remote port resolution are separate; SemanticLink.resolved refers only to the host. Use
+    the existing LLDP relationship for uniquely resolved port pairs. Self-links remain observations and must be distinguished
+    from links to other hosts.
+
+    A typed transceiver or optics branch may exist with all fields unknown. Count module/DOM evidence from actual non-null
+    model, part_number, serial or optical measurements, not the number of physical-port rows or a non-null empty typed
+    branch. Preserve unknown presence rather than claiming a module is absent. Use switch_identity and switch_optics
+    profiles for display.'
   query_grammar: |-
     MATCH and OPTIONAL MATCH support node labels/property maps, directed or undirected relationships, comma-separated patterns, relationship-type alternatives and paths p=(...)-[:TYPE*1..5]->(...). Bind hosts and peers explicitly for ownership; there are no implicit host/parent aliases. WHERE supports =, <>, !=, <, <=, >, >=, AND/OR/XOR/NOT, IS NULL/IS NOT NULL, IN, CONTAINS, STARTS WITH, ENDS WITH, and =~ (full regular-expression match, case-sensitive unless (?i) is supplied). NULL follows three-valued logic and WHERE selects only true; uncertain predicates are reported in coverage. OPTIONAL MATCH preserves unmatched input bindings with null. Parameters use $name and the separate parameters map; never interpolate user identifiers into query syntax.
     UNWIND expands lists; WITH projects/transforms pipeline scope, groups and filters; RETURN sets final columns. AS assigns a column name. DISTINCT deduplicates complete values or graph identity. ORDER BY sorts the complete selection, supports multiple expressions and ASC/DESC (null last ascending, first descending); SKIP and LIMIT apply after selection/aggregation, only when explicitly requested. No implicit data limit. UNION deduplicates; UNION ALL preserves duplicates. Branch column names/order must match. CALL { WITH h ... RETURN ... } supports correlated read subqueries. EXISTS { MATCH ... } supports graph-only existence tests.
@@ -288,3 +488,27 @@ query_guides:
     Example RE selection: MATCH (h:Host) WHERE h.name=$host UNWIND h.hardware.routing_engines AS r RETURN h.name AS host,r.key AS engine,r.role AS role,r.model AS model,r.usable_memory_bytes AS usable_memory,r.installed_memory_bytes AS installed_memory,r.uptime_seconds AS uptime,r.cpu_idle_percent AS cpu_idle
     Example aggregate selection: MATCH (h:Host) WHERE h.name=$host UNWIND h.network.aggregates AS a RETURN a.name AS aggregate,a.members AS members,a.lacp_observations AS lacp
     ARP/ND and forwarding MAC entries live under network.neighbor_table and network.mac_table. They are observations, not proof of address ownership or physical connectivity. Routes remain scoped by routing table, protocol and explicit next hop. SourcePatch and raw RPC envelopes remain accessible for conflicting/unsupported observations through their declared paths.
+  disk_query_patterns: MATCH (h:Host) WHERE h.name=$host UNWIND h.hardware.disks AS d RETURN h.name AS owner,d.key AS
+    disk,d.model AS model,d.size_bytes AS capacity,d.bus AS bus,d.storage_roles AS storage ORDER BY disk. Use disks for
+    individual devices or disk_summary with grouping by owner, model, capacity and bus and count_rows. Preserve original
+    devices through a declared members layout when needed. Never use d.type as SATA/SAS bus. Filesystem mounts have their
+    own table.
+  filesystem_query_patterns: 'Mounted filesystem rows: MATCH (h:Host) WHERE h.name=$host UNWIND h.storage.filesystems
+    AS f WHERE f.mounted=true RETURN DISTINCT h.name AS owner,f.name AS mount,f.filesystem AS fs,f.locality AS locality,f.device
+    AS source ORDER BY mount. Locality is a declared mapping, not a guess from names. Monitor-only paths (mounted is
+    null) are a separate population. Bind the filesystems profile; do not substitute Disk.mount_points for filesystem
+    rows.'
+  lacp_query_patterns: MATCH (h:Host) WHERE h.name=$host UNWIND h.network.aggregates AS a UNWIND a.members AS member
+    RETURN h.name AS owner,a.key AS aggregate,member AS port,[o IN a.lacp_observations WHERE o.interface=member AND o.role='Actor'
+    | o.activity] AS actor,[o IN a.lacp_observations WHERE o.interface=member AND o.role='Partner' | o.activity] AS partner,[o
+    IN a.lacp_observations WHERE o.interface=member AND o.role='Protocol' | o.receive_state] AS rx,[o IN a.lacp_observations
+    WHERE o.interface=member AND o.role='Protocol' | o.mux_state] AS mux ORDER BY aggregate,port. This shape is one member
+    per row. If a role has several differing observations, retain scalar lists and expose disagreement instead of arbitrarily
+    choosing head. Raw Actor/Partner/Protocol records remain available for explicit diagnosis.
+  dns_presentation: 'Use dns_settings with host and checkmk_address AS ip, avoiding duplicate locator columns. Subnet.dns_domains
+    declares network namespaces. PTR results use one row per target. Query the saved result before constructing the answer:
+    CALL topology.result($reference) YIELD row RETURN row.target AS ip,collect(DISTINCT row.value) AS names ORDER BY ip.
+    Bind ptr F0521=ip,F0522=names to this new result. Its selected_rows counts IPs; the original result still retains every resolver observation.
+    Null answers do not erase known
+    names or establish host absence. Count distinct target IPs, not result rows. Do not repeat earlier resolver matrices
+    as ordinary DNS inventory; diagnostics retain resolver, status, record owner, TTL and times.'

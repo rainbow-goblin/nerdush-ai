@@ -16,7 +16,7 @@ import pytest
 from nerdush.agent.dns_tool import register_dns_tool
 from nerdush.agent.topology2_tool import graph_scope
 from nerdush.config import DnsResolutionSettings, NetworkDiscoverySettings, ToolLoggingSettings
-from nerdush.dns_resolution import DnsResolutionService, normalize_target, iso_time, retained_report
+from nerdush.dns_resolution import DnsResolutionService, consistent_forward, normalize_target, iso_time, retained_report
 from nerdush.topology2.catalogue import default_catalogue
 from nerdush.topology2.dns_enrichment import enrich, discover, fstab_references
 from nerdush.topology2.dump import as_tree
@@ -63,6 +63,30 @@ class Transport:
 
 def service(transport=None, **changes):
     return DnsResolutionService(policy(**changes), NetworkDiscoverySettings(), transport=transport or Transport())
+
+
+def test_ipv4_only_forward_completeness_does_not_require_disabled_aaaa():
+    servers = ["192.0.2.53", "192.0.2.54"]
+    item = {"complete": True, "conflict": False, "views": {"A": {server: ["192.0.2.1"] for server in servers}}}
+    assert consistent_forward(item, servers, ("A",))
+    assert not consistent_forward(item, servers)
+    assert not consistent_forward({**item, "conflict": True}, servers, ("A",))
+    assert not consistent_forward({**item, "views": {"A": {servers[0]: ["192.0.2.1"]}}}, servers, ("A",))
+
+
+async def test_ipv4_ptr_negative_forward_confirmation_is_known_without_aaaa():
+    transport = Transport()
+    for server in policy().servers:
+        transport.overrides[server, "192.0.2.10", "PTR"] = reply("192.0.2.10", "PTR", ["wrong.example"])
+        transport.overrides[server, "wrong.example", "A"] = reply("wrong.example", "A", ["192.0.2.11"])
+    resolver = DnsResolutionService(policy(max_cross_depth=3), NetworkDiscoverySettings(), transport=transport, ipv6=False)
+    result = await resolver.resolve(["192.0.2.10"])
+    ptrs = [record for lookup in result["lookups"].values() for record in lookup["records"] if record["record_type"] == "PTR"]
+    assert ptrs and all(record["forward_confirmed"] is False for record in ptrs)
+    assert not any(kind == "AAAA" for _, _, kind in transport.calls)
+    metadata = retained_report(result)["column_semantics"]
+    assert metadata["ttl_seconds"]["kind"] == "DnsRecord"
+    assert metadata["observed_at"]["kind"] == "DnsLookup"
 
 
 @pytest.mark.parametrize("value,expected", [("Name.Example.", "name.example"),

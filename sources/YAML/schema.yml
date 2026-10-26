@@ -1,4 +1,4 @@
-version: 26
+version: 27
 
 # Old Port field paths remain readable aliases of the same owner's exact
 # Interface entry. Different identities/contexts and unequal observations
@@ -892,6 +892,83 @@ normalization:
         kind: {from: [fstype], steps: [{op: map, values: {nfs: nfs, nfs4: nfs, cifs: cifs, smbfs: cifs}}]}
         source: {from: [device]}
         source_path: {from: [device], steps: [{op: remote_mount_path}]}
+    ansible.filesystem:
+      kinds: [Filesystem]
+      fields:
+        name: {from: [mount]}
+        mounted: {from: [mounted]}
+        device: {from: [device]}
+        filesystem: {from: [fstype]}
+        locality:
+          from: [fstype]
+          candidate: true
+          default: unknown
+          steps:
+            - op: map
+              values:
+                nfs: remote
+                nfs4: remote
+                cifs: remote
+                smbfs: remote
+                smb3: remote
+                ceph: remote
+                glusterfs: remote
+                fuse.glusterfs: remote
+                fuse.sshfs: remote
+                sshfs: remote
+                lustre: remote
+                9p: remote
+                afs: remote
+                coda: remote
+                fuse.rclone: remote
+                fuse.gcsfuse: remote
+                ext2: local
+                ext3: local
+                ext4: local
+                xfs: local
+                btrfs: local
+                zfs: local
+                ufs: local
+                vfat: local
+                exfat: local
+                msdosfs: local
+                ntfs: local
+                ntfs3: local
+                f2fs: local
+                reiserfs: local
+                jfs: local
+                bcachefs: local
+                iso9660: local
+                udf: local
+                tmpfs: local
+                devtmpfs: local
+                devpts: local
+                devfs: local
+                fdescfs: local
+                nsfs: local
+                bpf: local
+                rpc_pipefs: local
+                selinuxfs: local
+                proc: local
+                sysfs: local
+                cgroup: local
+                cgroup2: local
+                debugfs: local
+                tracefs: local
+                securityfs: local
+                configfs: local
+                efivarfs: local
+                pstore: local
+                mqueue: local
+                hugetlbfs: local
+                fusectl: local
+                binfmt_misc: local
+                ramfs: local
+                rootfs: local
+                overlay: local
+                autofs: unknown
+                fuse: unknown
+        size_bytes: {from: [size_total], steps: [{op: nonnegative_int}]}
 
 host_classification:
   product_rules:
@@ -2158,7 +2235,7 @@ kinds:
         type: map[str -> DiskActivity]
         default: {}
       filesystems:
-        description: "Filesystem monitoring descriptors keyed by selected service item."
+        description: "Filesystem observations keyed by mount path or monitoring item. mounted=true identifies an acquired mount with filesystem/device/locality; a name-only monitoring descriptor does not establish an actual mount."
         type: map[str -> Filesystem]
         default: {}
       system_disk:  {type: SystemDisk, description: "System/root filesystem disk inventory."}
@@ -2477,6 +2554,7 @@ kinds:
       name: {type: str, description: Operator-configured network name.}
       cidr:         {type: ip_network, required: true, description: "Canonical IPv4/IPv6 subnet CIDR.", constructor_required: true}
       dns_servers:  {type: 'list[ip]', description: "Reported/configured DNS resolver addresses; not proof that DNS is reachable."}
+      dns_domains:  {type: 'list[str]', description: "Operator-declared DNS namespaces associated with this network. Not proof of each host's resolver search list."}
       declaration:  {type: enum, values: [configured, discovered], required: true, description: "Whether the subnet was explicitly configured or discovered from observations.", constructor_required: true}
 
   # Live response types and validity rules; query bindings belong in queries.yml.
@@ -2645,13 +2723,18 @@ kinds:
       behavior: component_live
 
   Filesystem:
-    description: "Monitored filesystem identity selected from Checkmk service descriptions."
+    description: "Owner-local filesystem identity. mounted=true confirms a collected mount; a name-only Checkmk service is not proof of device/type or current mounting."
     fields:
       name:
         description: "Name identifying this object in its containing graph branch."
         type: str
         required: true
         constructor_required: true
+      mounted: {type: bool, description: "True only for a reported mount record; absent for a monitoring-only filesystem name."}
+      filesystem: {type: str, description: "Reported filesystem type, e.g. ext4, zfs or nfs4."}
+      device: {type: str, description: "Reported block device, ZFS dataset or server:/export source. Never infer a physical disk from this string."}
+      locality: {type: enum, values: [local, remote, unknown], description: "Filesystem locality from the declared filesystem-type mapping; unrecognized types remain unknown."}
+      size_bytes: {type: int, unit: byte, description: "Reported filesystem capacity when available; not physical disk capacity."}
     construction:
       behavior: component_live
 

@@ -68,11 +68,11 @@ def lookup_key(server, name, record_type):
     return hashlib.sha256(f"{server}|{name}|{record_type}".encode()).hexdigest()
 
 
-def consistent_forward(item, servers):
-    """New asset locators require both address families in every configured view."""
+def consistent_forward(item, servers, record_types=("A", "AAAA")):
+    """Require every enabled address family in each configured resolver view."""
     return bool(servers and item.get("complete") and not item.get("conflict")
                 and all(set(item.get("views", {}).get(kind, {})) == set(servers)
-                        for kind in ("A", "AAAA")))
+                        for kind in record_types))
 
 
 def cname_names(lookup):
@@ -280,7 +280,7 @@ class DnsResolutionService:
             for row in result["records"]:
                 if row["record_type"] != "PTR":
                     continue
-                checks = [lookups.get(lookup_key(result["resolver"], row["value"], kind)) for kind in ("A", "AAAA")]
+                checks = [lookups.get(lookup_key(result["resolver"], row["value"], kind)) for kind in self.forward_types]
                 answers = {address for check in checks if check for address in check["addresses"]}
                 row["forward_confirmed"] = (result["query_name"] in answers if all(check and check["complete"] for check in checks)
                                              else True if result["query_name"] in answers else None)
@@ -328,6 +328,12 @@ def retained_report(resolved):
         "coverage": {"objects": "complete" if complete else "partial", "fields": "complete", "predicates": "complete"},
         "issues": [{"source": "dns", "code": code} for code in resolved["issues"]] + failures,
         "diagnostics": [{"code": "dns_resolvers", "servers": resolved["servers"]}],
+        "column_semantics": {
+            **{key: {"kind": "DnsLookup", "field": field, "source_backed": True}
+               for key, field in {"target": "query_name", "resolver": "resolver", "status": "status",
+                                  "observed_at": "observed_at", "expires_at": "expires_at"}.items()},
+            **{key: {"kind": "DnsRecord", "field": key, "source_backed": True}
+               for key in ("owner", "value", "record_type", "ttl_seconds", "forward_confirmed")}},
         "columns": list(rows[0]) if rows else []})
     contract = report["observations"]
     contract["groups"], contract["default_evidence_ids"] = {}, []

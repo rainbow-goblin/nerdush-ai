@@ -1,17 +1,19 @@
-version: nerdush-presentation/v1
+version: nerdush-presentation/v2
 source:
   workbook: nerdush-observed-tables-predicted.ods
   approved_on: '2026-10-26'
-  field_count: 676
+  field_count: 689
   original_placements: 248
   approved_predictions: 428
   importance_and_priority: Approved trial suggestions, not independently supplied user ratings.
+  reviewed_field_count: 676
+  feedback_on: '2026-10-26'
 placements:
   table: Primary columns of this context.
   details: Readable row disclosure, with only these declared fields.
   on_request: Include when the model identifies an explicit request for this field.
   diagnostic: Include during requested diagnosis or as an explicit requested field.
-  hidden: Omit this representation by default; source evidence remains queryable.
+  hidden: Omit this representation including requested exceptions; source evidence remains queryable.
 importance:
   high: Routine primary value
   medium: Useful context or requested detail
@@ -34,14 +36,18 @@ selection:
     pt: Host
   kind: table
   preserve_columns: false
-guidance: The model chooses a context and the requested row entity. Bind each field ID to an exact existing result
-  key; captions and equal values never establish meaning. Profiles govern display only. Explicit requested fields
-  and comparisons override defaults via requested_fields or an exact custom column declaration. A diagnostic profile
-  requires purpose=diagnosis. Query scalar human values or scalar lists; never bind whole records or XML/JSON blobs
-  to ordinary cells. For grouped owners, choose a separate member profile for the original component rows. Keep
-  every retained row and its owner; do not split address/prefix or neighbor/port pairings. Rows with one owner use
-  a heading; different owners remain separate groups. Bind owner explicitly even if the historical table omitted
-  a Host column. Omit repeated prose describing the same table values.
+  require_profiles: true
+  implicit_details: false
+  custom_profile: custom
+guidance: 'Every displayed result declares a YAML profile. Choose the matching named context, discover it, and bind
+  exact source keys. Custom is an explicit YAML layout for a genuinely different shape, not a shortcut around field
+  preferences: it declares columns, details, owner and row_keys in the same binding. Never use Presentation.columns/result_columns
+  while profiles are enabled. The model owns meaning, scope and requested exceptions; code checks structure and executes
+  YAML. Row keys describe the displayed entity and must be unique within owner; a failed grain check requires correcting
+  the query/grouping, never deleting duplicates. Preserve differing evidence and every retained source row. Query
+  human scalar fields or scalar lists. Source declarations prevent relabeling a different characteristic (for example
+  Disk.type as Bus). Hidden canonical fields stay outside every user table, including details. No unselected fields
+  become automatic disclosures. Avoid prose that repeats table values.'
 profiles:
   server_summary:
     labels:
@@ -239,6 +245,23 @@ profiles:
         note: Дополнительное поле по прямому запросу.
         column:
           compact: true
+      F0677:
+        labels:
+          en: Link
+          ru: Линк
+        observed_label: Link
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_feedback
+        note: ''
+        column:
+          compact: true
+        sources:
+        - Port.oper_status
+        - Interface.oper_status
+    row_keys:
+    - F0010
   physical_servers:
     labels:
       ru: Физические серверы
@@ -1250,16 +1273,18 @@ profiles:
     fields:
       F0088:
         labels:
-          ru: Шина
           en: Bus
+          ru: Шина
         observed_label: Шина
         importance: high
         priority: 2
         placement: table
         assessment: user
-        note: Главная характеристика в этом контексте.
+        note: NVMe/SATA/SAS is Disk.bus; Disk.type is a different medium category, and Disk.kind is a device layer.
         column:
           compact: true
+        sources:
+        - Disk.bus
       F0089:
         labels:
           ru: Модель
@@ -1312,6 +1337,10 @@ profiles:
           compact: true
           unit: bytes
           display_unit: TiB
+    row_keys:
+    - F0088
+    - F0089
+    - F0090
   q008_g02:
     labels:
       ru: Сводка по дискам и отдельной записи md0 · раскрывающиеся детали
@@ -1346,20 +1375,19 @@ profiles:
           en: Device
         observed_label: Устройство
         importance: medium
-        priority: 4
-        placement: on_request
+        priority: 1
+        placement: table
         assessment: user
         note: Дополнительное поле по прямому запросу.
         column:
           compact: true
-        role: owner
       F0095:
         labels:
           ru: Модель
           en: Model
         observed_label: Модель
         importance: high
-        priority: 1
+        priority: 2
         placement: table
         assessment: user
         note: Главная характеристика в этом контексте.
@@ -1371,7 +1399,7 @@ profiles:
           en: Size
         observed_label: Ёмкость
         importance: high
-        priority: 2
+        priority: 3
         placement: table
         assessment: user
         note: Главная характеристика в этом контексте.
@@ -1381,16 +1409,18 @@ profiles:
           display_unit: TiB
       F0097:
         labels:
-          ru: Шина
           en: Bus
+          ru: Шина
         observed_label: Шина
         importance: high
-        priority: 2
+        priority: 4
         placement: table
         assessment: user
-        note: Главная характеристика в этом контексте.
+        note: NVMe/SATA/SAS is Disk.bus; Disk.type is a different medium category, and Disk.kind is a device layer.
         column:
           compact: true
+        sources:
+        - Disk.bus
       F0098:
         labels:
           ru: Серия
@@ -1415,6 +1445,22 @@ profiles:
         note: Дополнительное поле по прямому запросу.
         column:
           compact: true
+      F0679:
+        labels:
+          en: Pool/RAID
+          ru: Пул/RAID
+        observed_label: Pool/RAID
+        importance: high
+        priority: 5
+        placement: table
+        assessment: user_feedback
+        note: Confirmed membership only. Empty does not mean unused; mounts have a separate filesystem table.
+        column:
+          compact: true
+        sources:
+        - Disk.storage_roles
+    row_keys:
+    - F0094
   q008_g04:
     labels:
       ru: Отдельные диски и устройства · раскрывающиеся детали
@@ -1553,16 +1599,67 @@ profiles:
     fields:
       F0108:
         labels:
-          ru: Путь файловой системы
           en: Mount
+          ru: Точка монтирования
         observed_label: Путь файловой системы
         importance: high
         priority: 2
         placement: table
         assessment: user
-        note: Главная характеристика в этом контексте.
+        note: Use actual mounted filesystem rows (Filesystem.mounted=true), not only service-derived identities.
         column:
           compact: true
+        sources:
+        - Filesystem.name
+        - Filesystem.key
+        - SystemDisk.mount
+      F0680:
+        labels:
+          en: FS
+          ru: ФС
+        observed_label: FS
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_feedback
+        note: ''
+        column:
+          compact: true
+        sources:
+        - Filesystem.filesystem
+        - SystemDisk.filesystem
+      F0681:
+        labels:
+          en: Local/Remote
+          ru: Локальная/удалённая
+        observed_label: Local/Remote
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_feedback
+        note: ''
+        column:
+          compact: true
+        sources:
+        - Filesystem.locality
+      F0682:
+        labels:
+          en: Device/Source
+          ru: Устройство/источник
+        observed_label: Device/Source
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_feedback
+        note: ''
+        column:
+          compact: true
+        sources:
+        - Filesystem.device
+        - SystemDisk.device
+    row_keys:
+    - F0108
+    - F0682
   server_network:
     labels:
       ru: сетевые интерфейсы
@@ -1794,6 +1891,8 @@ profiles:
         note: Главная характеристика в этом контексте.
         column:
           compact: true
+    row_keys:
+    - F0119
   q013_g02:
     labels:
       ru: физические адаптеры · раскрывающиеся детали
@@ -1993,31 +2092,47 @@ profiles:
         note: Один хост — заголовок; несколько — группы.
         column:
           compact: true
-        role: owner
       F0138:
         labels:
-          ru: Домены поиска
           en: Search
+          ru: Поиск
         observed_label: Домены поиска
         importance: medium
         priority: 4
-        placement: on_request
+        placement: details
         assessment: user
-        note: Дополнительное поле по прямому запросу.
+        note: 'User feedback 2026-10-26: Host/IP are primary; resolver/search configuration may be supplementary.'
         column:
           compact: true
       F0139:
         labels:
-          ru: DNS-серверы
-          en: Resolvers
+          en: DNS
+          ru: DNS
         observed_label: Настроенные DNS-серверы (IPv4)
         importance: medium
         priority: 4
-        placement: on_request
+        placement: details
         assessment: user
-        note: Дополнительное поле по прямому запросу.
+        note: 'User feedback 2026-10-26: Host/IP are primary; resolver/search configuration may be supplementary.'
         column:
           compact: true
+      F0678:
+        labels:
+          en: IP address
+          ru: IP-адрес
+        observed_label: IP address
+        importance: high
+        priority: 1
+        placement: table
+        assessment: user_feedback
+        note: ''
+        column:
+          compact: true
+        sources:
+        - Host.checkmk_address
+        - Host.reported_checkmk_address
+        - SemanticHost.checkmk_address
+    preserve_columns: true
   address_dns:
     labels:
       ru: Адреса и DNS-имена по интерфейсам
@@ -2587,15 +2702,15 @@ profiles:
         observed_label: Платформа
         importance: high
         priority: 2
-        placement: table
+        placement: on_request
         assessment: user
         note: Главная характеристика в этом контексте.
         column:
           compact: true
       F0182:
         labels:
-          ru: IP управления
-          en: Mgmt IP
+          en: IP
+          ru: IP
         observed_label: IP управления
         importance: high
         priority: 1
@@ -2640,6 +2755,55 @@ profiles:
         note: По образцу серийных номеров F0030/F0098.
         column:
           compact: true
+      F0684:
+        labels:
+          en: Firmware
+          ru: Firmware
+        observed_label: Firmware
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_feedback
+        note: Use the actual OS/firmware version, not platform or vendor.
+        column:
+          compact: true
+        sources:
+        - Os.version
+      F0685:
+        labels:
+          en: CPU
+          ru: CPU
+        observed_label: CPU
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_feedback
+        note: Only an actually reported CPU model; never relabel the routing-engine board model as CPU.
+        column:
+          compact: true
+        sources:
+        - Cpu.model
+        - SemanticHost.cpu_model
+        - SemanticHost.canonical_cpu_model
+      F0686:
+        labels:
+          en: RAM
+          ru: RAM
+        observed_label: RAM
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_feedback
+        note: ''
+        column:
+          compact: true
+          unit: byte
+          display_unit: GiB
+        sources:
+        - Memory.installed_bytes
+        - Memory.usable_bytes
+        - RoutingEngine.installed_memory_bytes
+        - RoutingEngine.usable_memory_bytes
   q019_g02:
     labels:
       ru: Идентификация · раскрывающиеся детали
@@ -2795,6 +2959,8 @@ profiles:
         note: Главная характеристика в этом контексте.
         column:
           compact: true
+    row_keys:
+    - F0191
   lacp_summary:
     labels:
       ru: Агрегации и LACP
@@ -2834,7 +3000,7 @@ profiles:
         observed_label: Режим LACP
         importance: medium
         priority: 4
-        placement: on_request
+        placement: table
         assessment: user
         note: Дополнительное поле по прямому запросу.
         column:
@@ -2911,6 +3077,25 @@ profiles:
         note: Дополнительное поле по прямому запросу.
         column:
           compact: true
+      F0687:
+        labels:
+          en: Speed
+          ru: Скорость
+        observed_label: Speed
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_feedback
+        note: ''
+        column:
+          compact: true
+          unit: mbit_per_second
+          display_unit: compact_rate
+        sources:
+        - Aggregate.speed_mbps
+        - Interface.speed_mbps
+    row_keys:
+    - F0196
   switch_vlans:
     labels:
       ru: VLAN
@@ -4913,8 +5098,8 @@ profiles:
         role: owner
       F0353:
         labels:
-          ru: Экспортированный путь
           en: Export
+          ru: Экспорт
         observed_label: Экспортированный путь
         importance: high
         priority: 1
@@ -4923,6 +5108,8 @@ profiles:
         note: Читаемый локальный/удалённый путь.
         column:
           compact: true
+    row_keys:
+    - F0353
   q034_g02:
     labels:
       ru: Объявленные NFS-экспорты · раскрывающиеся детали
@@ -5160,9 +5347,9 @@ profiles:
         observed_label: GPU (PCI)
         importance: medium
         priority: 4
-        placement: on_request
+        placement: hidden
         assessment: approved_prediction
-        note: PCI — по запросу, как технические ID.
+        note: 'User feedback 2026-10-26: no PCI identifiers or class/ID in user tables or disclosures.'
         column:
           compact: true
       F0370:
@@ -5304,9 +5491,9 @@ profiles:
         observed_label: GPU (PCI)
         importance: medium
         priority: 4
-        placement: on_request
+        placement: hidden
         assessment: approved_prediction
-        note: PCI — по запросу, как технические ID.
+        note: 'User feedback 2026-10-26: no PCI identifiers or class/ID in user tables or disclosures.'
         column:
           compact: true
       F0379:
@@ -5386,6 +5573,8 @@ profiles:
         note: Admin отдельно от фактического состояния.
         column:
           compact: true
+    row_keys:
+    - F0381
   monitoring_problems:
     labels:
       ru: Текущие проблемы мониторинга
@@ -5656,9 +5845,9 @@ profiles:
         observed_label: PCI-адрес
         importance: medium
         priority: 4
-        placement: on_request
+        placement: hidden
         assessment: approved_prediction
-        note: PCI — по запросу, как технические ID.
+        note: 'User feedback 2026-10-26: no PCI identifiers or class/ID in user tables or disclosures.'
         column:
           compact: true
       F0403:
@@ -5668,9 +5857,9 @@ profiles:
         observed_label: ID устройства
         importance: low
         priority: 4
-        placement: on_request
+        placement: hidden
         assessment: approved_prediction
-        note: PCI device ID нужен для точного разбора.
+        note: 'User feedback 2026-10-26: no PCI identifiers or class/ID in user tables or disclosures.'
         column:
           compact: true
       F0404:
@@ -5680,7 +5869,7 @@ profiles:
         observed_label: Производитель подсистемы
         importance: high
         priority: 2
-        placement: table
+        placement: on_request
         assessment: user
         note: Главная характеристика в этом контексте.
         column:
@@ -5692,7 +5881,7 @@ profiles:
         observed_label: Модель подсистемы
         importance: high
         priority: 1
-        placement: table
+        placement: on_request
         assessment: user
         note: Главная характеристика в этом контексте.
         column:
@@ -5716,9 +5905,9 @@ profiles:
         observed_label: Класс устройства
         importance: medium
         priority: 4
-        placement: on_request
+        placement: hidden
         assessment: user
-        note: Дополнительное поле по прямому запросу.
+        note: 'User feedback 2026-10-26: no PCI identifiers or class/ID in user tables or disclosures.'
         column:
           compact: true
       F0408:
@@ -5745,6 +5934,20 @@ profiles:
         note: Дополнительное поле по прямому запросу.
         column:
           compact: true
+      F0683:
+        labels:
+          en: Role
+          ru: Назначение
+        observed_label: Role
+        importance: high
+        priority: 2
+        placement: on_request
+        assessment: user_feedback
+        note: ''
+        column:
+          compact: true
+        sources:
+        - SemanticGpu.component_class
   server_vlans:
     labels:
       ru: VLAN-интерфейсы
@@ -7315,7 +7518,8 @@ profiles:
       ru: Свежие PTR lookup
       en: ptr
     section: Сеть
-    example_context: Свежие PTR lookup
+    example_context: One row per queried IP with distinct known names; resolver-by-resolver results are requested
+      diagnostics.
     source_table: Q064-G01
     fields:
       F0521:
@@ -7366,6 +7570,8 @@ profiles:
         note: Пояснять ошибку/расхождение, не повторять ok.
         column:
           compact: true
+    row_keys:
+    - F0521
   q064_g02:
     labels:
       ru: Свежие PTR lookup · раскрывающиеся детали
@@ -7683,16 +7889,20 @@ profiles:
           compact: true
       F0547:
         labels:
-          ru: Threads
-          en: Threads
+          en: vCPU
+          ru: vCPU
         observed_label: Threads
         importance: high
         priority: 2
         placement: table
         assessment: approved_prediction
-        note: Логические CPU — как vCPU F0004/F0019.
+        note: Reported logical processors; do not repeat calculated logical_threads or its alias in details.
         column:
           compact: true
+        sources:
+        - Cpu.vcpus
+        - Cpu.logical_cpu_count
+        - SemanticHost.reported_logical_cpus
   q067_g02:
     labels:
       ru: Подробности CPU — · раскрывающиеся детали
@@ -8263,7 +8473,8 @@ profiles:
       ru: 'LACP: Partner и Protocol — LACP member observations'
       en: lacp members
     section: Коммутаторы
-    example_context: 'LACP: Partner и Protocol — qfx5110-02 — LACP member observations'
+    example_context: One row per owner, aggregate and member port; Actor/Partner/Protocol are paired aspects, not
+      separate default rows.
     source_table: Q072-G01
     fields:
       F0587:
@@ -8364,12 +8575,12 @@ profiles:
           compact: true
       F0595:
         labels:
-          ru: Receive state
-          en: Receive state
+          en: Rx state
+          ru: Приём
         observed_label: Receive state
         importance: low
         priority: 5
-        placement: diagnostic
+        placement: on_request
         assessment: approved_prediction
         note: 'Как LACP-флаги F0199–F0203: диагностика.'
         column:
@@ -8388,12 +8599,12 @@ profiles:
           compact: true
       F0597:
         labels:
-          ru: Mux state
-          en: Mux state
+          en: Mux
+          ru: Mux
         observed_label: Mux state
         importance: low
         priority: 5
-        placement: diagnostic
+        placement: on_request
         assessment: approved_prediction
         note: 'Как LACP-флаги F0199–F0203: диагностика.'
         column:
@@ -8446,6 +8657,33 @@ profiles:
         note: 'Служебный ключ: по образцу F0077/F0107.'
         column:
           compact: true
+      F0688:
+        labels:
+          en: Actor
+          ru: Локальная сторона
+        observed_label: Actor
+        importance: high
+        priority: 2
+        placement: on_request
+        assessment: user_feedback
+        note: Scalar activity of the Actor observation for this exact member; keep disagreement distinct.
+        column:
+          compact: true
+      F0689:
+        labels:
+          en: Partner
+          ru: Соседняя сторона
+        observed_label: Partner
+        importance: high
+        priority: 2
+        placement: on_request
+        assessment: user_feedback
+        note: Scalar activity of the Partner observation for this exact member.
+        column:
+          compact: true
+    row_keys:
+    - F0587
+    - F0588
   q072_g02:
     labels:
       ru: 'LACP: Partner и Protocol — LACP member observations · раскрывающиеся детали'
@@ -9460,3 +9698,134 @@ profiles:
         note: 'Как BIOS F0059/F0060: по запросу.'
         column:
           compact: true
+custom_guidance: Use only if a named YAML profile cannot express the requested layout. Provide an internal reason
+  why the named profiles cannot express this shape. Declare profile=custom, bindings={}, exact primary columns and
+  explicit nonrepeating details, owner for component rows, and row_keys for the displayed entity. requested_fields
+  contains source column keys explicitly requested by the user. Global canonical field policies still apply; preserve
+  all retained rows. Do not copy technical identifiers, observation times, expiry, TTL or source markers into ordinary
+  answers.
+field_policies:
+  '*.observed_at':
+    placement: on_request
+  '*.expires_at':
+    placement: on_request
+  '*.attempted_at':
+    placement: on_request
+  '*.collected_at':
+    placement: on_request
+  '*.fetched_at':
+    placement: on_request
+  '*.source_observed_at':
+    placement: on_request
+  '*.last_access':
+    placement: on_request
+  '*.last_access_at':
+    placement: on_request
+  '*.ttl_seconds':
+    placement: on_request
+  '*.lookup_keys':
+    placement: on_request
+  '*.complete':
+    placement: on_request
+  Gpu.pci_address:
+    placement: hidden
+  Gpu.key:
+    placement: hidden
+  Gpu.class_name:
+    placement: hidden
+  Gpu.class_id:
+    placement: hidden
+  Gpu.vendor_id:
+    placement: hidden
+  Gpu.device_id:
+    placement: hidden
+  Gpu.subsystem_vendor_id:
+    placement: hidden
+  Gpu.subsystem_device_id:
+    placement: hidden
+  SemanticGpu.pci_address:
+    placement: hidden
+  SemanticGpu.key:
+    placement: hidden
+  GpuLive.pci_address:
+    placement: hidden
+  Port.admin_status:
+    placement: on_request
+  Port.source_context:
+    placement: on_request
+  Port.snmp_index:
+    placement: on_request
+  Interface.admin_status:
+    placement: on_request
+  Interface.source_context:
+    placement: on_request
+  Interface.snmp_index:
+    placement: on_request
+  DnsRecord.owner:
+    placement: on_request
+  DnsRecord.resolver:
+    placement: on_request
+  DnsRecord.status:
+    placement: on_request
+  DnsRecord.record_type:
+    placement: on_request
+  DnsRecord.forward_confirmed:
+    placement: on_request
+  DnsLookup.owner:
+    placement: on_request
+  DnsLookup.resolver:
+    placement: on_request
+  DnsLookup.status:
+    placement: on_request
+  DnsLookup.record_type:
+    placement: on_request
+  DnsLookup.forward_confirmed:
+    placement: on_request
+  Disk.mount_points:
+    placement: hidden
+    note: Mount points are a separate filesystem table, including when explicitly requested with disks.
+  Disk.kind:
+    placement: on_request
+  Memory.scope:
+    placement: on_request
+  Service.source:
+    placement: on_request
+  SemanticNfsExport.evidence:
+    placement: on_request
+  Cpu.vcpus:
+    placement: table
+    equivalent: cpu_logical_count
+  Cpu.logical_cpu_count:
+    placement: table
+    equivalent: cpu_logical_count
+  Cpu.logical_threads:
+    placement: table
+    equivalent: cpu_logical_count
+  Host.checkmk_address:
+    placement: table
+    equivalent: host_ip
+    labels:
+      en: IP address
+      ru: IP-адрес
+  Host.reported_checkmk_address:
+    placement: table
+    equivalent: host_ip
+    labels:
+      en: IP address
+      ru: IP-адрес
+  SemanticHost.checkmk_address:
+    placement: table
+    equivalent: host_ip
+    labels:
+      en: IP address
+      ru: IP-адрес
+  '*.pci_address':
+    placement: hidden
+  '*.class_id':
+    placement: hidden
+  '*.device_id':
+    placement: hidden
+  '*.vendor_id':
+    placement: hidden
+  GpuLive.key:
+    placement: hidden

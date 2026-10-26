@@ -508,6 +508,6 @@ class InfrastructureQueryService:
                     draft.content.caveats.append(problem["message"])
         from nerdush.presentation.profiles import validate_profile_selections
         validate_profile_selections(draft, self, getattr(self.presentation, "profile_catalog", None),
-                                    self.standard.models["Column"], scope=scope)
+                                    self.standard.models["Column"], scope=scope, require_layout=True)
         return draft
 

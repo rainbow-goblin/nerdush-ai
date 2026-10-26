@@ -49,7 +49,8 @@ def compact_index(service, schema):
     address_policy = 'IPv4 + IPv6' if getattr(schema.schema, 'ipv6_enabled', True) else 'IPv4 only; ipv6=false (IPv6 processing disabled)'
     profiles = getattr(getattr(service, 'presentation', None), 'profile_catalog', None)
     display_index = ('\n' + json.dumps({'presentation_profiles': {
-        key: profile.labels.get('ru', profile.labels['en']) for key, profile in profiles.profiles.items()}},
+        **{key: profile.labels.get('ru', profile.labels['en']) for key, profile in profiles.profiles.items()},
+        profiles.selection.custom_profile: profiles.custom_guidance}},
         ensure_ascii=False, separators=(',', ':')) if profiles is not None else '')
     return ('ADDRESS POLICY: ' + address_policy + '\nCALL SIGNATURES (one query per call; optional arguments end in ?):\n' + procedures
         + '\nTYPED RECORD FIELDS (map entries are lists; .key is owner-local, never global):\n' + fields

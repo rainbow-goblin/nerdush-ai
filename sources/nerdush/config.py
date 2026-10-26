@@ -238,6 +238,7 @@ class NetworkDiscoveryNetworkSettings(BaseModel):
     # None inherits network_discovery.nmap_dns_servers; [] explicitly uses
     # nmap/system resolver configuration for this network.
     dns_servers: list[str] | None = None
+    dns_domains: list[str] = Field(default_factory=list, description="Declared DNS namespaces for this network, not per-host resolver search settings.")
 
     # Produce network is valid for operator settings validation.
     @model_validator(mode="after")
@@ -251,6 +252,9 @@ class NetworkDiscoveryNetworkSettings(BaseModel):
         if network.version != 4:
             raise ValueError("network discovery currently supports IPv4 CIDRs only")
         self.cidr = str(network)
+        self.dns_domains = list(dict.fromkeys(value.strip().rstrip('.').casefold() for value in self.dns_domains))
+        if any(not value or any(char.isspace() for char in value) for value in self.dns_domains):
+            raise ValueError("network DNS domains must be nonempty names without whitespace")
         if self.dns_servers is not None:
             self.dns_servers = _normalize_ipv4_dns_servers(
                 self.dns_servers,

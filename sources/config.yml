@@ -132,6 +132,7 @@ network_discovery:
       cidr: 192.168.8.0/22
       role_hint: null
       # evo.corp; the resolver is reachable outside the served subnet.
+      dns_domains: [evo.corp]
       dns_servers:
         - 192.168.114.1
 

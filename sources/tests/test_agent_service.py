@@ -124,7 +124,8 @@ class Models:
 
 
 @pytest.fixture
-def runtime(monkeypatch):
+def profile_runtime(monkeypatch):
+    """Load the real default contract, including the required YAML profiles."""
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "123456:test-token")
     settings = load_settings(Path(__file__).parents[1] / "config.yml").agent
     settings.conversation_segments.context_length = 196608
@@ -149,6 +150,19 @@ def runtime(monkeypatch):
     model = ScriptedModel()
     agent = AgentService(settings=settings, models=Models(model), sessions=sessions, tools=tools,
         topology2=repository, query_service=service, infrastructure_service=infrastructure)
+    return agent, model, sessions, service
+
+
+@pytest.fixture
+def runtime(monkeypatch):
+    """Exercise the supported catalogue-disabled compatibility contract.
+
+    These model fixtures predate profile declarations. Profile acceptance tests
+    use profile_runtime and explicitly exercise the production default instead.
+    """
+    agent, model, sessions, service = profile_runtime.__wrapped__(monkeypatch)
+    agent.settings.e0.presentation.profile_catalog = None
+    agent.infrastructure_service.presentation.profile_catalog = None
     return agent, model, sessions, service
 
 

@@ -67,6 +67,9 @@ def load_standard(path: str, declaration) -> dict:
                 raise ValueError(f"{source}: unsupported projection mode")
             if "scope" in projection and projection["scope"] != "branch":
                 raise ValueError(f"{source}: unsupported projection scope")
+            if "distinct_keys" in projection and (type(projection["distinct_keys"]) is not bool
+                    or projection.get("mode") not in {"rows", "map", "devices", "modules", "interfaces"}):
+                raise ValueError(f"{source}: invalid distinct collection-key policy")
             if "allow_unknown_prefix" in projection and (projection["kind"] != "Interface"
                     or type(projection["allow_unknown_prefix"]) is not bool):
                 raise ValueError(f"{source}: invalid interface prefix policy")
@@ -120,6 +123,7 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
     pci_skipped = set()
     fstab_answers = {}
     link_answers = {}
+    mount_answers = {}
     by_locator = {target.inventory_name: target.name for target in selected}
     platform_by_name = {target.name: target.platform for target in selected}
     playbook = deepcopy(standard["sources"][source]["playbook"])
@@ -127,6 +131,7 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
                  if task.get("register") == "lspci_gpu"}
     fstab_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "fstab_dns"}
     link_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "linux_links"}
+    mount_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "linux_mounts"}
 
     def event_handler(event: dict) -> bool:
         """Keep useful partial facts while withholding arbitrary event output."""
@@ -144,10 +149,23 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
             if event.get("event") in {"runner_on_failed", "runner_on_unreachable"}:
                 detail = safe_detail(result.get("msg") or result.get("stderr") or result.get("exception"))
                 reason = "ansible_" + transport_reason(detail)
-                if event.get("event") == "runner_on_unreachable" or data.get("task") not in pci_tasks | fstab_tasks | link_tasks:
+                if event.get("event") == "runner_on_unreachable" or data.get("task") not in pci_tasks | fstab_tasks | link_tasks | mount_tasks:
                     answers.failures[name] = reason
                 logger.warning("TOPOLOGY2 Ansible task failed host=%s task=%s event=%s rc=%s reason=%s detail=%s",
                     name, data.get("task"), event.get("event"), result.get("rc"), reason, detail)
+            if data.get("task") in mount_tasks:
+                if event.get("event") == "runner_on_ok" and result.get("rc") == 0 and isinstance(result.get("stdout"), str):
+                    from .mount_inventory import parse_mountinfo
+                    rows = parse_mountinfo(result["stdout"])
+                    if rows:
+                        mount_answers[name] = rows
+                        logger.info("TOPOLOGY2 Linux filesystems acquired host=%s rows=%s", name, len(rows))
+                    else:
+                        logger.warning("TOPOLOGY2 Linux mountinfo invalid host=%s reason=no_mount_rows", name)
+                elif event.get("event") != "runner_on_skipped":
+                    logger.warning("TOPOLOGY2 Linux mountinfo unavailable host=%s rc=%s detail=%s", name,
+                                   result.get("rc"), safe_detail(result.get("stderr") or result.get("msg")))
+                return True
             if data.get("task") in link_tasks:
                 if (event.get("event") == "runner_on_ok" and result.get("rc") == 0
                         and isinstance(result.get("stdout"), str)):
@@ -237,6 +255,11 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
             facts["ansible_dns_reference_issues"] = issues
         linux = (facts.get("ansible_system") == "Linux"
                  or "ansible_system" not in facts and platform_by_name.get(name) == "linux")
+        from .mount_inventory import filesystem_rows
+        facts["ansible_mounted_filesystems"] = filesystem_rows(facts.get("ansible_mounts"), mount_answers.get(name))
+        if mount_tasks and linux and name not in mount_answers:
+            facts.setdefault("_branch_complete", {})["storage.filesystems"] = False
+            facts.setdefault("_branch_issues", {})["storage.filesystems"] = ["mountinfo unavailable; setup mount records retained"]
         if pci_tasks and linux:
             if name in pci_skipped:
                 facts.setdefault("_branch_skipped", {})["hardware.gpus"] = "PCI read skipped by VM collection policy"

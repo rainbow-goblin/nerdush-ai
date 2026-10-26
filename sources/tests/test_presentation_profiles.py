@@ -11,9 +11,14 @@ from nerdush.presentation.profiles import DisplayCatalog
 from nerdush.telegram.paging import PendingReply
 from nerdush.topology2.cypher_graph import GraphSchema
 from nerdush.topology2.query_common import QueryError
-from test_agent_service import runtime as runtime  # noqa: PLC0414
+from test_agent_service import profile_runtime
 
 ROOT=Path(__file__).parents[1]
+
+
+@pytest.fixture
+def runtime(monkeypatch):
+    return profile_runtime.__wrapped__(monkeypatch)
 
 
 def draft_for(agent, graph, rows, profile, bindings, *, requested=(), members=None, purpose="overview", **result):
@@ -36,7 +41,9 @@ def render(agent, graph, draft, language="en"):
 def test_catalog_covers_all_reviewed_cells_with_distinct_authorship():
     catalog=DisplayCatalog.load(ROOT/'YAML/presentation/profiles.yml')
     fields={key:spec for profile in catalog.profiles.values() for key,spec in profile.fields.items()}
-    assert set(fields)=={f"F{i:04}" for i in range(1,677)}
+    assert {f"F{i:04}" for i in range(1,677)} <= set(fields)
+    assert len(fields)==catalog.source['field_count']
+    assert catalog.source['reviewed_field_count']==676
     assert sum(f.assessment=="user" for f in fields.values())==248
     assert sum(f.assessment=="approved_prediction" for f in fields.values())==428
     assert fields['F0012'].placement=='on_request'

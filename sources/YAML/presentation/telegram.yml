@@ -841,11 +841,14 @@ table_rendering:
   diagnostic_columns: [observed_at, expires_at, attempted_at, collected_at, fetched_at, source_observed_at, complete, lookup_keys, interface_key]
   exact_byte_fields: [mtu]
   default_display_units: {mbit_per_second: compact_rate}
-  primary_compact_fields: [mtu]
+  primary_compact_fields: [mtu, speed_mbps, mac]
   nested_cell_chars: 160
   coverage_detail: summary
+  field_coverage: diagnosis
+  predicate_counts: diagnosis
   layout: auto
   deduplicate_columns: true
+  merge_alias_labels: false
   # Explicit semantic aliases; equal unrelated numbers never establish equivalence.
   equivalent_columns:
     - [interface, name]
@@ -853,7 +856,7 @@ table_rendering:
   multirow_grid: true
   contextual_constants: true
   model_tables_contextual_constants: false
-  preserve_columns_purposes: [comparison, details]
+  preserve_columns_purposes: []
   preserved_columns_layout: grid
   column_roles:
     state:

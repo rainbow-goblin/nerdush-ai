@@ -342,6 +342,7 @@ class Topology2Repository:
                 for network in getattr(getattr(self.network_discovery, "settings", None), "networks", ()):
                     snapshot.subnets[network.cidr] = Subnet(cidr=network.cidr, declaration="configured",
                         network_id=network.id, name=network.name,
+                        dns_domains=getattr(network, "dns_domains", []),
                         dns_servers=network.dns_servers if network.dns_servers is not None else self.network_discovery.settings.nmap_dns_servers)
                 from .discovery_enrichment import enrich_cached
                 await enrich_cached(snapshot, self.network_discovery, self.reader.catalogue.declaration,

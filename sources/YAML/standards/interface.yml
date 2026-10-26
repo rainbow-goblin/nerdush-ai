@@ -373,6 +373,10 @@ schemas:
         type: string
         required: true
         description: Exact profile ID discovered through infrastructure.schema('presentation') or presentation.<id>.
+      reason:
+        type: string
+        empty: true
+        description: For custom only, briefly explain why the named YAML profiles cannot express this requested shape. This is an internal model declaration, not user-facing prose. Runtime checks presence, never the reason's meaning.
       bindings:
         type: map
         values: {type: string}
@@ -387,6 +391,21 @@ schemas:
         items: {type: string}
         empty: true
         description: Bound field IDs explicitly needed for this request, overriding the profile's default placement. No question classifier runs in code.
+      columns:
+        type: array
+        items: {ref: Column}
+        empty: true
+        description: Only for the YAML custom profile; exact primary columns. Named profiles use bindings instead. All YAML canonical-field visibility rules also apply to custom layouts.
+      details:
+        type: array
+        items: {ref: Column}
+        empty: true
+        description: Only for the YAML custom profile; explicitly selected supplementary columns, never a dump of unselected fields. Do not repeat primary fields or their aliases. Empty means no disclosures.
+      row_keys:
+        type: array
+        items: {type: string}
+        empty: true
+        description: Only for custom; exact columns identifying one displayed entity within owner. Runtime checks uniqueness without deduplicating or deleting rows. Named profiles declare their own row-key field IDs in YAML.
   ResultProfile:
     extends: ProfileBinding
     fields:
@@ -440,7 +459,7 @@ schemas:
         type: map
         values: {ref: ResultProfile}
         empty: true
-        description: Explicit YAML layouts per selected result_ref. Discover profile field IDs, bind exact result keys, and declare requested exceptions. Use either a profile or custom columns for each result, never both. Unselected and on-request fields stay queryable without appearing automatically as extra data.
+        description: Required per displayed result_ref when YAML profiles are enabled. Discover and bind a named profile, or explicitly choose the YAML custom profile with its own columns/details and exact owner key. Do not combine this with Presentation.columns/result_columns. In custom, requested_fields contains exact column keys requested by the user. Hidden canonical fields remain hidden in every layout; unselected fields remain queryable.
       result_groupings:
         type: map
         values:
@@ -487,6 +506,10 @@ schemas:
   AnswerFact:
     extends: Column
     fields:
+      requested:
+        type: boolean
+        nullable: true
+        description: True only when this standalone field was explicitly requested; enables on-request metadata under YAML field policies. Hidden canonical fields remain excluded. Code never reads the question to decide this.
       key:
         type: string
         required: true

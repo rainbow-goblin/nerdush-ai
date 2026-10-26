@@ -220,7 +220,7 @@ def project(source: str, payload: dict, standard: dict, declaration: Declaration
         # replacing an already disambiguated source key would silently drop rows.
         keys = ([str(result.key or key) for (key, _), result in zip(rows, normalized_rows, strict=True)]
                 if spec["kind"] == "Interface" else [key for key, _ in rows])
-        if spec["kind"] == "Interface":
+        if spec["kind"] == "Interface" or spec.get("distinct_keys", False):
             keys = distinct_keys(keys, [row for _, row in rows])
         source_value = get_path(payload, spec.get("from", ""))
         if isinstance(source_value, list) and any(not isinstance(row, dict) for row in source_value):

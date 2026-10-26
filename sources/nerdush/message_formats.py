@@ -50,6 +50,7 @@ class TableRendering(BaseModel):
     healthy_column_order: list[str]
     details_priority_weight: float = Field(ge=1)
     deduplicate_columns: bool
+    merge_alias_labels: bool = True
     column_alias_separator: str = Field(min_length=1)
     equivalent_columns: list[list[str]] = Field(default_factory=list)
     multirow_grid: bool
@@ -58,6 +59,8 @@ class TableRendering(BaseModel):
     preserve_columns_purposes: list[str] = Field(default_factory=list)
     preserved_columns_layout: Literal["auto", "blockquote", "grid"] = "grid"
     coverage_detail: Literal["summary", "full"] = "summary"
+    field_coverage: Literal["always", "diagnosis"] = "always"
+    predicate_counts: Literal["always", "diagnosis"] = "always"
     diagnostic_columns: list[str] = Field(default_factory=list)
     exact_byte_fields: list[str] = Field(default_factory=list)
     default_display_units: dict[str, str] = Field(default_factory=dict)
