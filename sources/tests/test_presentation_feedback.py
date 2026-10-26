@@ -109,8 +109,8 @@ def test_standalone_metadata_facts_require_explicit_interest_even_in_diagnosis(r
 def test_declared_aliases_deduplicate_only_equal_values_within_the_same_rows(runtime):
     agent, _, _, graph = runtime
     rows = [{"host": "alpha", "a": 64, "b": 64}, {"host": "beta", "a": 32, "b": 32}]
-    metadata = {"a": {"kind": "Cpu", "field": "vcpus"},
-                "b": {"kind": "Cpu", "field": "logical_cpu_count"}}
+    metadata = {"a": {"kind": "Cpu", "field": "vcpus", "object_scope": "same-ordered-owners"},
+                "b": {"kind": "Cpu", "field": "logical_cpu_count", "object_scope": "same-ordered-owners"}}
     draft, ref = custom(agent, graph, rows, ["host", "a"], ["b"], metadata=metadata)
     answer = render(agent, graph, draft)
     assert answer.tables[0].rows == 2 and answer.tables[0].headers == ("host", "a")
@@ -192,8 +192,8 @@ def test_dns_settings_keep_host_and_ip_first_without_duplicate_locator_or_implic
     agent, _, _, graph = runtime
     rows = [{"host": "node1", "ip": "192.168.75.155", "other_ip": "192.168.75.155",
              "dns": ["192.168.75.251"], "search": ["ocp4.internal"], "complete": True}]
-    metadata = {"ip": {"kind": "Host", "field": "checkmk_address"},
-                "other_ip": {"kind": "Host", "field": "reported_checkmk_address"}}
+    metadata = {"ip": {"kind": "Host", "field": "checkmk_address", "object_scope": "node1"},
+                "other_ip": {"kind": "Host", "field": "reported_checkmk_address", "object_scope": "node1"}}
     draft, _ = draft_for(agent, graph, rows, "dns_settings", {"F0137": "host", "F0678": "ip",
         "F0138": "search", "F0139": "dns"}, column_semantics=metadata)
     answer = render(agent, graph, draft)

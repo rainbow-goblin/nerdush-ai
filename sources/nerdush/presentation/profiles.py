@@ -146,6 +146,11 @@ def field_policy(catalog, metadata):
             **catalog.field_policies.get(metadata["kind"] + "." + metadata["field"], {})}
 
 
+def same_object(left, right):
+    """A matching attribute type/value cannot attest to the same component."""
+    return bool(left.get("object_scope") and left["object_scope"] == right.get("object_scope"))
+
+
 def display_columns(primary, details, rows, metadata, catalog, *, requested=(), purpose="overview", language="en", apply_labels=True):
     """Apply YAML visibility and explicit equivalences to either layout form."""
     visible = []
@@ -166,8 +171,9 @@ def display_columns(primary, details, rows, metadata, catalog, *, requested=(), 
             identity = (spec.get("kind"), spec.get("field")) if spec.get("kind") and spec.get("field") else None
             equivalence = policy.get("equivalent")
             duplicate = next((old for old, old_identity, old_equivalence in visible
-                if (old.key == column.key or identity is not None and identity == old_identity
-                    or equivalence and equivalence == old_equivalence)
+                if (old.key == column.key or same_object(spec, metadata.get(old.key, {}))
+                    and (identity is not None and identity == old_identity
+                         or equivalence and equivalence == old_equivalence))
                 and old.unit == column.unit and old.display_unit == column.display_unit
                 and all(same_value(row.get(old.key), row.get(column.key)) for row in rows)
                 and any(row.get(column.key) is not None for row in rows)), None)

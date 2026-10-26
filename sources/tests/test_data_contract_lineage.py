@@ -159,7 +159,9 @@ def test_hidden_details_cannot_add_visible_missing_value_notices(settings):
             "field_counts": {"hidden": {"known": 0, "unknown": 1, "missing": 1}}}}, scope="provenance")
     draft = settings.agent.interface_standard.normalize_answer({"presentation": {
         "kind": "table", "include_rows": True, "result_refs": [payload["result_ref"]],
-        "columns": [{"key": "host", "label": "Host"}, {"key": "value", "label": "Value"}]}})
+        "result_profiles": {payload["result_ref"]: {"profile": "custom", "reason": "Explicit disclosure visibility check",
+            "columns": [{"key": "host", "label": "Host"}, {"key": "value", "label": "Value"}],
+            "details": [{"key": "hidden", "label": "Hidden"}]}}}})
     rendered = render_answer(draft, service, scope="provenance", settings=settings.agent.e0.presentation,
         declaration=settings.agent.e0_declaration)
     assert "value not reported" not in rendered and "not reported in" not in rendered

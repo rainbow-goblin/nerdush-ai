@@ -8,6 +8,7 @@ selection; intermediate rows are never silently cut off.
 from __future__ import annotations
 
 import ipaddress
+import hashlib
 import math
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -1344,6 +1345,24 @@ class Executor:
                              for node, _ in frame.reads.get(label, []) if node.host is not None})
             if owners:
                 semantics.setdefault(label, {})["owner_kinds"] = owners
+            spec = dict(semantics.get(label, {}))
+            if spec:
+                semantics[label] = spec
+            # A field type is not an object identity. Pin an ordered projection
+            # to the actual owner/component read in every row, using no values
+            # or captions. Missing/ambiguous/derived origins prove no equality.
+            spec.pop("object_scope", None)
+            if spec.get("kind") and spec.get("field") and not spec.get("derived"):
+                digest = hashlib.sha256()
+                for frame in frames:
+                    objects = {node.uid for node, _ in frame.reads.get(label, [])
+                               if node.kind == spec["kind"]}
+                    if len(objects) != 1:
+                        break
+                    digest.update(repr(next(iter(objects))).encode("utf-8"))
+                    digest.update(b"\0")
+                else:
+                    spec["object_scope"] = digest.hexdigest()
             nodes = [frame.values[label] for frame in frames if isinstance(frame.values.get(label), Node)]
             if nodes and len(nodes) == len(frames) and len({node.kind for node in nodes}) == 1:
                 record_fields = {key: spec["column_semantics"] for key, spec in self.graph.schema.kinds[nodes[0].kind]["fields"].items()

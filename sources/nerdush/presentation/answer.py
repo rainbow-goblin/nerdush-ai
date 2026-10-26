@@ -833,6 +833,7 @@ def render_answer(
                 continue
             identity = policy.get("equivalent") or ((metadata.get("kind"), metadata.get("field"))
                                                     if metadata.get("kind") and metadata.get("field") else None)
+            identity = (metadata["object_scope"], identity) if metadata.get("object_scope") and identity is not None else ("column", key)
             token = (fact.result_ref, parts[1] if len(parts) == 3 and parts[0] == "rows" else "0",
                      str(identity), fact.unit, fact.display_unit, type(value).__name__, str(value))
             if identity is not None and value is not None and token in seen_facts:
@@ -964,7 +965,7 @@ def render_answer(
                     and column.unit == existing.unit and column.display_unit == existing.display_unit
                     and all(row.get(column.key) == row.get(existing.key) for row in rows)
                     and any(row.get(column.key) is not None for row in rows)), None)
-                if duplicate is not None and values.formats.table_rendering.deduplicate_columns:
+                if duplicate is not None and values.formats.table_rendering.deduplicate_columns and resolved_profile is None:
                     if values.formats.table_rendering.merge_alias_labels:
                         duplicate.label += values.formats.table_rendering.column_alias_separator + column.label
                 else:
