@@ -182,11 +182,29 @@ def discover(snapshot, settings):
 
 
 def fresh_names(host, *, now=None):
-    """Expired DNS-only evidence cannot become a connectable host locator."""
+    """Only current, non-conflicting DNS bindings can be asset locators."""
     now = time.time() if now is None else now
     names = host.get("dns_names", {}) if isinstance(host, dict) else getattr(host, "dns_names", {})
     return [name for name, record in names.items()
-            if epoch_time(record.get("expires_at") if isinstance(record, dict) else record.expires_at) > now]
+            if (record.get("resolution_status", "resolved") if isinstance(record, dict)
+                else getattr(record, "resolution_status", "resolved")) == "resolved"
+            and epoch_time(record.get("expires_at") if isinstance(record, dict) else record.expires_at) > now]
+
+
+def binding_expiry(lookups, addresses):
+    """Keep a binding while every address has an independently valid proof.
+
+    A shorter cache TTL from one resolver must not expire a still-valid answer
+    from another. Different addresses still need their own positive support.
+    CNAME/record TTL limits already apply inside each lookup's expiry.
+    """
+    expiries = []
+    for address in addresses:
+        proofs = [value.expires_at for value in lookups if address in value.addresses and value.expires_at]
+        if not proofs:
+            return None
+        expiries.append(max(proofs, key=epoch_time))
+    return min(expiries, key=epoch_time) if expiries else None
 
 
 def reference_is_current(host, value, connection_address=None):
@@ -223,7 +241,8 @@ def compact_bindings(owners, resolutions, *, cancel=None):
         bindings = None
         for name, binding in host.dns_names.items():
             target = resolutions.get(name)
-            valid = (target is not None and target.target == name and target.status == 'resolved'
+            valid = (target is not None and target.target == name and target.status in {'resolved', 'conflict'}
+                     and 'dns_name_asset_conflict' not in target.issues
                      and tuple(target.candidate_assets or ()) == (asset,))
             linked = bind_fields(binding, target) if valid else unbind_fields(binding)
             if linked is not binding:
@@ -387,13 +406,18 @@ async def enrich(snapshot, resolver, declaration, *, rebuild_indexes=True):
             "status": status, "lookup_keys": keys, "references": references.get(target, []),
             "complete": complete, "issues": target_issues,
         })
-        if is_address(target) or status != "resolved":
+        # A resolver-view disagreement is not an ownership disagreement. Keep
+        # positive name/IP observations for an already uniquely owned address,
+        # while resolution_status prevents using them as identity aliases.
+        if is_address(target) or not uniquely_owned or name_conflict:
             continue
         positive = [snapshot.dns_lookups[key] for key in keys if snapshot.dns_lookups[key].addresses]
         if not positive:
             continue
         observed_at = min(value.observed_at for value in positive)
-        expires_at = min(value.expires_at for value in positive)
+        expires_at = binding_expiry(positive, addresses)
+        if expires_at is None:
+            continue
         host = snapshot.hosts[next(iter(assets))]
         for address in addresses:
             discovered = host.network.discovered_addresses.get(address)
@@ -409,7 +433,8 @@ async def enrich(snapshot, resolver, declaration, *, rebuild_indexes=True):
                 branch.origins[address + ".dns_names"] = from_mapping(SourceOrigin, {
                     **source, "contributors": contributors})
         host.dns_names[target] = from_mapping(DnsNameBinding, {"addresses": addresses, "lookup_keys": keys,
-            "observed_at": observed_at, "expires_at": expires_at, "complete": complete})
+            "observed_at": observed_at, "expires_at": expires_at, "complete": complete,
+            "resolution_status": status})
         branch = host.resolution.branches.setdefault("dns_names", ResolutionBranch(origins={}))
         branch.origins[target] = from_mapping(SourceOrigin, {"source": "dns", "observed_at": observed_at,
             "attempted_at": min(value.attempted_at for value in positive), "state": "ok" if complete else "partial",

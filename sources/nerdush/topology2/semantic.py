@@ -441,10 +441,13 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 continue
             key = f"{name}|{path}"
             clients = _unique_texts([_get(client, "client") for client in _values(_get(export, "clients", []))])
-            exports[key] = export_type(name, path, ("configuration:exportfs",), allowed_clients=clients or None)
+            method = _get(export, "read_method")
+            proof = "advertised:showmount" if method == "showmount" else "configuration:exportfs"
+            exports[key] = export_type(name, path, (proof,), allowed_clients=clients or None, read_method=method)
             retain("nfs_exports", key, local_paths(name, f"storage.exports.{export_key}"), {
                 "allowed_clients": local_paths(name, f"storage.exports.{export_key}.clients"),
                 "path": local_paths(name, f"storage.exports.{export_key}.path"),
+                "read_method": local_paths(name, f"storage.exports.{export_key}.read_method"),
             })
             exporters_by_path.setdefault(path, set()).add(name)
         service_zfs = False
@@ -457,7 +460,8 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 previous = exports.get(key)
                 evidence = f"service:{description}"
                 proofs = tuple(dict.fromkeys((*previous.evidence, evidence))) if previous else (evidence,)
-                exports[key] = export_type(name, path, proofs, allowed_clients=previous.allowed_clients if previous else None)
+                exports[key] = export_type(name, path, proofs, allowed_clients=previous.allowed_clients if previous else None,
+                                          read_method=previous.read_method if previous else None)
                 retain("nfs_exports", key, local_paths(name, f"services.{service_key}"))
                 exporters_by_path.setdefault(path, set()).add(name)
             if folded.startswith("md softraid "):

@@ -451,6 +451,7 @@ query_guides:
     MATCH (h:SemanticHost) WHERE h.reported_logical_cpus>=16 RETURN h.host AS host,h.reported_logical_cpus AS logical_cpus,h.physical_cores AS physical_cores
     Cpu.physical_cores and Cpu.logical_threads are deterministic quantities with unknown factors preserved. vcpus is the separate reported logical/virtual count. Prefer these fields rather than multiplying counts in prose.
     Gpu.inventory_reported distinguishes actual hardware inventory rows from PCI-only monitoring descriptors. Descriptor-only records can identify monitored GPU items but do not establish complete hardware inventory, manufacturer/model, or physical absence. Count both evidence categories explicitly when that distinction matters.
+    DnsNameBinding.resolution_status distinguishes observed positive name/IP associations from resolver-consistent identity locators: conflict bindings retain useful names but do not become DNS-only aliases. Do not erase positive observations because another resolver returns NXDOMAIN.
     Gpu and SemanticGpu expose model, memory_bytes (framebuffer capacity in bytes), driver_version and cuda_version from optional nvidia-smi XML collected in the existing Ansible session. CUDA Version is the maximum version supported by the driver, not proof of an installed CUDA Toolkit. For an ordinary GPU inventory use SemanticGpu.component_class='compute_gpu'; BMC/display devices remain available for an explicit display inventory. Select scalar model, memory_bytes, driver_version and cuda_version, using the GPU YAML profile; preserve owner and individual device keys for row identity without displaying PCI identifiers. Request-time GpuLive framebuffer usage is a distinct observation, not an invented replacement for static capacity.
     MonitoringTarget.object_role distinguishes synthetic objects (unspecified address) from unresolved real assets. Keep synthetic checks for alert investigations; never request their absent hardware as real-host inventory or resolve 0.0.0.0 as an asset address. A synthetic role alone does not prove a specific Checkmk passive/active mode.
     Canonical provenance: MATCH (h:Host)-[:HAS_RESOLUTION]->(r:Resolution)-[:HAS_BRANCHES]->(b:ResolutionBranch) UNWIND b.origins AS o RETURN h.name AS host,b.key AS branch,o.key AS field,o.source AS source,o.observed_at AS observed_at,o.attempted_at AS attempted_at
@@ -538,7 +539,8 @@ query_guides:
     empty observation members.
 
   nfs_export_query_patterns: MATCH (e:SemanticNfsExport) WHERE e.host=$host RETURN e.host AS owner,e.path AS export,e.allowed_clients
-    AS clients ORDER BY export. Bind nfs_exports with Export and Clients. Client selectors come from optional exportfs
-    -v server configuration, not observed mounts or firewall aliases. Null means ACL not acquired, not open or closed
-    access. Per-client options remain in h.storage.exports.clients for an explicit permissions query. NFS mounts have
-    a separate client/mount/server table.
+    AS clients ORDER BY export. Bind nfs_exports with Export and Clients. Client selectors come from server exportfs
+    configuration or its advertised showmount list; read_method preserves that distinction. Neither is inferred from
+    observed mounts or firewall aliases. Per-client access options are usable only when options_reported=true. Null
+    means ACL not acquired, not open or closed access. Per-client options remain in h.storage.exports.clients for an
+    explicit permissions query. NFS mounts have a separate client/mount/server table.

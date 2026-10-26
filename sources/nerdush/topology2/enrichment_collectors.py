@@ -132,7 +132,8 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
     pci_tasks = {task["name"] for task in playbook[0]["tasks"]
                  if task.get("register") == "lspci_gpu"}
     nvidia_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "nvidia_gpu"}
-    export_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "nfs_exports"}
+    export_tasks = {task["name"]: task["register"] for task in playbook[0]["tasks"]
+                    if task.get("register") in {"nfs_exports", "nfs_export_list"}}
     fstab_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "fstab_dns"}
     link_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "linux_links"}
     mount_tasks = {task["name"] for task in playbook[0]["tasks"] if task.get("register") == "linux_mounts"}
@@ -153,16 +154,19 @@ def collect_setup(selected: list[ConnectionTarget], settings, standard: dict, so
             if event.get("event") in {"runner_on_failed", "runner_on_unreachable"}:
                 detail = safe_detail(result.get("msg") or result.get("stderr") or result.get("exception"))
                 reason = "ansible_" + transport_reason(detail)
-                if event.get("event") == "runner_on_unreachable" or data.get("task") not in pci_tasks | nvidia_tasks | export_tasks | fstab_tasks | link_tasks | mount_tasks:
+                if event.get("event") == "runner_on_unreachable" or data.get("task") not in pci_tasks | nvidia_tasks | export_tasks.keys() | fstab_tasks | link_tasks | mount_tasks:
                     answers.failures[name] = reason
                 logger.warning("TOPOLOGY2 Ansible task failed host=%s task=%s event=%s rc=%s reason=%s detail=%s",
                     name, data.get("task"), event.get("event"), result.get("rc"), reason, detail)
             if data.get("task") in export_tasks:
                 if event.get("event") == "runner_on_ok" and result.get("rc") == 0:
-                    from nerdush.discovery.nfs_exports import export_inventory
-                    rows, issues = export_inventory(result.get("stdout", ""))
-                    export_answers[name] = (rows, issues)
-                    logger.info("TOPOLOGY2 NFS exports acquired host=%s rows=%s issues=%s", name, len(rows), issues)
+                    from nerdush.discovery.nfs_exports import advertised_export_inventory, export_inventory
+                    parser = export_inventory if export_tasks[data["task"]] == "nfs_exports" else advertised_export_inventory
+                    rows, issues = parser(result.get("stdout", ""))
+                    previous = export_answers.get(name)
+                    if previous is None or rows or not previous[0]:
+                        export_answers[name] = (rows, issues)
+                    logger.info("TOPOLOGY2 NFS exports acquired host=%s method=%s rows=%s issues=%s", name, export_tasks[data["task"]], len(rows), issues)
                 elif event.get("event") != "runner_on_skipped":
                     logger.debug("TOPOLOGY2 NFS exports unavailable host=%s rc=%s", name, result.get("rc"))
                 return True

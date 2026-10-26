@@ -1,9 +1,9 @@
 purpose: documentation_only_not_runtime_policy
-schema_version: 26
+schema_version: 29
 captured_graph: nerdush-graph2-20261026T005120Z.zip
-types: 132
-fields: 1262
-contract_sha256: 93d71bae439191b383738507185c490fe4d83ac959ffefdafa091ecf0e310fff
+types: 134
+fields: 1288
+contract_sha256: 643e44e560af650d6a87951f6b853c124fbbbbc5ddf979496f678a3af96698ab
 reviewed_links:
 - owners: hosts
   source: hardware.ports
@@ -29,23 +29,23 @@ groups:
     reason: Canonical object attributes retain component identity, scope and units. RAM modules, flash, controller
       disks and OS disks are distinct objects even when strings or capacities coincide.
   network:
-    reason: Port and Aggregate share equal declared Interface fields. Physical, logical and family MTUs, current
-      and permanent MACs, observed routes and subnet declarations keep separate meanings.
+    reason: Port and Aggregate share equal declared Interface fields. Physical, logical and family MTUs, current and
+      permanent MACs, observed routes and subnet declarations keep separate meanings.
   monitoring_binding:
-    reason: These are service/component locators for lazy observations; a filesystem check or disk activity item
-      does not establish one-to-one hardware disk identity.
+    reason: These are service/component locators for lazy observations; a filesystem check or disk activity item does
+      not establish one-to-one hardware disk identity.
   captured_observation:
-    reason: NETCONF/LLDP/ARP/FDB/VLAN/LACP/optical observations retain source, device/RE, member, lane, instance
-      and collection context. Consolidated values may summarize several observations.
+    reason: NETCONF/LLDP/ARP/FDB/VLAN/LACP/optical observations retain source, device/RE, member, lane, instance and
+      collection context. Consolidated values may summarize several observations.
   configuration:
-    reason: Configured intent remains on its provider and is separate from observed state and DNS answers. Equal
-      pf01/pf02 records are independent observations. Firewall/NAT/aliases remain passive.
+    reason: Configured intent remains on its provider and is separate from observed state and DNS answers. Equal pf01/pf02
+      records are independent observations. Firewall/NAT/aliases remain passive.
   dns:
     reason: DnsLookup is one resolver/question/time; DnsResolution is a union/association; DnsNameBinding belongs
       to one unique asset. Only equal address/lookup-key fields share a resolution. TTL and coverage remain independent.
   source_evidence:
-    reason: Raw captures, per-collector normalized patches, selected canonical values, conflicts and provenance
-      serve different purposes. They retain independent identity and are not rebound into canonical evidence.
+    reason: Raw captures, per-collector normalized patches, selected canonical values, conflicts and provenance serve
+      different purposes. They retain independent identity and are not rebound into canonical evidence.
   live_observation:
     reason: Lazy time-scoped observations, not static capacities. Values from different checks or collection times
       remain distinct; no live read is performed during static compaction.
@@ -56,11 +56,11 @@ groups:
     reason: Acquisition/coverage/gap records describe particular attempts or selectors. Repeated error labels are
       not duplicate inventory or proof of completeness.
   reference_container:
-    reason: Containers and indexes retain object references, asset-key sets or lookup keys. Owner-local virtual
-      keys are query context and not extra stored record fields.
+    reason: Containers and indexes retain object references, asset-key sets or lookup keys. Owner-local virtual keys
+      are query context and not extra stored record fields.
   semantic_projection:
-    reason: All public semantic types are generated from schema.yml. Equal direct facts use declared references;
-      normalized dimensions, counts, parsed NFS fields, graph paths and consolidated evidence remain derived.
+    reason: All public semantic types are generated from schema.yml. Equal direct facts use declared references; normalized
+      dimensions, counts, parsed NFS fields, graph paths and consolidated evidence remain derived.
 reviewed:
   Address:
     group: network
@@ -327,6 +327,7 @@ reviewed:
     - key
     - lookup_keys
     - observed_at
+    - resolution_status
   DnsRecord:
     group: dns
     fields:
@@ -398,10 +399,16 @@ reviewed:
     - text
     - value_type
   Filesystem:
-    group: monitoring_binding
+    group: captured_observation
     fields:
+    - device
+    - filesystem
+    - is_snapshot
     - key
+    - locality
+    - mounted
     - name
+    - size_bytes
   FilesystemInventory:
     group: captured_observation
     fields:
@@ -471,9 +478,12 @@ reviewed:
     fields:
     - class_id
     - class_name
+    - cuda_version
     - device_id
+    - driver_version
     - inventory_reported
     - key
+    - memory_bytes
     - model
     - pci_address
     - revision
@@ -482,6 +492,7 @@ reviewed:
     - subsystem_model
     - subsystem_vendor
     - subsystem_vendor_id
+    - uuid
     - vendor
     - vendor_id
   GpuLive:
@@ -1233,8 +1244,11 @@ reviewed:
     group: semantic_projection
     fields:
     - component_class
+    - cuda_version
+    - driver_version
     - host
     - key
+    - memory_bytes
     - model
     - owner_host
     - pci_address
@@ -1293,11 +1307,13 @@ reviewed:
   SemanticNfsExport:
     group: semantic_projection
     fields:
+    - allowed_clients
     - evidence
     - export_path
     - host
     - key
     - path
+    - read_method
     - server_host
   SemanticNfsMount:
     group: semantic_projection
@@ -1567,6 +1583,7 @@ reviewed:
     fields:
     - checks
     - disk_activity
+    - exports
     - filesystem_inventory
     - filesystems
     - key
@@ -1614,6 +1631,7 @@ reviewed:
     fields:
     - cidr
     - declaration
+    - dns_domains
     - dns_servers
     - key
     - name
@@ -1720,3 +1738,17 @@ reviewed:
     fields:
     - filesystems
     - key
+  NfsExport:
+    group: configuration
+    fields:
+    - clients
+    - key
+    - path
+    - read_method
+  NfsExportClient:
+    group: configuration
+    fields:
+    - client
+    - key
+    - options
+    - options_reported

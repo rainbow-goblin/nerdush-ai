@@ -60,6 +60,11 @@ class SetupAdapter(Adapter):
             "register": "nvidia_gpu", "timeout": 15}
         export_read = {**nvidia_read, "ansible.builtin.shell": "command -v exportfs >/dev/null 2>&1 || exit 127; exec exportfs -v",
             "register": "nfs_exports", "when": "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) == 'Linux'"}
+        advertised_read = {**export_read,
+            "ansible.builtin.shell": "command -v showmount >/dev/null 2>&1 || exit 127; exec showmount -e localhost",
+            "register": "nfs_export_list", "when": [
+                "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) in ['Linux', 'FreeBSD']",
+                "nfs_exports is not defined or nfs_exports.get('skipped', false) or nfs_exports.get('rc', 1) != 0 or not (nfs_exports.get('stdout', '') | trim)"]}
         fstab_read = {
             "ansible.builtin.command": {"argv": ["head", "-c", "131072", "/etc/fstab"]},
             "register": "fstab_dns", "check_mode": False,
@@ -78,11 +83,11 @@ class SetupAdapter(Adapter):
                       "register": "linux_mounts"}
         if (set(tasks[0]) - {"name", "ansible.builtin.setup"}
                 or "ansible.builtin.setup" not in tasks[0]
-                or len(tasks) > 7
+                or len(tasks) > 8
                 or len({task.get("register") for task in tasks[1:]}) != len(tasks[1:])
                 or any({key: value for key, value in task.items()
                         if key != "name" and not (task.get("register") in {"lspci_gpu", "nvidia_gpu"} and key == "when")}
-                       not in (pci_read, nvidia_read, export_read, fstab_read, link_read, link_fallback, mount_read)
+                       not in (pci_read, nvidia_read, export_read, advertised_read, fstab_read, link_read, link_fallback, mount_read)
                        for task in tasks[1:])):
             raise ValueError("graph facts playbook only allows setup, the fixed PCI display read, NVIDIA, fstab, link and mountinfo reads")
 

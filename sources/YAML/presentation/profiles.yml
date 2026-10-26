@@ -10044,3 +10044,9 @@ field_policies:
     note: Medium category, not SAS/SATA/NVMe bus; ordinary disk classification uses Disk.bus.
   Filesystem.is_snapshot:
     placement: on_request
+  DnsNameBinding.resolution_status:
+    placement: diagnostic
+  NfsExport.read_method:
+    placement: on_request
+  SemanticNfsExport.read_method:
+    placement: on_request

@@ -114,6 +114,17 @@ sources:
             timeout: 15
             environment: {LC_ALL: C}
             when: "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) == 'Linux'"
+          - name: Read advertised NFS exports
+            ansible.builtin.shell: 'command -v showmount >/dev/null 2>&1 || exit 127; exec showmount -e localhost'
+            register: nfs_export_list
+            check_mode: false
+            changed_when: false
+            failed_when: false
+            timeout: 15
+            environment: {LC_ALL: C}
+            when:
+              - "ansible_facts.get('system', ansible_facts.get('ansible_system', '')) in ['Linux', 'FreeBSD']"
+              - "nfs_exports is not defined or nfs_exports.get('skipped', false) or nfs_exports.get('rc', 1) != 0 or not (nfs_exports.get('stdout', '') | trim)"
     projections:
       virtualization: {kind: Virtualization, profile: ansible.virtualization}
       hardware.server: {kind: Server, profile: ansible.server}

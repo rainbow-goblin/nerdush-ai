@@ -216,6 +216,54 @@ def graph():
     return snapshot
 
 
+async def test_split_negative_view_preserves_known_address_names_without_identity_aliases():
+    from nerdush.topology2.records import Interface, from_mapping
+    from nerdush.topology2.dns_enrichment import fresh_names
+    snapshot,transport=graph(),Transport()
+    name='cpb-stor.evogrid.internal'
+    negative=reply(name,'A')
+    negative['status']='nxdomain'
+    transport.overrides['192.0.2.54',name,'A']=negative
+    host=snapshot.hosts[asset(4)]
+    host.network=replace(host.network,interfaces={'eno1':from_mapping(Interface,{
+        'name':'eno1','addresses':{'192.168.55.167':{'prefix':22,'dns_names':[]}}})})
+    reindex(snapshot)
+    before=set(snapshot.hosts)
+    await enrich(snapshot,service(transport),default_catalogue().declaration)
+    host=snapshot.hosts[asset(4)]
+    assert set(snapshot.hosts)==before
+    assert snapshot.dns_resolutions[name].status=='conflict'
+    assert host.dns_names[name].resolution_status=='conflict'
+    assert name in host.network.interfaces['eno1'].addresses['192.168.55.167'].dns_names
+    assert name not in fresh_names(host) and name not in snapshot.by_name
+    assert {v.status for v in snapshot.dns_lookups.values() if v.query_name==name and v.record_type=='A'}=={'ok','nxdomain'}
+
+
+async def test_short_cache_ttl_does_not_expire_an_independent_positive_binding(monkeypatch):
+    from nerdush.topology2.dns_enrichment import fresh_names
+    snapshot,transport=graph(),Transport()
+    name='node3.evogrid.internal'
+    start=time.time()
+    transport.overrides['192.0.2.53',name,'A']=reply(name,'A',['192.168.55.167'],ttl=5)
+    transport.overrides['192.0.2.54',name,'A']=reply(name,'A',['192.168.55.167'],ttl=120)
+    await enrich(snapshot,service(transport),default_catalogue().declaration)
+    host=snapshot.hosts[asset(4)]
+    assert datetime.fromisoformat(host.dns_names[name].expires_at).timestamp()>start+100
+    monkeypatch.setattr('nerdush.topology2.dns_enrichment.time.time',lambda:start+10)
+    assert name in fresh_names(host)
+
+
+def test_binding_ttl_still_requires_current_support_for_each_distinct_address():
+    from types import SimpleNamespace
+    from nerdush.topology2.dns_enrichment import binding_expiry
+    now=time.time()
+    lookups=[SimpleNamespace(addresses=['192.0.2.1'],expires_at=iso_time(now+10)),
+        SimpleNamespace(addresses=['192.0.2.1'],expires_at=iso_time(now+120)),
+        SimpleNamespace(addresses=['192.0.2.2'],expires_at=iso_time(now+30))]
+    expiry=binding_expiry(lookups,['192.0.2.1','192.0.2.2'])
+    assert abs(datetime.fromisoformat(expiry).timestamp()-(now+30))<0.01
+
+
 async def test_indirect_mount_aliases_belong_to_server_not_reporting_client(settings):
     snapshot = graph()
     before = set(snapshot.hosts)

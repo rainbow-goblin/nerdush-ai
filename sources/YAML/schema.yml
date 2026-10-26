@@ -1,4 +1,4 @@
-version: 28
+version: 29
 
 # Old Port field paths remain readable aliases of the same owner's exact
 # Interface entry. Different identities/contexts and unequal observations
@@ -902,6 +902,7 @@ normalization:
       fields:
         path: {from: [path]}
         clients: {from: [clients]}
+        read_method: {from: [read_method]}
     ansible.filesystem:
       kinds: [Filesystem]
       fields:
@@ -1745,7 +1746,8 @@ kinds:
       host: {type: str, required: true, constructor_required: true, description: Canonical exporting server; prefer server_host.}
       path: {type: path, required: true, constructor_required: true, description: Server-side exported path; prefer export_path.}
       evidence: {type: 'list[str]', required: true, description: References to services declaring this server-side export; existence does not prove current accessibility.}
-      allowed_clients: {type: 'list[str]', description: "Exact client selectors from server export configuration. Null means not acquired; empty does not mean universal access."}
+      allowed_clients: {type: 'list[str]', description: "Exact client selectors from export configuration or the server-advertised export list. Missing data never implies universal access; read_method distinguishes the evidence."}
+      read_method: {type: enum, values: [exportfs, showmount], description: "Client-selector evidence: exportfs configuration or mountd-advertised showmount list; neither is inferred from observed client mounts."}
 
   SemanticGpu:
     description: "One PCI display device with a stable infrastructure component class."
@@ -2268,15 +2270,17 @@ kinds:
       mutable: true
 
   NfsExport:
-    description: "One server-side NFS export obtained from exportfs -v; selectors express access configuration, not observed mounts."
+    description: "One server-side NFS export obtained from exportfs configuration or mountd's advertised export list. Read_method preserves which evidence was available."
     fields:
       path: {type: path, required: true, constructor_required: true, description: Server-side exported path.}
-      clients: {type: 'list[NfsExportClient]', required: true, constructor_required: true, description: Exact configured client selectors with their access options.}
+      clients: {type: 'list[NfsExportClient]', required: true, constructor_required: true, description: "Exact reported client selectors; options are usable only when options_reported=true."}
+      read_method: {type: enum, values: [exportfs, showmount], description: "Acquisition method; showmount cannot supply export access options or establish all NFSv4 exports."}
   NfsExportClient:
     description: "One NFS client selector and its options; names/netgroups are not hardware evidence."
     fields:
       client: {type: str, required: true, constructor_required: true, description: Client network, address, hostname, wildcard or netgroup as reported by exportfs.}
-      options: {type: 'list[str]', required: true, constructor_required: true, description: Exact reported per-client export options.}
+      options: {type: 'list[str]', description: "Exact reported options. An empty collection with options_reported=false means unavailable, not unrestricted/default permissions."}
+      options_reported: {type: bool, default: true, description: "True for exportfs option evidence; false for showmount, which reports no per-client options."}
 
   SystemDisk:
     description: "The disk/filesystem hosting the system mount."
@@ -2414,7 +2418,7 @@ kinds:
     description: "Properties of the IP address used as this map entry key."
     fields:
       prefix:     {type: int, required: true, range: [0, 128], description: "IP prefix length; valid bounds depend on the address family in the containing map key.", constructor_required: true}
-      dns_names:  {type: 'list[str]', required: true, description: "Reported names plus current confirmed Host.dns_names bindings for this exact IP. Canonical DNS additions retain observation origins; source patches remain unchanged."}
+      dns_names:  {type: 'list[str]', required: true, description: "Reported names plus current positive Host.dns_names observations for this exact owned IP. Binding resolution_status preserves resolver disagreements separately; these display names do not establish identity aliases. Source patches remain unchanged."}
 
   Route:
     address_family_field: destination
@@ -4164,8 +4168,9 @@ kinds:
       addresses: {type: 'list[ip]', default: [], description: "Forward answer addresses, each uniquely owned by this same existing asset."}
       lookup_keys: {type: 'list[str]', default: [], description: "Supporting original DNS questions in Snapshot.dns_lookups."}
       observed_at: {type: iso8601, description: "Earliest original observation contributing to this name binding."}
-      expires_at: {type: iso8601, description: "Earliest supporting DNS expiry. Expired DNS-only names cannot resolve an asset locator."}
+      expires_at: {type: iso8601, description: "For each bound address retain the latest independent positive proof, then take the earliest expiry across addresses. Expired DNS-only names cannot resolve an asset locator."}
       complete: {type: bool, default: false, description: "Whether all relevant configured resolver queries completed; partial observations remain marked."}
+      resolution_status: {type: enum, values: [resolved, ambiguous, unmatched, negative, unavailable, conflict], default: resolved, description: "Resolver-view assessment, separate from unique address ownership. Conflict bindings preserve observed name/IP data but cannot become DNS-only asset locators or aliases."}
 
   SourcePatch:
     description: >-
