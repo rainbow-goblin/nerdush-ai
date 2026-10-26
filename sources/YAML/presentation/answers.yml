@@ -1,3 +1,10 @@
+# YAML default also enables profiles for existing operator configs which already
+# reference this catalogue and have not added profiles_file to config.yml yet.
+profiles_file: YAML/presentation/profiles.yml
+value_formats:
+  timestamp:
+    timezone: UTC
+    pattern: '%Y-%m-%d %H:%M %Z'
 field_labels:
   disk:
     en: Disk

@@ -68,7 +68,8 @@ def validate_answer(draft, service, *, scope: str) -> list[str]:
             selections[ref] = service.result(ref, scope=scope)
         except QueryError:
             errors.append("unknown_result_ref:" + ref)
-    for ref in {*draft.presentation.result_columns, *draft.presentation.result_titles}:
+    for ref in {*draft.presentation.result_columns, *draft.presentation.result_titles,
+                *getattr(draft.presentation, "result_profiles", {})}:
         if ref not in row_refs:
             errors.append("unselected_result_view:" + ref)
     selected_keys = {key for ref in row_refs if ref in selections for key in projected_keys(selections[ref])}

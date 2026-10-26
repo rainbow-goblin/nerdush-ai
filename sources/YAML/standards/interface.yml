@@ -102,6 +102,9 @@ enums:
   - compact_rate
   value_format:
   - ipv4_cidr
+  - integer
+  - timestamp
+  - duration
   acquisition:
   - direct
   - cache
@@ -321,7 +324,7 @@ schemas:
         type: string
         enum: value_format
         nullable: true
-        description: Explicit value formatter. ipv4_cidr displays a string or a list of structured {ip, prefix} values as IPv4 CIDR, one address per line, omitting IPv6 from this display only. A missing prefix remains unknown; the retained source is unchanged.
+        description: Explicit value formatter. ipv4_cidr displays IPv4 strings or lists of {ip,prefix} with each reported prefix, omitting IPv6 from display only. integer prints an exact whole number such as MTU, timestamp formats Unix seconds using YAML locale/timezone settings, and duration formats seconds as readable time. Retained values remain unchanged.
       compact:
         type: boolean
         nullable: true
@@ -364,6 +367,33 @@ schemas:
         items: {ref: GroupOrder}
         empty: true
         description: Sort the grouped output by declared output keys, in priority order. Sorting the input does not sort aggregate counts.
+  ProfileBinding:
+    fields:
+      profile:
+        type: string
+        required: true
+        description: Exact profile ID discovered through infrastructure.schema('presentation') or presentation.<id>.
+      bindings:
+        type: map
+        values: {type: string}
+        empty: true
+        description: Profile field ID to an exact retained column key. Map entries are transported as key/value arrays. Meaning is assigned by the model, never inferred from column captions.
+      owner:
+        type: string
+        nullable: true
+        description: Exact retained owner column for component tables, even when the historical example omitted a Host column. Select the owner in the query. Runtime groups this owner under headings without inferring it from names or captions.
+      requested_fields:
+        type: array
+        items: {type: string}
+        empty: true
+        description: Bound field IDs explicitly needed for this request, overriding the profile's default placement. No question classifier runs in code.
+  ResultProfile:
+    extends: ProfileBinding
+    fields:
+      members:
+        ref: ProfileBinding
+        nullable: true
+        description: Optional separate layout for the original component rows of a grouped result. Bind keys from group_details.source, not aggregate output columns.
   Presentation:
     fields:
       kind:
@@ -406,6 +436,11 @@ schemas:
           type: string
         empty: true
         description: Optional headings per selected result_ref; transport maps as key/value entries.
+      result_profiles:
+        type: map
+        values: {ref: ResultProfile}
+        empty: true
+        description: Explicit YAML layouts per selected result_ref. Discover profile field IDs, bind exact result keys, and declare requested exceptions. Use either a profile or custom columns for each result, never both. Unselected and on-request fields stay queryable without appearing automatically as extra data.
       result_groupings:
         type: map
         values:

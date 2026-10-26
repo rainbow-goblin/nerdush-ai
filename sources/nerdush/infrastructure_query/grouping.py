@@ -111,6 +111,11 @@ async def materialize_groupings(service, draft, *, scope):
             unit=column.unit, display_unit=column.display_unit, compact=column.compact, tooltip=column.tooltip) for column in columns]
         if reference in presentation.result_titles:
             presentation.result_titles[selected] = presentation.result_titles.pop(reference)
+        if reference in presentation.result_profiles:
+            presentation.result_profiles[selected] = presentation.result_profiles.pop(reference)
+            # Aggregate operands do not choose presentation once a YAML profile
+            # explicitly owns that result's output and member layouts.
+            presentation.result_columns.pop(selected, None)
         for fact in draft.content.facts:
             if fact.result_ref == reference and fact.key.startswith("facts."):
                 fact.result_ref = selected

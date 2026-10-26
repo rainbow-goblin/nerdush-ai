@@ -9,6 +9,8 @@ prompt:
     - Use explicit CALL infrastructure.collection or infrastructure.problems for source reads. CALL topology.schema/catalog
       and infrastructure.schema discover declared types, patches and provider fields. A field error is a contract
       error, not proof of graph unavailability.
+    - Discover context-specific display choices with CALL infrastructure.schema('presentation') YIELD row RETURN row.catalog.
+      Read one full profile with infrastructure.schema('presentation.<id>'). These are YAML layouts, not source filters.
 tools:
   resolve_dns:
     description: 'Resolve DNS names or IPs through the DNS servers explicitly selected by config.yml. forward reads
@@ -104,6 +106,12 @@ runtime_messages:
     Repair only the reported schema, reference or path error; retain your interpretation of the user's task. For different projections, use result_columns keyed by each selected ref; keys must exist in that projection. For scalar facts use the catalogue scalar_keys (singleton aliases) or explicit scalar paths; do not bind a multirow column as a scalar.
     Choose suitable evidence using the question and conversation. Unselected ready queries do not impose target, metric or presentation requirements. Call a data tool only when needed evidence is missing.
 query_guides:
+  presentation_profiles: |-
+    Layouts are YAML display declarations, not data filters. Use the compact presentation_profiles index, then read only the profile needed for this answer:
+    CALL infrastructure.schema('presentation.server_adapters') YIELD row RETURN row.catalog
+    Query the owner's identity and human scalar columns using their actual canonical paths. Bind IDs from the discovered profile to those exact result keys. Query raw numeric values for declared quantities; the YAML profile formats them. Keep the question's meaning, filters, joins, requested population and row entity in the model's plan.
+    Example final transport entry for one retained result with columns machine, nic, rate and frame: result_profiles=[{key:<result_ref>,value:{profile:'server_adapters',bindings:[{key:'F0010',value:'nic'},{key:'F0011',value:'rate'},{key:'F0012',value:'frame'}],owner:'machine',requested_fields:['F0012'],members:null}}]. Here MTU was explicitly requested; its ordinary server placement remains on_request. The code never decides from user text whether MTU was requested.
+    Primary fields stay in the table; only declared details appear in disclosures. on_request and diagnostic fields remain fully queryable without being copied into every answer. Supply a separate members profile for grouped source components, or retrieve those retained source rows explicitly through topology.result(ref,{details:true}). Unknown or differently shaped projections require a corrected binding/query, not new labels over unrelated values. A custom layout is still available through result_columns when the request needs fields outside an existing profile.
   network_query_patterns: |-
     These are query shapes, not automatic routing or restrictions. Bind $host explicitly. Adapt the selected columns to the question; retain owner-local keys where identity can be ambiguous. Read the complete schema for additional fields.
     DNS settings: MATCH (h:Host) WHERE h.name=$host RETURN h.network.dns_servers AS resolvers,h.network.dns_search AS search_domains

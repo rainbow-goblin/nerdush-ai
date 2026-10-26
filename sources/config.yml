@@ -711,6 +711,8 @@ agent:
     max_draft_repairs: 2
     presentation:
       catalog_file: YAML/presentation/answers.yml
+      # Context-specific display choices imported from the approved review workbook.
+      profiles_file: YAML/presentation/profiles.yml
       quantity_default_display_unit: GiB
       card_max_rows: 3
       quantity_decimal_places: 2

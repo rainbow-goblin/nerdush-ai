@@ -1,0 +1,291 @@
+"""Exercise approved YAML choices through real saved results and delivery."""
+from copy import deepcopy
+from pathlib import Path
+
+import pytest
+import yaml
+
+from nerdush.infrastructure_query.capabilities import compact_index
+from nerdush.presentation.answer import render_answer
+from nerdush.presentation.profiles import DisplayCatalog
+from nerdush.telegram.paging import PendingReply
+from nerdush.topology2.cypher_graph import GraphSchema
+from nerdush.topology2.query_common import QueryError
+from test_agent_service import runtime as runtime  # noqa: PLC0414
+
+ROOT=Path(__file__).parents[1]
+
+
+def draft_for(agent, graph, rows, profile, bindings, *, requested=(), members=None, purpose="overview", **result):
+    report=graph.retain_report({"rows": rows, "columns": list(rows[0]) if rows else list(bindings.values()),
+                               "query_complete":True, **result},scope="profiles")
+    ref=report["result_ref"]
+    draft=agent.standard.answer_model.model_validate({"presentation":{
+        "kind":"table", "purpose":purpose, "result_refs":[ref],
+        "result_profiles":{ref:{"profile":profile,"bindings":bindings,
+                                "requested_fields":list(requested), "members":members}}}})
+    wire=agent.standard.encode_answer_transport(draft.model_dump())
+    return agent.standard.decode_answer_transport(wire),ref
+
+
+def render(agent, graph, draft, language="en"):
+    return render_answer(draft,graph,scope="profiles",settings=agent.settings.e0.presentation,
+                         declaration=agent.settings.e0_declaration,language=language)
+
+
+def test_catalog_covers_all_reviewed_cells_with_distinct_authorship():
+    catalog=DisplayCatalog.load(ROOT/'YAML/presentation/profiles.yml')
+    fields={key:spec for profile in catalog.profiles.values() for key,spec in profile.fields.items()}
+    assert set(fields)=={f"F{i:04}" for i in range(1,677)}
+    assert sum(f.assessment=="user" for f in fields.values())==248
+    assert sum(f.assessment=="approved_prediction" for f in fields.values())==428
+    assert fields['F0012'].placement=='on_request'
+    assert fields['F0194'].placement=='table'
+    assert all(spec.labels['ru'] and spec.labels['en'] for spec in fields.values())
+
+
+@pytest.mark.asyncio
+async def test_profile_discovery_uses_real_query_boundary_without_source_io(runtime):
+    agent,_,_,graph=runtime
+    service=agent.infrastructure_service
+    result=await service.query("CALL infrastructure.schema('presentation.server_adapters') YIELD row RETURN row.catalog",scope="profiles")
+    assert result['query_complete'] is True
+    profile=result['catalog']
+    assert profile['profile']=='server_adapters'
+    assert profile['fields']['F0012']['placement']=='on_request'
+    assert result.get('source_attempts',[])==[]
+    index=compact_index(service,GraphSchema(graph.schema))
+    assert 'presentation_profiles' in index and 'switch_active_ports' in index
+    missing=await service.query("CALL infrastructure.schema('presentation.not_configured') YIELD row RETURN row.catalog",scope="profiles")
+    assert missing['execution_status']=='failed'
+
+
+def test_server_and_switch_mtu_have_different_display_without_changing_data(runtime):
+    agent,_,_,graph=runtime
+    rows=[{'arbitrary_nic':'eno1','capacity':10000,'frame':9000,'driver':'ixgbe','address':'02:00:00:00:00:01'}]
+    metadata={'capacity':{'field':'speed_mbps','unit':'mbit_per_second'},'frame':{'field':'mtu','unit':'byte'}}
+    draft,ref=draft_for(agent,graph,rows,'server_adapters',{'F0010':'arbitrary_nic','F0011':'capacity',
+        'F0012':'frame','F0013':'driver','F0014':'address'},column_semantics=metadata)
+    original=deepcopy(graph.result(ref,scope='profiles'))
+    answer=render(agent,graph,draft)
+    assert answer.tables[0].headers==('Interface','Speed')
+    assert '10G' in answer and '9000' not in answer and not answer.tables[0].detail_headers
+    assert 'ixgbe' not in answer and '02:00:00' not in answer
+    selection=draft.presentation.result_profiles[ref]
+    selection.requested_fields=['F0012','F0014']
+    answer=render(agent,graph,draft)
+    assert answer.tables[0].headers==('Interface','Speed','MTU','MAC')
+    assert '9000' in answer and 'GiB' not in answer
+    assert graph.result(ref,scope='profiles')==original
+    draft,_=draft_for(agent,graph,rows,'switch_active_ports',{'F0191':'arbitrary_nic','F0193':'capacity','F0194':'frame'},column_semantics=metadata)
+    answer=render(agent,graph,draft)
+    assert answer.tables[0].headers==('Port','Speed','MTU') and '9000' in answer
+
+
+def test_profile_owner_binding_does_not_depend_on_host_alias_or_caption(runtime):
+    agent,_,_,graph=runtime
+    rows=[{'machine':'alpha','processor':'CPU','logical':32,'installed':1024**3},
+          {'machine':'beta','processor':'CPU','logical':64,'installed':2*1024**3}]
+    draft,ref=draft_for(agent,graph,rows,'server_summary',{'F0001':'machine','F0003':'processor',
+        'F0004':'logical','F0006':'installed'},column_semantics={'installed':{'unit':'byte'}})
+    answer=render(agent,graph,draft)
+    assert answer.tables[0].owner_column==0
+    assert answer.tables[0].rows==2 and answer.tables[0].headers==('Host','CPU','vCPU','RAM')
+    pending=PendingReply.parse(answer,chunk_size=3900,page_rows=10,width_chars=64,
+                              formats=agent.settings.e0.presentation.message_formats)
+    text='\n'.join(page.text for page in pending.pages(10))
+    assert 'alpha' in text and 'beta' in text
+    assert graph.result(ref,scope='profiles')['rows']==rows
+
+
+def test_lacp_diagnostic_fields_are_not_automatic_extra_data(runtime):
+    agent,_,_,graph=runtime
+    rows=[{'lag':'ae0','member':'xe-0/0/0','collecting':True,'distributing':True,'timeout':'Fast'}]
+    draft,ref=draft_for(agent,graph,rows,'lacp_members',{'F0587':'lag','F0588':'member',
+        'F0592':'collecting','F0593':'distributing','F0598':'timeout'})
+    answer=render(agent,graph,draft)
+    assert answer.tables[0].headers==('Aggregate','Member port')
+    assert answer.tables[0].detail_headers==() and 'True' not in answer and 'Fast' not in answer
+    draft.presentation.purpose='diagnosis'
+    answer=render(agent,graph,draft)
+    assert 'Collecting' in answer.tables[0].headers and 'Distributing' in answer.tables[0].headers
+    assert 'Fast' not in answer
+    draft.presentation.result_profiles[ref].requested_fields=['F0598']
+    assert 'Timeout' in render(agent,graph,draft).tables[0].headers
+
+
+def test_details_are_only_declared_details_not_all_unselected_evidence(runtime):
+    agent,_,_,graph=runtime
+    rows=[{'name':'host','os':'Debian','board':'MD61','serial':'S123','uuid':'raw-uuid'}]
+    draft,ref=draft_for(agent,graph,rows,'system_firmware',{'F0053':'name','F0054':'os',
+        'F0065':'board','F0066':'serial'},requested=[])
+    answer=render(agent,graph,draft)
+    assert answer.tables[0].detail_headers==('Board','Serial')
+    assert answer.tables[0].detail_rows==((('MD61','S123'),),)
+    assert 'uuid' not in str(answer) and 'raw-uuid' not in str(answer)
+    assert graph.result(ref,scope='profiles')['rows'][0]['uuid']=='raw-uuid'
+
+
+@pytest.mark.parametrize('value',[{'interface':'xe-0/0/0'},[{'interface':'xe-0/0/0'}],'{"interface":"xe-0/0/0"}'])
+def test_raw_records_are_a_structural_error_not_a_human_profile_cell(runtime,value):
+    agent,_,_,graph=runtime
+    draft,_=draft_for(agent,graph,[{'name':value,'speed':10000}],'server_adapters',
+                      {'F0010':'name','F0011':'speed'})
+    with pytest.raises(QueryError,match='profile_requires_scalar_projection'):
+        render(agent,graph,draft)
+
+
+def test_cidr_format_accepts_structured_addresses_without_losing_rows(runtime):
+    agent,_,_,graph=runtime
+    rows=[{'nic':'em1','addresses':[{'ip':'192.168.8.181','prefix':22},{'ip':'2001:db8::1','prefix':64}]}]
+    draft,ref=draft_for(agent,graph,rows,'server_ipv4',{'F0555':'nic','F0556':'addresses'})
+    answer=render(agent,graph,draft)
+    assert '192.168.8.181/22' in answer and '2001:db8' not in answer and 'prefix' not in answer
+    assert answer.tables[0].rows==1 and graph.result(ref,scope='profiles')['rows']==rows
+
+
+@pytest.mark.parametrize(('profile','binding','requested','error'),[
+    ('nonexistent',{'F0010':'nic'},[],'unknown_presentation_profile'),
+    ('server_adapters',{'F0010':'missing'},[],'unknown_profile_column'),
+    ('server_adapters',{'F0010':'nic'},['F0012'],'unknown_or_unbound_profile_field'),
+    ('server_adapters',{'F0001':'nic'},[],'unknown_or_unbound_profile_field'),
+    ('server_adapters',{'F0010':'nic','F0011':'nic'},[],'distinct_column_bindings'),
+])
+def test_invalid_bindings_never_fall_back_to_arbitrary_columns(runtime,profile,binding,requested,error):
+    agent,_,_,graph=runtime
+    draft,_=draft_for(agent,graph,[{'nic':'eth0'}],profile,binding,requested=requested)
+    with pytest.raises(QueryError,match=error):
+        render(agent,graph,draft)
+
+
+def test_explicit_custom_layout_remains_available_without_a_profile(runtime):
+    agent,_,_,graph=runtime
+    draft,ref=draft_for(agent,graph,[{'nic':'eth0','driver':'ixgbe'}],'server_adapters',
+                        {'F0010':'nic','F0013':'driver'})
+    draft.presentation.result_profiles={}
+    draft.presentation.result_columns={ref:[agent.standard.models['Column'](key='driver',label='Driver')]}
+    assert render(agent,graph,draft).tables[0].headers==('Driver',)
+
+
+@pytest.mark.asyncio
+async def test_grouped_disk_summary_uses_explicit_member_layout_and_preserves_members(runtime):
+    agent,_,_,graph=runtime
+    rows=[{'model':'disk','bus':'sas','size':2**40,'device':'sda','serial':'1'},
+          {'model':'disk','bus':'sas','size':2**40,'device':'sdb','serial':'2'}]
+    draft,ref=draft_for(agent,graph,rows,'disk_summary',{'F0088':'bus','F0089':'model','F0090':'size','F0091':'count'},
+        members={'profile':'disks','bindings':{'F0094':'device','F0095':'model','F0096':'size','F0098':'serial'},
+                 'requested_fields':['F0094']})
+    draft.presentation.result_groupings={ref:agent.standard.models['ResultGrouping'].model_validate({
+        'keys':[{'key':'model','label':'Model'},{'key':'bus','label':'Bus'},{'key':'size','label':'Size'}],
+        'aggregates':[{'key':'count','label':'Count','operation':'count_rows'}]})}
+    draft=await agent.infrastructure_service.finalize_answer(draft,scope='profiles')
+    answer=render(agent,graph,draft)
+    assert len(draft.presentation.result_refs)==1
+    assert answer.tables[0].rows==1
+    assert set(answer.tables[0].detail_headers)=={'Model','Size','Device'}
+    assert len(answer.tables[0].detail_rows[0])==2
+    assert 'Serial' not in answer.tables[0].detail_headers
+    assert graph.result(ref,scope='profiles')['rows']==rows
+
+
+def test_profile_styles_are_configuration_and_can_change_without_python(runtime):
+    agent,_,_,graph=runtime
+    settings=agent.settings.e0.presentation
+    catalog=settings.profile_catalog.model_dump()
+    field=catalog['profiles']['server_adapters']['fields']['F0012']
+    field['placement']='table'
+    field['labels']['en']='Frame'
+    settings.profile_catalog=DisplayCatalog.model_validate(catalog)
+    draft,_=draft_for(agent,graph,[{'nic':'eth0','frame':'9000'}],'server_adapters',
+                     {'F0010':'nic','F0012':'frame'})
+    answer=render(agent,graph,draft)
+    assert answer.tables[0].headers==('Interface','Frame') and '9000' in answer
+
+
+def test_timestamp_format_and_timezone_are_owned_by_yaml(runtime):
+    agent,_,_,graph=runtime
+    draft,_=draft_for(agent,graph,[{'check':'NTP','state':'CRIT','output':'Unsynced','since':0}],
+        'service_problems',{'F0580':'check','F0581':'state','F0582':'output','F0583':'since'},requested=['F0583'])
+    agent.settings.e0.presentation.value_formats['timestamp']={'timezone':'UTC','pattern':'%d/%m/%Y'}
+    answer=render(agent,graph,draft)
+    assert '01/01/1970' in answer and '1970-01-01' not in answer
+
+
+def test_profile_configuration_rejects_duplicate_field_ids():
+    catalog=yaml.safe_load((ROOT/'YAML/presentation/profiles.yml').read_text())
+    catalog['profiles']['switch_identity']['fields']['F0010']=catalog['profiles']['server_adapters']['fields']['F0010']
+    with pytest.raises(ValueError,match='duplicate_or_unlabeled_display_field'):
+        DisplayCatalog.model_validate(catalog)
+
+
+def test_component_profile_explicit_owner_works_when_original_table_had_no_host(runtime):
+    agent,_,_,graph=runtime
+    rows=[{'machine':'alpha','nic':'eno1','speed':1000},{'machine':'alpha','nic':'eno2','speed':1000},
+          {'machine':'beta','nic':'eno1','speed':10000},{'machine':'beta','nic':'eno2','speed':10000}]
+    draft,ref=draft_for(agent,graph,rows,'adapter_comparison',{'F0119':'nic','F0120':'speed'})
+    draft.presentation.result_profiles[ref].owner='machine'
+    answer=render(agent,graph,draft)
+    assert answer.tables[0].headers==('Host','Interface','Speed')
+    assert answer.tables[0].owner_column==0 and answer.tables[0].rows==4
+    assert not answer.tables[0].detail_headers
+    pending=PendingReply.parse(answer,chunk_size=3900,page_rows=10,width_chars=64,
+                              formats=agent.settings.e0.presentation.message_formats)
+    pending.view_mode='table'
+    blocks=[block for page in pending.pages(None) for block in (page.rich_message or {}).get('blocks',[])]
+    assert [b['text'] for b in blocks if b['type']=='heading']==['alpha','beta']
+    assert all([c['text'] for c in b['cells'][0]]==['Interface','Speed'] for b in blocks if b['type']=='table')
+
+
+def test_multiline_lag_members_remain_two_native_table_rows(runtime):
+    agent,_,_,graph=runtime
+    rows=[{'owner':'switch','lag':'ae0','members':['xe-0/0/0','xe-0/0/1']},
+          {'owner':'switch','lag':'ae2','members':['xe-0/0/21','xe-0/0/23']}]
+    draft,ref=draft_for(agent,graph,rows,'lacp_summary',{'F0196':'lag','F0197':'members'})
+    draft.presentation.result_profiles[ref].owner='owner'
+    pending=PendingReply.parse(render(agent,graph,draft),chunk_size=3900,page_rows=10,width_chars=64,
+                              formats=agent.settings.e0.presentation.message_formats)
+    pending.view_mode='table'
+    blocks=[block for page in pending.pages(None) for block in (page.rich_message or {}).get('blocks',[])]
+    assert [b['text'] for b in blocks if b['type']=='heading']==['switch']
+    tables=[b for b in blocks if b['type']=='table']
+    assert len(tables)==1 and len(tables[0]['cells'])==3
+    assert tables[0]['cells'][1][1]['text']=='xe-0/0/0\nxe-0/0/1'
+    assert not any(b['type']=='blockquote' for b in blocks)
+
+
+def test_existing_operator_config_gets_yaml_default_profiles_and_can_disable_them(tmp_path,monkeypatch):
+    from nerdush.config import load_settings
+    monkeypatch.setenv('NERDUSH_TELEGRAM_BOT_TOKEN','123456:test-token')
+    (tmp_path/'YAML').symlink_to(ROOT/'YAML',target_is_directory=True)
+    config=yaml.safe_load((ROOT/'config.yml').read_text())
+    config['agent']['e0']['presentation'].pop('profiles_file')
+    path=tmp_path/'config.yml'
+    path.write_text(yaml.safe_dump(config,allow_unicode=True))
+    assert len(load_settings(path).agent.e0.presentation.profile_catalog.profiles)==149
+    config['agent']['e0']['presentation']['profiles_file']=None
+    path.write_text(yaml.safe_dump(config,allow_unicode=True))
+    assert load_settings(path).agent.e0.presentation.profile_catalog is None
+
+
+@pytest.mark.asyncio
+async def test_real_e0_transport_keeps_selected_yaml_profile_through_finalization(runtime):
+    from test_agent_service import ScriptedModel, Models
+
+    class ProfileModel(ScriptedModel):
+        def _final_message(self,value):
+            value=deepcopy(value)
+            refs=value.get('presentation',{}).get('result_refs',[])
+            if refs:
+                value['presentation']['result_profiles']={refs[0]:{
+                    'profile':'physical_servers','owner':'machine',
+                    'bindings':{'F0015':'machine','F0020':'ram'}}}
+            return super()._final_message(value)
+
+    agent,_,_,_=runtime
+    model=ProfileModel(query=True,query_plan={'query':
+        'MATCH (h:Host) RETURN h.name AS machine,h.hardware.memory.installed_bytes AS ram ORDER BY machine'})
+    agent.models=Models(model)
+    answer=await agent.respond('telegram:1:2:profiles','Show host RAM',request_id='profiles-e0')
+    assert answer.tables[0].headers==('Server','RAM')
+    assert answer.tables[0].rows==3
+    assert len(model._seen)==2

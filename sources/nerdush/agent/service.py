@@ -125,6 +125,8 @@ class AgentService(E0Nodes):
         self._tools_by_name = {tool.name: tool for tool in self.tools}
         self.topology2, self.query_service = topology2, query_service
         self.infrastructure_service = infrastructure_service
+        if infrastructure_service is not None:
+            infrastructure_service.presentation = settings.e0.presentation
         from nerdush.models.reference_context import ResponseBaseRepository
         self.response_bases = ResponseBaseRepository(
             getattr(sessions, "redis", None), settings.reference_context,

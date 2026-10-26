@@ -1,4 +1,5 @@
 """Compact discoverable indexes generated from the executable registries."""
+import json
 from nerdush.topology2.cypher_runtime import FUNCTIONS
 from nerdush.topology2.cypher_parser import AGGREGATES
 from .procedures import document as procedure_document
@@ -21,6 +22,9 @@ def document(service, schema):
                if hasattr(adapter, 'capability') else {})}
             for name, adapter in service.adapters.items()},
         'guides': sorted(getattr(service.declaration, 'query_guides', {})),
+        'presentation_profiles': (service.presentation.profile_catalog.index()
+                                 if getattr(service, 'presentation', None) is not None
+                                 and service.presentation.profile_catalog is not None else {}),
         'functions': sorted(FUNCTIONS),
         'aggregates': sorted(AGGREGATES),
         'predicate_pushdown_enabled': getattr(service.settings, 'predicate_pushdown_enabled', False),
@@ -43,9 +47,13 @@ def compact_index(service, schema):
         ('; row.catalog contains the catalogue' if spec.get('catalog') else '')
         for name, spec in procedure_document().items())
     address_policy = 'IPv4 + IPv6' if getattr(schema.schema, 'ipv6_enabled', True) else 'IPv4 only; ipv6=false (IPv6 processing disabled)'
+    profiles = getattr(getattr(service, 'presentation', None), 'profile_catalog', None)
+    display_index = ('\n' + json.dumps({'presentation_profiles': {
+        key: profile.labels.get('ru', profile.labels['en']) for key, profile in profiles.profiles.items()}},
+        ensure_ascii=False, separators=(',', ':')) if profiles is not None else '')
     return ('ADDRESS POLICY: ' + address_policy + '\nCALL SIGNATURES (one query per call; optional arguments end in ?):\n' + procedures
         + '\nTYPED RECORD FIELDS (map entries are lists; .key is owner-local, never global):\n' + fields
         + '\nDIRECTED RELATIONSHIPS (start->end):\n' + paths + '\nINSTALLED COLLECTOR COLLECTIONS: '
         + ', '.join(sorted({name for adapter in service.adapters.values()
                            for name in getattr(adapter, 'collections', {}) if adapter.supports(name)}))
-        + '\nGUIDE TOPICS: ' + ', '.join(sorted(getattr(service.declaration, 'query_guides', {}))))
+        + '\nGUIDE TOPICS: ' + ', '.join(sorted(getattr(service.declaration, 'query_guides', {}))) + display_index)

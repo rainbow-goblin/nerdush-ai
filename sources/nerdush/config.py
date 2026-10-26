@@ -37,6 +37,7 @@ from nerdush.message_formats import (
 from nerdush.observations.records import ObservationSettings
 from nerdush.persona import PersonaSettings, load_persona_settings
 from nerdush.presentation.delivery import DeliveryPolicy
+from nerdush.presentation.profiles import DisplayCatalog
 from nerdush.prompts import compose_prompt_files, load_prompt_file, prompt_component
 from nerdush.standards import load_standard
 
@@ -1512,8 +1513,11 @@ class PresentationSettings(BaseModel):
     quantity_decimal_places: int = Field(default=2, ge=0, le=6)
     quantity_max_decimal_places: int = Field(default=6, ge=0, le=12)
     catalog_file: str | None = None
+    profiles_file: str | None = None
+    profile_catalog: DisplayCatalog | None = Field(default=None, exclude=True, repr=False)
     field_labels: dict[str, dict[str, str]] = Field(default_factory=dict)
     value_labels: dict[str, dict[str, dict[str, str]]] = Field(default_factory=dict)
+    value_formats: dict[str, dict[str, str]] = Field(default_factory=dict)
     record_overviews: dict[str, list[RecordOverviewField]] = Field(default_factory=dict)
     quantity_units: dict[str, Any] = Field(default_factory=dict, exclude=True, repr=False)
     card_max_rows: int = Field(default=3, ge=1, le=20)
@@ -2115,7 +2119,11 @@ def load_settings(path: str | Path | None = None) -> Settings:
     presentation = agent.setdefault("e0", {}).setdefault("presentation", {})
     if presentation.get("catalog_file"):
         with (config_path.parent / presentation["catalog_file"]).open(encoding="utf-8") as stream:
-            presentation.update(yaml.safe_load(stream))
+            for key, value in yaml.safe_load(stream).items():
+                presentation.setdefault(key, value)
+    if presentation.get("profiles_file"):
+        presentation["profile_catalog"] = DisplayCatalog.load(config_path.parent / presentation["profiles_file"])
+        presentation["profile_catalog"].validate_standard(standard)
     if telegram.get("message_formats") is not None:
         presentation["message_formats"] = telegram["message_formats"]
     from nerdush.presentation.answer import validate_renderer_capabilities

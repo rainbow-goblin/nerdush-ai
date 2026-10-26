@@ -33,11 +33,12 @@ class InfrastructureQueryService:
     """Own acquisition, computation and completeness for every infrastructure call."""
 
     def __init__(self, graph, live, repository, *, priority, enabled: Callable[[str], bool],
-                 standard, settings, declaration=None, adapters=()):
+                 standard, settings, declaration=None, adapters=(), presentation=None):
         """Inject configured standards and installed adapters without hidden defaults."""
         self.graph, self.live, self.repository = graph, live, repository
         self.standard, self.settings, self.declaration = standard, settings, declaration
         self.protocol = settings.protocol
+        self.presentation = presentation
         self.priority = tuple(dict.fromkeys("cache" if name == "redis" else name for name in priority))
         self.enabled = enabled
         self.adapters = {}
@@ -112,7 +113,12 @@ class InfrastructureQueryService:
         attempts, problems = [], []
         if request.schema_scope:
             target = request.schema_scope
-            if target == "problems":
+            if target == "presentation" or target.startswith("presentation."):
+                catalog = getattr(self.presentation, "profile_catalog", None)
+                if catalog is None:
+                    raise QueryError("presentation_profiles_unavailable")
+                catalog = catalog.describe(target.partition(".")[2])
+            elif target == "problems":
                 catalog = {"collection": target, "fields_by_source": {"checkmk": self.protocol["problem_fields"]}}
             elif target in self.graph.schema.kinds:
                 catalog = self.graph.schema.document([target])
@@ -500,5 +506,8 @@ class InfrastructureQueryService:
             else:
                 for problem in transformed.get("issues", []):
                     draft.content.caveats.append(problem["message"])
+        from nerdush.presentation.profiles import validate_profile_selections
+        validate_profile_selections(draft, self, getattr(self.presentation, "profile_catalog", None),
+                                    self.standard.models["Column"], scope=scope)
         return draft
 

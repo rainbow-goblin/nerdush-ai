@@ -14,6 +14,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation, localcontext
 from typing import Protocol
+from zoneinfo import ZoneInfo
 
 from nerdush.config import PresentationSettings
 from nerdush.infrastructure_query.declaration import InfrastructureDeclaration
@@ -23,6 +24,7 @@ from nerdush.presentation.observations import observation_notes
 from nerdush.presentation.records import projected_semantics, record_view
 from nerdush.presentation.overview import overview_projection
 from nerdush.presentation.selection import selected_row_references
+from nerdush.presentation.profiles import profile_columns, validate_profile_selections
 from nerdush.presentation.units import BYTE_FACTORS as _BYTE_FACTORS
 from nerdush.presentation.units import RATE_FACTORS, compact_rate
 from nerdush.topology2.query import QueryError
@@ -143,6 +145,7 @@ class _Values:
         self.detail_rows = ()
         self.table_title = ""
         self.detail_members = False
+        self.profile_owner = None
 
     def compact(self, value: object, *, summarize: bool = False) -> str:
         """Inline a projection; group repeated structures outside explicit details."""
@@ -198,6 +201,25 @@ class _Values:
                 addresses = ipv4_cidr(value)
                 return "<br>".join(addresses) if addresses else self.compact(None)
             except (ValueError, TypeError):
+                self.diagnostics.append(self.formats.label("observations.invalid_display_unit", self.language).format(label=column.label))
+                return self.compact(None)
+        if getattr(column, "format", None) in {"integer", "timestamp", "duration"} and value is not None:
+            try:
+                raw = value.get("decimal") if isinstance(value, dict) else value
+                number = Decimal(str(raw))
+                if not number.is_finite():
+                    raise InvalidOperation
+                if column.format == "integer":
+                    if number != number.to_integral_value():
+                        raise InvalidOperation
+                    return str(int(number))
+                if column.format == "duration":
+                    if number < 0:
+                        raise InvalidOperation
+                    return self.formats.age(int(number))
+                formatting = self.settings.value_formats["timestamp"]
+                return datetime.fromtimestamp(float(number), ZoneInfo(formatting["timezone"])).strftime(formatting["pattern"])
+            except (InvalidOperation, ValueError, TypeError, OverflowError, OSError, KeyError):
                 self.diagnostics.append(self.formats.label("observations.invalid_display_unit", self.language).format(label=column.label))
                 return self.compact(None)
         source_unit = semantic.get("unit")
@@ -581,11 +603,12 @@ def _render_rows(
                                                           in values.formats.table_rendering.primary_compact_fields)),
                                                 tuple(getattr(c, "tooltip", None) for c in columns),
                                                 values.table_title, presentation.preserve_columns or presentation.purpose in values.formats.table_rendering.preserve_columns_purposes,
-                                                next((i for i, c in enumerate(columns)
+                                                (next((i for i, c in enumerate(columns) if c.key == values.profile_owner), -1)
+                                                 if values.profile_owner is not None else next((i for i, c in enumerate(columns)
                                                       if values.column_semantics.get(c.key, {}).get("kind") in {None, "Host", "SemanticHost"}
                                                       and values.column_semantics.get(c.key, {}).get("field") in {None, "name", "host"}
                                                       and not values.column_semantics.get(c.key, {}).get("derived")
-                                                      and values.formats.column_role(c.key) == "host"), -1),
+                                                      and values.formats.column_role(c.key) == "host"), -1)),
                                                 values.detail_members, tuple(nested_tables)))
         lines = [
             values.formats.render(
@@ -724,6 +747,7 @@ def render_answer(
 ) -> str:
     """Deliver the retained projection and summaries without sampling their contents."""
     values = _Values(settings, language, declaration.standard.models["Column"])
+    validate_profile_selections(draft, service, settings.profile_catalog, values.column_type, scope=scope)
     presentation = draft.presentation.model_copy(update={
         "kind": declaration.forms.presentation.renderer_capabilities[draft.presentation.kind],
         "result_refs": selected_row_references(draft),
@@ -817,6 +841,7 @@ def render_answer(
             )
             continue
         selected_refs.append(result.get("result_ref", reference))
+        resolved_profile = None
         values.column_semantics = dict(result.get("column_semantics", {}))
         if (
             result.get("source") == "livestatus"
@@ -851,16 +876,28 @@ def render_answer(
             # selections; source rows and their original lineage stay retained.
             view, _ = record_view(rows, result.get("column_semantics", {}))
             requested = presentation.result_columns.get(reference, presentation.columns)
+            profile_selection = getattr(presentation, "result_profiles", {}).get(reference)
+            profile_view = (profile_selection is not None and view is not rows
+                            and set(profile_selection.bindings.values()) <= {key for row in view for key in row})
             automatic_record = not requested and any(
                 spec.get("record_fields") and not spec.get("record_kind")
                 for spec in result.get("column_semantics", {}).values())
-            if view is not rows and (automatic_record or requested and all(
+            if view is not rows and (profile_view or automatic_record or requested and all(
                     any(column.key in row for row in view) for column in requested)):
                 rows = view
+                values.column_semantics = projected_semantics(result)
             keys = list(dict.fromkeys(key for row in rows for key in row))
             selected_keys = result.get("display_columns") or keys
             defaults = _default_columns(selected_keys, values.settings, language, values.column_type)
-            if reference in presentation.result_columns:
+            resolved_profile = None
+            values.profile_owner = None
+            if profile_selection is not None:
+                resolved_profile = profile_columns(profile_selection, settings.profile_catalog, rows,
+                    set(keys) or set(result.get("columns", [])), purpose=presentation.purpose,
+                    language=language, column_type=values.column_type)
+                columns = list(resolved_profile.primary)
+                values.profile_owner = resolved_profile.owner_key or False
+            elif reference in presentation.result_columns:
                 columns = presentation.result_columns[reference] or defaults
             elif presentation.columns:
                 columns = [column for column in presentation.columns if column.key in keys]
@@ -873,7 +910,9 @@ def render_answer(
             if any(column.key not in keys for column in columns) and rows:
                 columns = [column for column in columns if column.key in keys] or _default_columns(selected_keys, values.settings, language, values.column_type)
                 blocks.append(values.formats.label("observations.missing_columns", language))
-            diagnostic_columns = set(values.formats.table_rendering.diagnostic_columns) if presentation.purpose != "details" and not presentation.preserve_columns else set()
+            diagnostic_columns = (set(values.formats.table_rendering.diagnostic_columns)
+                                  if resolved_profile is None and presentation.purpose != "details"
+                                  and not presentation.preserve_columns else set())
             meaningful = [column for column in columns if column.key not in diagnostic_columns]
             columns = meaningful or columns
             # One retained row remains one displayed entity. A child table is
@@ -906,7 +945,7 @@ def render_answer(
                 else:
                     kept.append(column.model_copy())
             columns = kept
-            if presentation.purpose != "details":
+            if presentation.purpose != "details" and resolved_profile is None:
                 source_keys = {column.key for column in columns}
                 rows, columns, expanded = overview_projection(rows, columns, values.settings, language, values.column_type,
                                                               values.column_semantics)
@@ -937,7 +976,28 @@ def render_answer(
             values.detail_members = False
             details = result.get("group_details", {})
             visible_unknown = values.unknown
-            if details:
+            if resolved_profile is not None:
+                if profile_selection.members is not None:
+                    values.detail_members = True
+                    source = details["source"]
+                    detail_source = record_view(source.get("rows", []), source.get("column_semantics", {}))[0]
+                    detail_keys = {key for row in detail_source for key in row} or set(source.get("columns", []))
+                    member_profile = profile_columns(profile_selection.members, settings.profile_catalog,
+                        detail_source, detail_keys, purpose=presentation.purpose, language=language,
+                        column_type=values.column_type)
+                    detail_columns = [*member_profile.primary, *member_profile.details]
+                    metadata = values.column_semantics
+                    values.column_semantics = projected_semantics(source)
+                    rendered_details = [tuple(values.cell(_visible(row.get(column.key), presentation.show_references, values.formats), column)
+                                              for column in detail_columns) for row in detail_source]
+                    values.column_semantics = metadata
+                    values.detail_headers = tuple(column.label for column in detail_columns)
+                    values.detail_rows = tuple(tuple(rendered_details[index] for index in members) for members in details["members"])
+                elif resolved_profile.details:
+                    values.detail_headers = tuple(column.label for column in resolved_profile.details)
+                    values.detail_rows = tuple((tuple(values.cell(_visible(row.get(column.key), presentation.show_references,
+                        values.formats), column) for column in resolved_profile.details),) for row in full_view)
+            elif details:
                 values.detail_members = True
                 source = details["source"]
                 detail_source = record_view(source.get("rows", []), source.get("column_semantics", {}))[0]
@@ -981,7 +1041,10 @@ def render_answer(
             if values.table_title:
                 blocks.append(values.table_title)
             first_policy = len(values.table_policies)
-            blocks.append(_render_rows(rows, columns, presentation, values))
+            row_presentation = (presentation.model_copy(update={"kind": settings.profile_catalog.selection.kind,
+                "preserve_columns": settings.profile_catalog.selection.preserve_columns})
+                if resolved_profile is not None else presentation)
+            blocks.append(_render_rows(rows, columns, row_presentation, values))
             nested = [table for policy in values.table_policies[first_policy:]
                       for tables in policy.nested_tables for table in tables]
             logger.info("ANSWER_TABLE result_ref=%s retained_rows=%s rendered_rows=%s columns=%s kind=%s purpose=%s delivery=%s nested_tables=%s nested_rows=%s",
@@ -990,6 +1053,7 @@ def render_answer(
             values.detail_headers, values.detail_rows = (), ()
             values.table_title = ""
             values.detail_members = False
+            values.profile_owner = None
         for name, summary in result.get("summaries", {}).items():
             values.detail_headers, values.detail_rows = (), ()
             if not summary:
@@ -1030,6 +1094,8 @@ def render_answer(
         # The source's coverage is always emitted, even if the model omits caveats.
         if _result_has_gaps(result) and values.formats.table_rendering.coverage_detail == "summary":
             notice_columns = presentation.result_columns.get(reference, presentation.columns)
+            if reference in getattr(presentation, "result_profiles", {}):
+                notice_columns = list(resolved_profile.primary) if resolved_profile is not None else []
             if reference not in presentation.result_refs:
                 notice_columns = [fact.model_copy(update={"key": fact.key.removeprefix("rows.0.")})
                                   for fact in draft.content.facts if fact.result_ref == reference]

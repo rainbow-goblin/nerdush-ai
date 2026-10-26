@@ -179,6 +179,7 @@ def build_container(settings: Settings) -> Container:
         standard=settings.agent.interface_standard,
         settings=settings.agent.infrastructure_query,
         declaration=settings.agent.e0_declaration,
+        presentation=settings.agent.e0.presentation,
         adapters=build_collectors(settings, topology2, redis.runtime,
                                  settings.agent.infrastructure_query.collector_catalog),
     )
