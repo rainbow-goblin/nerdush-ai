@@ -46,13 +46,28 @@ def record_pages(records, *, chunk_size, formats):
         yield formats.join("block", texts), {"blocks": blocks, "skip_entity_detection": True}
 
 
-def table_pages(headers: list[str], rows: list[list[str]], *, chunk_size: int, header_hints: dict[int, str] | None = None) -> list[tuple[str, dict]]:
+def table_pages(headers: list[str], rows: list[list[str]], *, chunk_size: int, header_hints: dict[int, str] | None = None,
+                column_styles=None) -> list[tuple[str, dict]]:
     """Bound text before transport; split long cells without ellipses or losing suffixes.
 
-    Rich messages allow 20 columns and 32768 UTF-8 bytes. A conservative character
-    budget also bounds four-byte Unicode. Each fragment repeats its column labels.
+    Rich messages allow 20 columns and 32768 UTF-8 characters. The existing
+    conservative transport budget is separate from that API limit. Each fragment
+    repeats its column labels. YAML aliases change display copies only; a column
+    with any unmapped value keeps all its original values.
     The caller commits the row range only after every fragment is delivered.
     """
+    headers, rows = list(headers), [list(row) for row in rows]
+    for index, header in enumerate(headers):
+        style = (column_styles or {}).get(header)
+        if style is None:
+            continue
+        aliases = style.value_aliases
+        if aliases and any(index >= len(row) or row[index] not in aliases for row in rows):
+            continue
+        headers[index] = style.label or header
+        if aliases:
+            for row in rows:
+                row[index] = aliases[row[index]]
     pages = []
     transport_rows = 0
     for left in range(0, len(headers), 20):
@@ -113,10 +128,11 @@ def table_pages(headers: list[str], rows: list[list[str]], *, chunk_size: int, h
     return pages
 
 
-def disclosure_pages(summary: str, headers: list[str], rows: list[list[str]], *, chunk_size: int):
+def disclosure_pages(summary: str, headers: list[str], rows: list[list[str]], *, chunk_size: int, column_styles=None):
     """Wrap complete retained data in native details; compatibility text stays complete."""
     summary = summary[:120]
-    for text, rich in table_pages(headers, rows, chunk_size=max(200, chunk_size - len(summary) - 24)):
+    for text, rich in table_pages(headers, rows, chunk_size=max(200, chunk_size - len(summary) - 24),
+                                 column_styles=column_styles):
         yield summary + "\n" + text, {
             "blocks": [{"type": "details", "summary": summary, "blocks": rich["blocks"]}],
             "skip_entity_detection": True}

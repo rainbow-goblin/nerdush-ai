@@ -5825,6 +5825,7 @@ profiles:
     source_table: Q041-G03
     fields:
       F0391:
+        binding_keys: [host, host_name, owner]
         labels:
           ru: Хост
           en: Host
@@ -5838,6 +5839,7 @@ profiles:
           compact: true
         role: owner
       F0392:
+        binding_keys: [check, service]
         labels:
           ru: Проверка
           en: Check
@@ -5850,6 +5852,7 @@ profiles:
         column:
           compact: true
       F0393:
+        binding_keys: [state]
         labels:
           ru: Состояние
           en: State
@@ -5862,6 +5865,7 @@ profiles:
         column:
           compact: true
       F0394:
+        binding_keys: [output, finding]
         labels:
           ru: Описание проблемы
           en: Finding

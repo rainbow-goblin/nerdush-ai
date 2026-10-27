@@ -855,6 +855,27 @@ table_rendering:
   column_alias_separator: ' / '
   multirow_grid: true
   contextual_constants: true
+  # Native clients choose widths. Shorten only these explicit display labels and
+  # recognized severity values; retain full problem text and all source records.
+  native_columns:
+    State: &native_severity
+      value_aliases:
+        'CRIT': '🔴'
+        'WARN': '🟡'
+        'OK': '🟢'
+        'UNKNOWN': '⚪'
+        '🔴 CRIT': '🔴'
+        '🟡 WARN': '🟡'
+        '🟠 WARN': '🟠'
+        '🟢 OK': '🟢'
+        '⚪ UNKNOWN': '⚪'
+        '—': '—'
+    Состояние: *native_severity
+    Estado: *native_severity
+    מצב: *native_severity
+    Duration: {label: Age}
+    Reported problem: {label: Details}
+    Finding: {label: Details}
   model_tables_contextual_constants: false
   preserve_columns_purposes: []
   preserved_columns_layout: grid

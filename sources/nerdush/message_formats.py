@@ -41,6 +41,14 @@ class MonitoringFormat(BaseModel):
         return self
 
 
+class NativeColumnStyle(BaseModel):
+    """Exact display aliases; no selection, question parsing or value inference."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    label: str | None = Field(default=None, min_length=1)
+    value_aliases: dict[str, str] = Field(default_factory=dict)
+
+
 class TableRendering(BaseModel):
     """YAML policy for every table, including ordinary model-authored Markdown."""
 
@@ -66,6 +74,7 @@ class TableRendering(BaseModel):
     default_display_units: dict[str, str] = Field(default_factory=dict)
     primary_compact_fields: list[str] = Field(default_factory=list)
     nested_cell_chars: int = Field(default=160, ge=32)
+    native_columns: dict[str, NativeColumnStyle] = Field(default_factory=dict)
     column_roles: dict[str, list[str]]
     states: dict[str, dict[str, Literal["ok", "warn", "crit", "unknown"]]]
 

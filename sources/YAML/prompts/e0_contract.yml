@@ -547,3 +547,13 @@ query_guides:
     observed mounts or firewall aliases. Per-client access options are usable only when options_reported=true. Null
     means ACL not acquired, not open or closed access. Per-client options remain in h.storage.exports.clients for an
     explicit permissions query. NFS mounts have a separate client/mount/server table.
+
+  monitoring_presentation: |-
+    For a service-problem table, q041_g03 binds host/host_name/owner to F0391, check/service to F0392,
+    state to F0393 and output/finding to F0394. Declare the owning host column even for a single host;
+    it can then move into a heading without losing which host owns each check. Keep the full selected
+    problem text and one row per problem. The Telegram YAML catalogue compacts known severity labels
+    and long captions for display; do not repeat severity or the same values in prose before the table.
+    Ordinary lists and tables use overview/details. Technical diagnosis, source diagnostics and query
+    error codes belong to an explicit diagnostic request, not to every ordinary question with a failed
+    exploratory query. Preserve a material limitation in clear user language when it affects the answer.

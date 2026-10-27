@@ -551,7 +551,8 @@ class PendingReply:
             monitoring = "host" in roles and "details" in roles and any(role in {"state", "host_state"} for role in roles)
             missing_values = {"", formats.unknown_value, *formats.labels["answers.not_reported"].values()}
             preserve = bool(policy and policy.preserve_columns)
-            group_owner = (host_index is not None and len(headers) > 1 and not monitoring
+            declared_owner = policy is not None and policy.owner_column is not None and policy.owner_column >= 0
+            group_owner = (host_index is not None and len(headers) > 1 and (not monitoring or declared_owner)
                            and not preserve and formats.table_rendering.contextual_constants)
             host_counts = Counter(row[host_index] for row in rows) if host_index is not None else {}
             identity_index = next((i for i, role in enumerate(roles) if role == "identity"),
@@ -863,7 +864,8 @@ class PendingReply:
             else:
                 hints = {i: self.hint_callback(unit.table_id, column) for i, column in enumerate(columns)
                          if column < len(unit.column_tooltips) and unit.column_tooltips[column]}
-                pieces = table_pages(headers, rows, chunk_size=self.chunk_size, header_hints=hints)
+                pieces = table_pages(headers, rows, chunk_size=self.chunk_size, header_hints=hints,
+                                     column_styles=self.formats.table_rendering.native_columns)
                 pages.extend(Page(text, position, rich) for text, rich in pieces)
             if self.rich_available:
                 pages.extend(self.extra_pages(position, end, pack=True, grouped_only=self.view_mode == "blocks"))
@@ -936,7 +938,8 @@ class PendingReply:
             summary = self.formats.label("paging.extra_summary", self.language).format(identity=identity, row=unit.row_index)
             for table in unit.nested_tables:
                 for text, rich in disclosure_pages(f"{identity} / {table.title}", list(table.headers),
-                                                   [list(row) for row in table.rows], chunk_size=self.chunk_size):
+                                                   [list(row) for row in table.rows], chunk_size=self.chunk_size,
+                                                   column_styles=self.formats.table_rendering.native_columns):
                     pages.append(Page(text, start, rich, True))
             datasets = []
             if unit.detail_members and not grouped_only:
@@ -948,7 +951,8 @@ class PendingReply:
             for headers, rows in datasets:
                 if not rows:
                     continue
-                for text, rich in disclosure_pages(summary, headers, rows, chunk_size=self.chunk_size):
+                for text, rich in disclosure_pages(summary, headers, rows, chunk_size=self.chunk_size,
+                                                   column_styles=self.formats.table_rendering.native_columns):
                     pages.append(Page(text, start, rich, True))
         if pack:
             from .rich_tables import pack_disclosures
