@@ -7,9 +7,9 @@ their private adapter projections use the existing native transport compiler.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import fields, is_dataclass, replace
 import re
 from copy import deepcopy
+from dataclasses import fields, is_dataclass, replace
 from types import SimpleNamespace
 
 from nerdush.observations.adapters import assess_groups, normalize_result
@@ -22,9 +22,10 @@ from nerdush.topology2.query_common import QueryError, WorkBudget
 from nerdush.topology2.query_results import restore, row_schema
 from nerdush.topology2.repository import Topology2Unavailable
 
-from .planning import Request
 from .adapters import nested_row
-from .procedures import PROCEDURES, ROW, document as procedure_document, outputs
+from .planning import Request
+from .procedures import PROCEDURES, ROW, outputs
+from .procedures import document as procedure_document
 
 
 def clauses(query):
@@ -104,8 +105,8 @@ class CypherRequest:
         Only identity comparisons are transformed. Arbitrary string literals,
         MonitoringTarget selections and shared input parameters remain untouched.
         """
-        from nerdush.topology2.cypher_parser import Expr, NodePattern, Query
         from nerdush.topology2.cypher_graph import SEMANTIC_LABEL_FIELDS
+        from nerdush.topology2.cypher_parser import Expr, NodePattern, Query
         identity_labels = {"Host", *SEMANTIC_LABEL_FIELDS}
         identity_fields = {"name", "host", "asset", "local_host", "remote_host", "guest", "hypervisor", "root", "dependent"}
         labels = {}
@@ -271,6 +272,8 @@ class CypherRequest:
             raise QueryError("invalid_freshness")
         host, time_range = options.get("host"), options.get("time_range")
         self.target(host)
+        if time_range is not None and not isinstance(time_range, str):
+            raise QueryError("time_range_requires_string: use 'today' or a positive integer followed by m, h or d, e.g. '6h'")
         self.target(time_range)
         hosts = options.get('hosts')
         if hosts is not None:

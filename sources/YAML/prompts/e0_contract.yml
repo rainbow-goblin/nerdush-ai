@@ -46,6 +46,13 @@ tools:
       the full catalogue. CALL infrastructure.schema(''services'') describes actual source fields. CALL infrastructure.capabilities()
       lists functions, collections, enabled sources and options. CALL infrastructure.guide() lists detailed recipe topics;
       call infrastructure.guide(topic) before an unfamiliar domain query. No catalogue fields or collected data are hidden.
+      inventory_scope.excluded_source_roots declares source branches deliberately outside the resident inventory;
+      they are unavailable in that inventory, not a successful empty selection. Do not scan generic extension leaves
+      to reconstruct an excluded branch. Consult retained_inventory_scope before unfamiliar installed-software queries.
+      Alias discovery projections as catalog (RETURN row.catalog AS catalog). A complete catalogue can have a zero-row
+      preview while its full catalog is returned separately or retained. Read the catalogue/selected subfields before
+      concluding that fields are undeclared. Catalogues are ordinary maps; use keys(map) and explicit key/property access,
+      not UNWIND map as if it were a typed graph collection.
 
       EXECUTION: MATCH/OPTIONAL MATCH, WHERE, WITH/RETURN, UNWIND, CALL subqueries, UNION, ordering/pagination, aggregates,
       list/map expressions and supported read-only functions execute over full selections. CALL infrastructure.functions()
@@ -60,6 +67,9 @@ tools:
       is always resident; a fresh CALL does not change it. CALL infrastructure.problems() returns current monitoring
       problems. CALL infrastructure.metrics(metric_ids,{hosts:$hosts}) retains every component/service/check time and
       per-target gaps.
+      columns is a nonempty list of declared path strings, never ''*'', a comma-separated string or SQL expressions.
+      time_range is a string such as ''6h'', ''30m'', ''2d'' or ''today'', never a duration map. For monitoring events use
+      the native log collection and monitoring_events guide; SSH syslog is a separate source with its own switch.
 
       RESULTS: CALL topology.result($ref) reads all retained rows in this session. Views {record_view:true} and {details:true,record_view:true}
       expose original records/component detail with provenance. Compute summaries/filters on complete saved inputs, not
@@ -168,6 +178,9 @@ runtime_messages:
   previous_selection: |-
     PREVIOUS FINAL SELECTION (historical observations; not a fresh check)
     {data}
+    This selection is available for related follow-ups only. It does not restrict a self-contained current
+    question to the previous entities or require a cross-check with them. When the current question is answerable
+    directly, answer it; do not ask which previous set the user meant unless the current wording requires that set.
   previous_execution_provenance: |-
     PREVIOUS EXECUTION PROVENANCE (runtime metadata; not infrastructure evidence)
     {data}
@@ -192,6 +205,48 @@ runtime_messages:
     Choose suitable evidence using the question and conversation. Unselected ready queries do not impose target, metric
     or presentation requirements. Call a data tool only when needed evidence is missing.'
 query_guides:
+  retained_inventory_scope: |-
+    Inspect inventory_scope.excluded_source_roots in topology.schema/catalog or infrastructure.capabilities.
+    The compact capability index includes the same scope generated from the active YAML schema, not from observed
+    row counts. An excluded source branch is not part of resident raw extensions either. Its exclusion says nothing
+    about installation or absence on the actual host. Do not repeatedly scan all ExtensionValue fields for it.
+    Source/collector capabilities are separate: an explicit installed-package collector, if declared and enabled,
+    can provide a different inventory. Component firmware, driver versions, service checks and package-name guesses
+    do not establish an installed database-server package/version inventory.
+    For extension evidence that is actually retained, discover ExtensionSource, ExtensionObject and ExtensionValue.
+    ExtensionObject has source_path, fields, complete and issues; its capture time belongs to ExtensionSource and
+    individual ExtensionValue.observed_at, not ExtensionObject.observed_at. Preserve those different scopes.
+  monitoring_events: |-
+    Monitoring event history comes from native Checkmk/Livestatus log, not the current problems feed or SSH syslog.
+    Discover it with CALL infrastructure.schema('log') YIELD row RETURN row.catalog AS catalog. The returned catalog
+    and query_complete describe discovery; a zero-row preview of a large catalog does not mean there are no fields.
+    Narrow the discovery projection when needed: CALL infrastructure.schema('log') YIELD row
+    RETURN row.catalog.fields_by_source.checkmk.time AS time,row.catalog.fields_by_source.checkmk.state AS state,
+    row.catalog.fields_by_source.checkmk.state_type AS state_type,row.catalog.fields_by_source.checkmk.type AS event_type
+    Native fields include original event time, host_name, service_description, type, class, state, state_type and message
+    when declared by the source. Distinguish service state changes (SERVICE ALERT) from notifications, passive results
+    and repeated current-state snapshots. State codes 2/3 mean CRITICAL/UNKNOWN for service alerts, 0 means recovery/OK;
+    state codes alone across all log classes do not select a transition. Apply HARD/SOFT only when requested.
+    Example for alerts: CALL infrastructure.collection('log',{freshness:'live',time_range:'6h',
+    columns:['time','host_name','service_description','type','class','state','state_type','message']}) YIELD row
+    WHERE row.type='SERVICE ALERT' AND row.state IN [2,3]
+    RETURN row.time AS event_time,row.host_name AS host,row.service_description AS check,row.state AS state,
+    row.state_type AS state_type,row.message AS message ORDER BY event_time
+    For recovery events use the same declared source/window and SERVICE ALERT with state=0. Do not substitute current
+    OK services for historical recoveries. A schema/argument error is not evidence that the source is disabled.
+    Verify the actual checkmk enabled state and source result before explaining a source failure. Only a complete
+    successful event selection can support no matching events in that window. Preserve partial-history limitations.
+  monitoring_populations: |-
+    Current monitoring hosts/services, registered topology Hosts and MonitoringTargets are different populations.
+    For monitoring targets without registered assets start from MonitoringTarget, not the previous VM/placement list:
+    MATCH (t:MonitoringTarget) RETURN t.name AS host,t.object_role AS role,t.reported_checkmk_address AS address,
+    t.platform AS platform ORDER BY role,host
+    object_role='unresolved_asset' identifies real unresolved targets; object_role='synthetic' is a separate section.
+    Inspect available hardware/source identity evidence when explaining the registration gap; do not invent an exact
+    acquisition failure from object_role alone. A preceding independent VM question does not change this population.
+    Likewise, to count VMs with and without a placement, start from all qualifying Host VMs and use OPTIONAL MATCH
+    to their placement evidence. Existing placement rows cannot reveal VMs without that relationship. Keep each count
+    and its source-linked facts tied to the same selection; do not reuse a two-row unrelated aggregate for fleet totals.
   presentation_profiles: 'Layouts are YAML display declarations, not data filters. Use the compact presentation_profiles
     index, then read only the profile needed for this answer:
 

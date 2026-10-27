@@ -1,33 +1,9 @@
 """Check final selections against retained data, without reading sources."""
 
-import json
-
 from nerdush.presentation.answer import fact_value
-from nerdush.presentation.selection import selected_row_references
 from nerdush.presentation.records import projected_keys, projected_semantics
-from nerdush.tool_runtime import current_tool_state
+from nerdush.presentation.selection import selected_row_references
 from nerdush.topology2.query_language import QueryError
-
-
-def failed_execution_notices(formats, language: str) -> list[str]:
-    """Use actual failed tool envelopes when no retained selection can be shown."""
-    state = current_tool_state()
-    notices = []
-    for entry in state.entries.values() if state else []:
-        if entry.name != "query_infrastructure":
-            continue
-        try:
-            result = json.loads(entry.payload)
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(result, dict) or result.get("execution_status") != "failed":
-            continue
-        for problem in result.get("issues", []):
-            message = problem.get("message") or problem.get("reason") or problem.get("error") or problem.get("code")
-            if message:
-                notices.append(formats.label("answers.source_issue", language).format(
-                    source=problem.get("source", result.get("source", "query")), message=message))
-    return list(dict.fromkeys(notices))
 
 
 def selection_catalog(service, scope: str) -> list[dict]:

@@ -76,6 +76,25 @@ def path_parts(node):
     return [node.id, *parts]
 
 
+def expression_tree(text):
+    """Keep declared source paths usable when a segment is a Python keyword.
+
+    The private expression grammar uses Python's parser but never executes its
+    AST. Native field names such as log.class are identifiers, not Python code;
+    the ordinary schema validation below still checks every path segment.
+    """
+    try:
+        return ast.parse(text, mode="eval").body
+    except SyntaxError:
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*", text):
+            raise
+        parts = text.split(".")
+        node = ast.Name(id=parts[0], ctx=ast.Load())
+        for part in parts[1:]:
+            node = ast.Attribute(value=node, attr=part, ctx=ast.Load())
+        return node
+
+
 class Expression:
     """Compile field paths, bounded arithmetic and typed collection functions."""
 
@@ -92,7 +111,7 @@ class Expression:
                 break
             self.text = replacement
         try:
-            self.tree = ast.parse(self.text, mode="eval").body
+            self.tree = expression_tree(self.text)
         except (SyntaxError, RecursionError) as exc:
             raise QueryError(f"invalid_expression: {self.text}") from exc
         self.expanded_nodes = 0
@@ -173,7 +192,7 @@ class Expression:
             if node.id in stack:
                 raise QueryError("cyclic_column_alias")
             try:
-                replacement = ast.parse(aliases[node.id], mode="eval").body
+                replacement = expression_tree(aliases[node.id])
             except SyntaxError as exc:
                 raise QueryError("invalid_column_alias") from exc
             return self._expand_aliases(replacement, aliases, stack | {node.id})

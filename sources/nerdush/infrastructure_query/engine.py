@@ -131,6 +131,7 @@ class InfrastructureQueryService:
                     if not self.enabled(name) and not adapter.requires_target:
                         continue
                     try:
+                        attempts.append(name)
                         declared = await adapter.describe(target)
                         # The graph adapter describes all nested descendants for query
                         # planning. A schema lookup needs the direct record fields;
@@ -138,12 +139,18 @@ class InfrastructureQueryService:
                         if name == "cache" and target.split(".")[0] in self.graph.schema.roots:
                             kind, _ = self.graph.schema.traversal(target.split("."))
                             declared = self.graph.schema.kinds[kind]["fields"]
+                        if not declared:
+                            problems.append(issue(name, "collection_fields_unavailable",
+                                f"No declared fields returned for collection {target}",
+                                stage="discover", collection=target))
+                            continue
                         fields[name] = declared
-                        attempts.append(name)
                     except (ValueError, OSError, QueryError) as exc:
                         problems.append(issue(name, "schema_discovery_failed", str(exc), stage="discover"))
                 if not fields:
-                    return self._failure(*problems, issue("query", "unknown_collection", target, stage="discover"), attempts=attempts)
+                    if not problems:
+                        problems.append(issue("query", "unknown_collection", target, stage="discover"))
+                    return self._failure(*problems, attempts=attempts)
                 catalog = {"collection": target, "fields_by_source": fields}
                 catalog["logical_fields"] = self._logical_fields(target)
         catalog["collector_collections"] = sorted({collection for adapter in self.adapters.values()

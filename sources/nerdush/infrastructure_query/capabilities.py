@@ -1,7 +1,9 @@
 """Compact discoverable indexes generated from the executable registries."""
 import json
-from nerdush.topology2.cypher_runtime import FUNCTIONS
+
 from nerdush.topology2.cypher_parser import AGGREGATES
+from nerdush.topology2.cypher_runtime import FUNCTIONS
+
 from .procedures import document as procedure_document
 
 
@@ -9,6 +11,7 @@ def document(service, schema):
     """Describe installed/configured sources without acquiring infrastructure."""
     return {
         'procedures': procedure_document(),
+        'inventory_scope': service.graph.schema.inventory_scope(),
         'types': {name: {'fields': len(spec['fields']), 'description': spec.get('description', '')}
                   for name, spec in schema.kinds.items()},
         'relationships': sorted(schema.relationships),
@@ -52,7 +55,9 @@ def compact_index(service, schema):
         **{key: profile.labels.get('ru', profile.labels['en']) for key, profile in profiles.profiles.items()},
         profiles.selection.custom_profile: profiles.custom_guidance}},
         ensure_ascii=False, separators=(',', ':')) if profiles is not None else '')
-    return ('ADDRESS POLICY: ' + address_policy + '\nCALL SIGNATURES (one query per call; optional arguments end in ?):\n' + procedures
+    inventory_scope = json.dumps(service.graph.schema.inventory_scope(), ensure_ascii=False, separators=(',', ':'))
+    return ('ADDRESS POLICY: ' + address_policy + '\nRESIDENT INVENTORY SCOPE: ' + inventory_scope
+        + '\nCALL SIGNATURES (one query per call; optional arguments end in ?):\n' + procedures
         + '\nTYPED RECORD FIELDS (map entries are lists; .key is owner-local, never global):\n' + fields
         + '\nDIRECTED RELATIONSHIPS (start->end):\n' + paths + '\nINSTALLED COLLECTOR COLLECTIONS: '
         + ', '.join(sorted({name for adapter in service.adapters.values()

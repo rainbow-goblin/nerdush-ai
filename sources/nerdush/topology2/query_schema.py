@@ -150,12 +150,18 @@ class QuerySchema:
         scoped.ancestor_keys = tuple(keys)
         return collection[1], scoped
 
+    def inventory_scope(self) -> dict:
+        """Expose configured source omissions without reading or filtering data."""
+        return {"excluded_source_roots": deepcopy(
+            self.declaration.inventory_extensions.get("excluded_source_roots", {}))}
+
     def document(self, kinds: list[str] | None = None) -> dict:
         """Provide detailed fields on demand without loading them into every prompt."""
         if kinds and any(kind not in self.kinds for kind in kinds):
             raise QueryError("unknown_schema_kind")
         return {"roots": self.roots, "kinds": {k: v for k, v in self.kinds.items() if not kinds or k in kinds},
-                "query_language": "cypher", "source": "topology", "query_complete": True}
+                "query_language": "cypher", "source": "topology", "query_complete": True,
+                "inventory_scope": self.inventory_scope()}
 
     def model_catalogue(self) -> str:
         """Render every queryable record and field from the validated declaration.
@@ -165,9 +171,9 @@ class QuerySchema:
         while omitting private runtime fields that queries cannot traverse.
         """
         lines = ["DECLARED TOPOLOGY TYPES (field:type; enum choices in brackets):",
-                 "shared_when_equal marks conditional reads of an existing canonical field, not independent evidence. "
+                 ("shared_when_equal marks conditional reads of an existing canonical field, not independent evidence. "
                  "Owner/key/context must match; unequal observations remain independent. "
-                 "first_present lists declared fallback paths in priority order; values keep their ordinary types."]
+                 "first_present lists declared fallback paths in priority order; values keep their ordinary types.")]
         if self.scalars:
             lines.append("Scalars: " + ", ".join(self.scalars))
         for kind in sorted(self.kinds):

@@ -8,18 +8,18 @@ from unittest.mock import AsyncMock
 import pytest
 from langchain_core.messages import ToolMessage
 from pydantic import ValidationError
+from test_agent_service import runtime as runtime  # noqa: PLC0414
+from test_answer_contract import fleet
 
 from nerdush.presentation.answer import render_answer
 from nerdush.telegram.paging import PendingReply
 from nerdush.topology2.schema import Declaration, SchemaError
-from test_agent_service import runtime as runtime  # noqa: PLC0414
-from test_answer_contract import fleet
 
 
 async def test_complete_inventory_has_compact_notices_from_all_78_rows(runtime):
     agent, model, _ = fleet(runtime)
     agent.nlp_router = SimpleNamespace(detect_language=lambda _: ("ru", 1.0),
-        route=AsyncMock(return_value=SimpleNamespace(as_dict=lambda: {})))
+        route=AsyncMock(return_value=SimpleNamespace(as_dict=dict)))
     for index, host in enumerate(agent.topology2.snapshot.hosts.values()):
         if index < 8:
             host.machine_type = "unknown"
@@ -79,13 +79,21 @@ def test_model_catalogue_publishes_schema_uncertainty(runtime):
     assert "machine_type:enum[physical|virtual|unknown]{uncertain:unknown}" in catalogue
 
 
-async def test_failed_query_without_reference_keeps_runtime_reason(runtime):
+@pytest.mark.parametrize("reply", [
+    "The query could not be completed.",
+    "Requested diagnostic: unknown_field: Host.type; inspect the declared Host fields.",
+])
+async def test_failed_query_stays_in_tool_evidence_without_automatic_answer_notice(runtime, reply):
     agent, model, _, _ = runtime
     model.query = True
     model.query_plan = {"query": "MATCH (h:Host) RETURN h.type"}
-    model.plain_reply = "The query could not be completed."
+    model.plain_reply = reply
     answer = await agent.respond("inventory:failed", "Show a host table", request_id="inventory-failed")
-    assert "unknown_field: Host.type" in answer
+    assert answer == model.plain_reply
+    envelope = json.loads(next(message.content for message in model._seen[1]
+                              if isinstance(message, ToolMessage) and message.name == "query_infrastructure"))
+    assert envelope["execution_status"] == "failed"
+    assert any("unknown_field: Host.type" in issue.get("message", "") for issue in envelope["issues"])
     assert not answer.tables and len(model._seen) == 2
     assert agent.request_timings.thread_summary("inventory:failed")["last_answer_contract"]["completion_status"] == "valid"
 
