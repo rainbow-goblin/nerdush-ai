@@ -7,7 +7,7 @@ source:
   approved_predictions: 428
   importance_and_priority: Approved trial suggestions, not independently supplied user ratings.
   reviewed_field_count: 676
-  feedback_on: '2026-10-26'
+  feedback_on: '2026-10-27'
 placements:
   table: Primary columns of this context.
   details: Readable row disclosure, with only these declared fields.
@@ -1496,16 +1496,18 @@ profiles:
       F0098:
         binding_keys: [serial]
         labels:
-          ru: Серия
+          ru: Серийный №
           en: Serial
         observed_label: Серийный номер
-        importance: medium
-        priority: 4
-        placement: on_request
+        importance: high
+        priority: 5
+        placement: table
         assessment: user
-        note: Дополнительное поле по прямому запросу.
+        note: Identify the individual physical drive; prefer Serial over the redundant legacy Type column.
         column:
           compact: true
+        sources:
+        - Disk.serial
       F0099:
         binding_keys: [kind]
         labels:
@@ -10040,8 +10042,8 @@ field_policies:
     placement: table
     labels: {en: Bus, ru: Шина}
   Disk.type:
-    placement: on_request
-    note: Medium category, not SAS/SATA/NVMe bus; ordinary disk classification uses Disk.bus.
+    placement: hidden
+    note: Redundant legacy medium column is omitted from disk tables. Use Bus for SAS/SATA/NVMe and Serial to identify the drive; retained source data is unchanged.
   Filesystem.is_snapshot:
     placement: on_request
   DnsNameBinding.resolution_status:

@@ -493,11 +493,14 @@ query_guides:
     Example aggregate summary: MATCH (h:Host) WHERE h.name=$host UNWIND h.network.aggregates AS a RETURN a.key AS aggregate,a.members AS members,a.speed_mbps AS speed_mbps,a.lacp AS mode. Use lacp_query_patterns for scalar member states; raw observations are requested diagnostics.
     ARP/ND and forwarding MAC entries live under network.neighbor_table and network.mac_table. They are observations, not proof of address ownership or physical connectivity. Routes remain scoped by routing table, protocol and explicit next hop. SourcePatch and raw RPC envelopes remain accessible for conflicting/unsupported observations through their declared paths.
   disk_query_patterns: 'MATCH (h:Host) WHERE h.name=$host UNWIND h.hardware.disks AS d RETURN h.name AS owner,d.key
-    AS disk,d.model AS model,d.size_bytes AS capacity,d.bus AS bus,d.storage_roles AS storage ORDER BY disk. Use disks
+    AS disk,d.model AS model,d.size_bytes AS capacity,d.bus AS bus,d.serial AS serial,d.storage_roles AS storage ORDER BY disk. Use disks
     for individual devices or disk_summary with grouping by owner, model, capacity and bus and count_rows. Preserve
     original devices through a declared members layout when needed. For ordinary disk type/interface requests, the approved
     classification is Bus: SATA/SAS/NVMe from d.bus. Disk.type is a separate medium category, not a custom workaround.
-    Never use d.type as SATA/SAS bus. Filesystem mounts have their own table.'
+    The per-device table uses Device, Model, Size, Bus and Serial; bind serial to F0098 or its declared serial key.
+    Omit the legacy Type column in both named and custom layouts. Preserve a missing serial as unknown, including
+    logical arrays without a hardware serial; never copy a member serial onto its array. Never use d.type as SATA/SAS bus.
+    Filesystem mounts have their own table.'
   filesystem_query_patterns: 'Mounted filesystem rows: MATCH (h:Host) WHERE h.name=$host UNWIND h.storage.filesystems
     AS f WHERE f.mounted=true AND NOT (coalesce(f.filesystem,'''')=''zfs'' AND coalesce(f.device,'''') CONTAINS ''@'')
     RETURN DISTINCT h.name AS owner,f.name AS mount,f.filesystem AS fs,f.locality AS locality,f.device AS source ORDER

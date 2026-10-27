@@ -222,9 +222,9 @@ async def test_grouped_disk_summary_uses_explicit_member_layout_and_preserves_me
     answer=render(agent,graph,draft)
     assert len(draft.presentation.result_refs)==1
     assert answer.tables[0].rows==1
-    assert set(answer.tables[0].detail_headers)=={'Model','Size','Device'}
+    assert set(answer.tables[0].detail_headers)=={'Model','Size','Device','Serial'}
     assert len(answer.tables[0].detail_rows[0])==2
-    assert 'Serial' not in answer.tables[0].detail_headers
+    assert 'Serial' in answer.tables[0].detail_headers
     assert graph.result(ref,scope='profiles')['rows']==rows
 
 
