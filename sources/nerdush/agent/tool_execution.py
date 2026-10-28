@@ -79,16 +79,32 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
         or state.model_input_available_tokens is None
     ):
         return payload
-    available = state.model_input_available_tokens
+    available = state.model_input_remaining_tokens
     ratio = state.chars_per_token
-    if estimate_tokens(payload, chars_per_token=ratio) + 32 <= available:
+    target = min(available, state.model_tool_result_target_tokens or available)
+
+    def account(delivered):
+        cost = estimate_tokens(delivered, chars_per_token=ratio) + 32
+        state.model_input_used_tool_tokens += cost
+        return delivered
+
+    if estimate_tokens(payload, chars_per_token=ratio) + 32 <= target:
         entry.model_result_complete = True
-        return payload
+        return account(payload)
 
     if entry.name == "query_infrastructure":
         from .infrastructure_delivery import retained_result_delivery
+        from .budget_middleware import ModelInputBudgetExceeded
 
-        return retained_result_delivery(payload, entry, state, available_tokens=max(0, available - 32))
+        try:
+            delivered = retained_result_delivery(payload, entry, state, available_tokens=max(0, target - 32))
+        except ModelInputBudgetExceeded:
+            if target >= available:
+                raise
+            # The preview target is a preference. A mandatory result contract
+            # may use the actual candidate window and its reserved final space.
+            delivered = retained_result_delivery(payload, entry, state, available_tokens=max(0, available - 32))
+        return account(delivered)
 
     parts = split_evidence_payload(payload, state.evidence_part_tokens, ratio)
     reference = entry.evidence_ref
@@ -152,7 +168,7 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
         f"{reference}:part:{next_index}" if next_index <= len(parts) else None
     )
     delivered = _json(envelope)
-    return delivered
+    return account(delivered)
 
 
 def _tool_progress_started(name: str, arguments: dict[str, Any]) -> ProgressEvent | None:

@@ -94,7 +94,9 @@ def retained_result_delivery(payload: str, entry, state, *, available_tokens: in
             envelope[key] = {name: value for name, value in envelope.get(key, {}).items()
                              if name in policy[selection]}
         envelope["diagnostics"] = [{"code": "model_metadata_reduced", "path": "",
-                                     "value": {"original_chars": len(payload)}}]
+                                     "value": {"original_chars": len(payload),
+                                               "result_ref": decoded.get('result_ref'),
+                                               "metadata_options": {"metadata": True}}}]
         observations = envelope["observations"]
         observations["groups"] = {
             key: {name: value for name, value in origin.items() if name in policy["origin_fields"]}

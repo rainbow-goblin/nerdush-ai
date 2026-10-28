@@ -60,6 +60,9 @@ def test_oversized_result_is_read_in_parts_without_losing_later_rows() -> None:
         parts = [item["result"] for item in delivered.get("loaded", [])]
         next_part = int(delivered["next_ref"].rsplit(":", 1)[1])
         while next_part:
+            # Each continuation follows a model turn, which resets the batch
+            # allowance in ModelCallPipelineMiddleware.
+            state.model_input_used_tool_tokens = 0
             page = json.loads(asyncio.run(reader.ainvoke({
                 "evidence_refs": entry.evidence_ref,
                 "start_part": next_part,

@@ -45,7 +45,7 @@ def _budget(settings, requested=None):
     maximum = settings.continuity.transcript_page_tokens
     state = current_tool_state()
     if state is not None and state.model_input_available_tokens is not None:
-        maximum = min(maximum, max(0, state.model_input_available_tokens - 256))
+        maximum = min(maximum, max(0, state.model_input_remaining_tokens - 256))
     return min(maximum, requested) if requested is not None else maximum
 
 
@@ -62,11 +62,11 @@ def _deliver(encoded, settings):
             math.ceil(len(encoded) / settings.chars_per_token)
             + settings.per_message_overhead_tokens
         )
-        if cost > max(0, state.model_input_available_tokens - 128):
+        if cost > max(0, state.model_input_remaining_tokens - 128):
             return json.dumps(
                 {"error": "history_result_budget_unavailable", "derived_context": True}
             )
-        state.model_input_available_tokens -= cost
+        state.model_input_used_tool_tokens += cost
     return encoded
 
 

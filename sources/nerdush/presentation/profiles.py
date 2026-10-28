@@ -125,7 +125,11 @@ class DisplayCatalog(BaseModel):
 
     def index(self):
         return {**{key: {"labels": profile.labels, "section": profile.section,
-                       "fields": len(profile.fields)} for key, profile in self.profiles.items()},
+                       "fields": len(profile.fields),
+                       "bindings": {identity: {"label": field.labels['en'],
+                           "keys": field.binding_keys, "placement": field.placement}
+                           for identity, field in profile.fields.items()}}
+                  for key, profile in self.profiles.items()},
                 self.selection.custom_profile: {"description": self.custom_guidance}}
 
     def describe(self, name=""):

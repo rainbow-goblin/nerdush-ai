@@ -162,7 +162,8 @@ def test_switch_details_and_scalar_facts_do_not_consume_a_message_each(settings)
         "result_titles": {"saved": "Switch ports"}}, facts)
     assert all(unit.shared_host is None for unit in pending.units if unit.row is not None)
     assert answer.tables[0].detail_headers == ()
-    assert str(answer).count("status: up") == 1
+    assert "status: up" not in answer  # Unselected fields stay retained, not implicit Details.
+    assert payload['rows'][0]['status'] == 'up'
     assert len([unit for unit in pending.units if unit.row is None]) == 1
     assert all("Switch ports" not in unit.text for unit in pending.units if unit.row is None)
 

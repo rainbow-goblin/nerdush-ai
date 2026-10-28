@@ -43,3 +43,45 @@ never an automatically chosen last query. Existing saved results remain
 compatible; legacy inferred request-contract metadata is ignored. Improving
 semantic correctness belongs in existing YAML prompts and evaluations.
 
+## Search completion and retained delivery
+
+The configured search budget now reserves a separate model call for the final
+structured answer. A runtime ledger describes executed query results, their
+retained cardinality, completeness, coverage and cache replays. It does not choose
+a source, an answer or a fallback selection. At the search limit only the answer
+schema remains available; the model selects suitable evidence and explains
+specific gaps.
+
+The compact catalogue preserves YAML field descriptions and units and publishes
+separate query-guide, presentation-profile and source-collection namespaces.
+Static hardware inventory and component observations have different meanings.
+An empty dynamic provider probe does not invalidate another provider's declared
+collection schema.
+
+The model result token setting is a preview target. Mandatory execution and
+coverage metadata may use the actual remaining candidate window, while preserving
+the configured reserve. Results delivered in one tool batch share that window.
+Original rows and metadata remain intact under the scoped `result_ref`.
+
+Read omitted metadata without reacquiring a source:
+
+```cypher
+CALL topology.result($ref, {metadata:true}) YIELD row
+RETURN row.metadata.coverage AS coverage, row.metadata.issues AS issues
+```
+
+Project only the fields needed; returning the entire metadata record can exceed
+the preview again. This view has the same request-scope checks as retained rows
+and cannot be combined with `record_view` or `details`.
+
+Set `presentation.page_size` to request a first page, while retaining the complete
+selection for subsequent pages. A Cypher `LIMIT` limits the selection itself.
+Explicit `preserve_columns` also applies to named presentation profiles. Profiles
+declare aliases and optional fields; semantic selection and requested fields
+remain the model's responsibility.
+
+Source attribution follows projected fields and predicates. Passing a node alias
+through `WITH` does not read its unrelated inventory branches. Native transport
+failures, parser warnings, source freshness, query errors and search limits remain
+separate evidence axes.
+

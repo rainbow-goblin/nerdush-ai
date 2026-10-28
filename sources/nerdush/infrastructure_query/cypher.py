@@ -226,10 +226,21 @@ class CypherRequest:
         if name == "topology.result":
             if not 1 <= len(args) <= 2 or not isinstance(args[0], str):
                 raise QueryError("topology.result_requires_reference")
-            options = options_map(args[1] if len(args) == 2 else {}, {"record_view", "details"})
+            options = options_map(args[1] if len(args) == 2 else {}, {"record_view", "details", "metadata"})
             if any(type(value) is not bool for value in options.values()):
                 raise QueryError("invalid_result_view_options")
             result = service.result(args[0], scope=self.scope)
+            if options.get('metadata'):
+                if options.get('record_view') or options.get('details'):
+                    raise QueryError('metadata_view_cannot_select_record_or_group_details')
+                # The original envelope is still immutable and scope-bound.
+                # Project only requested metadata, with the same Cypher engine.
+                metadata = {key: value for key, value in result.items()
+                            if key not in {'rows', 'group_details', 'summaries'}}
+                return {'rows': [{'metadata': metadata}], 'columns': ['metadata'],
+                        'source_result_ref': args[0], 'query_complete': True,
+                        'execution_status': 'complete', 'availability': 'present',
+                        'coverage': {'objects': 'complete', 'fields': 'complete', 'predicates': 'complete'}}
             if options.get("details"):
                 result = result.get("group_details", {}).get("source")
                 if result is None:

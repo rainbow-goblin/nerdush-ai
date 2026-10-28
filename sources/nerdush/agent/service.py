@@ -528,6 +528,9 @@ class AgentService(E0Nodes):
                         retry_settings=self.resilience.retries,
                         tools=active_tools,
                         answer_schema=self.settings.interface_standard.answer_transport_model,
+                        search_round_limit=min(self.settings.max_tool_iterations,
+                                               max(0, self.settings.max_model_calls - 1)),
+                        runtime_messages=self.settings.e0_declaration.runtime_messages,
                     ),
                 ],
             )
@@ -913,10 +916,10 @@ class AgentService(E0Nodes):
                 return answer
             except GraphRecursionError:
                 failure_type = "tool_iteration_limit"
-                answer = operational_failure_answer(
-                    user_text,
-                    "tool_iteration_limit; partial evidence was retained",
-                )
+                from nerdush.tool_runtime import current_tool_state
+                runtime = current_tool_state()
+                answer = self.settings.e0.presentation.message_formats.label(
+                    'observations.search_limit', runtime.detected_language if runtime is not None else 'en')
                 record_final_response(
                     model="runtime",
                     connection="",

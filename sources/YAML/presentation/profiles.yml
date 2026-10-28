@@ -2,7 +2,7 @@ version: nerdush-presentation/v2
 source:
   workbook: nerdush-observed-tables-predicted.ods
   approved_on: '2026-10-26'
-  field_count: 696
+  field_count: 709
   original_placements: 248
   approved_predictions: 428
   importance_and_priority: Approved trial suggestions, not independently supplied user ratings.
@@ -49,6 +49,69 @@ guidance: 'Every displayed result declares a YAML profile. Choose the matching n
   Disk.type as Bus). Hidden canonical fields stay outside every user table, including details. No unselected fields
   become automatic disclosures. Avoid prose that repeats table values.'
 profiles:
+  monitoring_events:
+    labels:
+      ru: События мониторинга
+      en: Monitoring events
+    section: Мониторинг
+    example_context: События и восстановления из журнала мониторинга
+    source_table: FEEDBACK-20261027-EVENTS
+    preserve_columns: true
+    fields:
+      F0697:
+        binding_keys: [host, host_name, owner]
+        labels:
+          ru: Хост
+          en: Host
+        observed_label: Host
+        importance: high
+        priority: 1
+        placement: table
+        assessment: user_feedback
+        note: Первый столбец таблицы событий; сохранять рядом с сообщением.
+        column:
+          compact: true
+        role: owner
+      F0698:
+        binding_keys: [message, event_message, output, plugin_output]
+        labels:
+          ru: Сообщение
+          en: Message
+        observed_label: Event message
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_feedback
+        note: Главный текст события; максимум доступного места без повторения технического префикса журнала.
+        column:
+          compact: true
+      F0699:
+        binding_keys: [event_time, time]
+        labels:
+          ru: Время
+          en: Time
+        observed_label: Time
+        importance: medium
+        priority: 4
+        placement: on_request
+        assessment: user_feedback
+        note: Только по явному запросу времени; временное окно поиска само по себе не запрашивает столбец времени.
+        column:
+          compact: true
+          format: timestamp
+      F0700:
+        binding_keys: [check, service, service_description]
+        labels:
+          ru: Проверка
+          en: Check
+        observed_label: Check
+        importance: low
+        priority: 5
+        placement: on_request
+        assessment: user_feedback
+        note: Избыточный отдельный столбец в обычной таблице событий; добавлять только при явном запросе проверки.
+        column:
+          compact: true
   server_summary:
     labels:
       ru: CPU, ОС и память
@@ -189,6 +252,23 @@ profiles:
     example_context: node1 — физические сетевые адаптеры
     source_table: Q002-G01
     fields:
+      F0705:
+        labels:
+          ru: IPv4
+          en: IPv4
+        binding_keys:
+        - ipv4
+        - addresses
+        - ipv4_cidr
+        observed_label: IPv4
+        importance: high
+        priority: 5
+        placement: on_request
+        assessment: runtime_feedback
+        note: Requested scalar field retained by the shared presentation contract.
+        column:
+          compact: true
+          format: ipv4_cidr
       F0010:
         binding_keys: [interface, adapter]
         labels:
@@ -218,7 +298,7 @@ profiles:
           unit: mbit_per_second
           display_unit: compact_rate
       F0012:
-        binding_keys: [mtu]
+        binding_keys: ["mtu", "mtu_bytes"]
         labels:
           ru: MTU
           en: MTU
@@ -1025,7 +1105,25 @@ profiles:
     example_context: Модули памяти
     source_table: Q006-G01
     fields:
+      F0704:
+        labels:
+          ru: Модули
+          en: Modules
+        binding_keys:
+        - count
+        - module_count
+        observed_label: Modules
+        importance: high
+        priority: 3
+        placement: table
+        assessment: runtime_feedback
+        note: Requested scalar field retained by the shared presentation contract.
+        column:
+          compact: true
+          unit: count
+          format: integer
       F0070:
+        binding_keys: ["slot"]
         labels:
           ru: Слот
           en: Slot
@@ -1038,6 +1136,7 @@ profiles:
         column:
           compact: true
       F0071:
+        binding_keys: ["bank"]
         labels:
           ru: Банк / канал
           en: Bank
@@ -1050,6 +1149,7 @@ profiles:
         column:
           compact: true
       F0072:
+        binding_keys: ["size", "size_bytes", "capacity_bytes"]
         labels:
           ru: Объём
           en: Size
@@ -1062,6 +1162,7 @@ profiles:
         column:
           compact: true
       F0073:
+        binding_keys: ["type", "memory_type"]
         labels:
           ru: Тип
           en: Type
@@ -1074,6 +1175,7 @@ profiles:
         column:
           compact: true
       F0074:
+        binding_keys: ["vendor", "manufacturer"]
         labels:
           ru: Вендор
           en: Vendor
@@ -1086,6 +1188,7 @@ profiles:
         column:
           compact: true
       F0075:
+        binding_keys: ["part", "part_number"]
         labels:
           ru: Артикул
           en: Part
@@ -1098,6 +1201,7 @@ profiles:
         column:
           compact: true
       F0076:
+        binding_keys: ["serial"]
         labels:
           ru: Серия
           en: Serial
@@ -1464,7 +1568,7 @@ profiles:
         column:
           compact: true
       F0096:
-        binding_keys: [size, capacity]
+        binding_keys: ["size", "capacity", "size_bytes"]
         labels:
           ru: Ёмкость
           en: Size
@@ -1674,7 +1778,26 @@ profiles:
     example_context: node1 — файловые системы (инвентарный снимок)
     source_table: Q010-G01
     fields:
+      F0703:
+        labels:
+          ru: Объём
+          en: Capacity
+        binding_keys:
+        - capacity
+        - capacity_bytes
+        - size_bytes
+        observed_label: Capacity
+        importance: high
+        priority: 5
+        placement: on_request
+        assessment: runtime_feedback
+        note: Requested scalar field retained by the shared presentation contract.
+        column:
+          compact: true
+          unit: bytes
+          display_unit: GiB
       F0108:
+        binding_keys: ["mount"]
         labels:
           en: Mount
           ru: Точка монтирования
@@ -1691,6 +1814,7 @@ profiles:
         - Filesystem.key
         - SystemDisk.mount
       F0680:
+        binding_keys: ["filesystem", "filesystem_type"]
         labels:
           en: FS
           ru: ФС
@@ -1706,6 +1830,7 @@ profiles:
         - Filesystem.filesystem
         - SystemDisk.filesystem
       F0681:
+        binding_keys: ["locality"]
         labels:
           en: Local/Remote
           ru: Локальная/удалённая
@@ -1720,6 +1845,7 @@ profiles:
         sources:
         - Filesystem.locality
       F0682:
+        binding_keys: ["device", "backing_device"]
         labels:
           en: Device/Source
           ru: Устройство/источник
@@ -2402,7 +2528,40 @@ profiles:
     example_context: Интерфейсы и связи мостов/VLAN
     source_table: Q018-G02
     fields:
+      F0707:
+        labels:
+          ru: MTU
+          en: MTU
+        binding_keys:
+        - mtu
+        observed_label: MTU
+        importance: high
+        priority: 6
+        placement: on_request
+        assessment: runtime_feedback
+        note: Requested scalar field retained by the shared presentation contract.
+        column:
+          compact: true
+          format: integer
+      F0706:
+        labels:
+          ru: Скорость
+          en: Speed
+        binding_keys:
+        - speed
+        - speed_mbps
+        observed_label: Speed
+        importance: high
+        priority: 5
+        placement: on_request
+        assessment: runtime_feedback
+        note: Requested scalar field retained by the shared presentation contract.
+        column:
+          compact: true
+          unit: mbit_per_second
+          display_unit: compact_rate
       F0151:
+        binding_keys: ["owner", "host"]
         labels:
           ru: Владелец интерфейса
           en: Owner
@@ -2416,6 +2575,7 @@ profiles:
           compact: true
         role: owner
       F0152:
+        binding_keys: ["interface"]
         labels:
           ru: Интерфейс
           en: Interface
@@ -2428,6 +2588,7 @@ profiles:
         column:
           compact: true
       F0153:
+        binding_keys: ["kind", "type"]
         labels:
           ru: Тип
           en: Type
@@ -2440,6 +2601,7 @@ profiles:
         column:
           compact: true
       F0154:
+        binding_keys: ["bridge", "master"]
         labels:
           ru: Мост/master
           en: Bridge
@@ -2452,6 +2614,7 @@ profiles:
         column:
           compact: true
       F0155:
+        binding_keys: ["parent"]
         labels:
           ru: Родитель
           en: Parent
@@ -2464,6 +2627,7 @@ profiles:
         column:
           compact: true
       F0156:
+        binding_keys: ["members"]
         labels:
           ru: Участники
           en: Members
@@ -2476,6 +2640,7 @@ profiles:
         column:
           compact: true
       F0157:
+        binding_keys: ["vlan_id", "tag"]
         labels:
           ru: VLAN ID
           en: VLAN ID
@@ -2488,6 +2653,7 @@ profiles:
         column:
           compact: true
       F0158:
+        binding_keys: ["ipv4", "addresses", "ipv4_cidr"]
         labels:
           ru: IPv4
           en: IPv4
@@ -2501,6 +2667,7 @@ profiles:
           compact: true
           format: ipv4_cidr
       F0159:
+        binding_keys: ["lldp"]
         labels:
           ru: LLDP-наблюдение
           en: LLDP
@@ -3899,6 +4066,7 @@ profiles:
         column:
           compact: true
       F0256:
+        binding_keys: ["name", "engine"]
         labels:
           ru: Название
           en: Name
@@ -3911,6 +4079,7 @@ profiles:
         column:
           compact: true
       F0257:
+        binding_keys: ["slot"]
         labels:
           ru: slot
           en: Slot
@@ -3923,6 +4092,7 @@ profiles:
         column:
           compact: true
       F0258:
+        binding_keys: ["model"]
         labels:
           ru: model
           en: Model
@@ -3935,6 +4105,7 @@ profiles:
         column:
           compact: true
       F0259:
+        binding_keys: ["serial"]
         labels:
           ru: serial
           en: Serial
@@ -3947,6 +4118,7 @@ profiles:
         column:
           compact: true
       F0260:
+        binding_keys: ["role"]
         labels:
           ru: role
           en: Role
@@ -3959,6 +4131,7 @@ profiles:
         column:
           compact: true
       F0261:
+        binding_keys: ["status", "state"]
         labels:
           ru: status
           en: Status
@@ -3995,6 +4168,7 @@ profiles:
         column:
           compact: true
       F0264:
+        binding_keys: ["usable_ram_bytes"]
         labels:
           ru: usable memory, GiB
           en: Usable RAM
@@ -4007,6 +4181,7 @@ profiles:
         column:
           compact: true
       F0265:
+        binding_keys: ["ram", "reported_ram_bytes", "memory_bytes"]
         labels:
           ru: installed memory, GiB
           en: RAM
@@ -4019,6 +4194,7 @@ profiles:
         column:
           compact: true
       F0266:
+        binding_keys: ["uptime", "uptime_seconds"]
         labels:
           ru: uptime seconds
           en: Uptime
@@ -4983,7 +5159,24 @@ profiles:
     example_context: HAProxy — frontends и связи
     source_table: Q031-G01
     fields:
+      F0701:
+        labels:
+          ru: Порт
+          en: Port
+        binding_keys:
+        - port
+        - bind_port
+        observed_label: Port
+        importance: high
+        priority: 3
+        placement: table
+        assessment: runtime_feedback
+        note: Requested scalar field retained by the shared presentation contract.
+        column:
+          compact: true
+          format: integer
       F0336:
+        binding_keys: ["provider", "host"]
         labels:
           ru: pfSense
           en: pfSense
@@ -4997,6 +5190,7 @@ profiles:
           compact: true
         role: owner
       F0337:
+        binding_keys: ["frontend", "name"]
         labels:
           ru: Frontend
           en: Frontend
@@ -5009,6 +5203,7 @@ profiles:
         column:
           compact: true
       F0338:
+        binding_keys: ["mode"]
         labels:
           ru: Режим
           en: Mode
@@ -5021,6 +5216,7 @@ profiles:
         column:
           compact: true
       F0339:
+        binding_keys: ["bind_address", "listen"]
         labels:
           ru: Listener IPv4:порт
           en: Listen
@@ -5230,14 +5426,14 @@ profiles:
           compact: true
       F0696:
         labels:
-          ru: Клиенты
-          en: Clients
+          ru: Сети / узлы
+          en: Networks/hosts
         observed_label: Клиенты
         importance: high
         priority: 2
         placement: table
         assessment: user_request
-        note: Exact allowed client selectors from server export configuration.
+        note: Allowed networks and host selectors from export configuration, not connected NFS clients; preserve only source-reported prefixes.
         sources:
         - SemanticNfsExport.allowed_clients
         binding_keys:
@@ -5674,7 +5870,40 @@ profiles:
     example_context: qfx5110-02 — физические порты
     source_table: Q040-G01
     fields:
+      F0709:
+        labels:
+          ru: MTU
+          en: MTU
+        binding_keys:
+        - mtu
+        observed_label: MTU
+        importance: high
+        priority: 4
+        placement: on_request
+        assessment: runtime_feedback
+        note: Requested scalar field retained by the shared presentation contract.
+        column:
+          compact: true
+          format: integer
+      F0708:
+        labels:
+          ru: Скорость
+          en: Speed
+        binding_keys:
+        - speed
+        - speed_mbps
+        observed_label: Speed
+        importance: high
+        priority: 3
+        placement: table
+        assessment: runtime_feedback
+        note: Requested scalar field retained by the shared presentation contract.
+        column:
+          compact: true
+          unit: mbit_per_second
+          display_unit: compact_rate
       F0381:
+        binding_keys: ["port", "interface"]
         labels:
           ru: Порт
           en: Port
@@ -5687,6 +5916,7 @@ profiles:
         column:
           compact: true
       F0382:
+        binding_keys: ["state", "oper_status"]
         labels:
           ru: Состояние
           en: State
@@ -5699,6 +5929,7 @@ profiles:
         column:
           compact: true
       F0383:
+        binding_keys: ["admin", "admin_status"]
         labels:
           ru: Admin
           en: Admin
@@ -6420,6 +6651,7 @@ profiles:
     source_table: Q050-G01
     fields:
       F0431:
+        binding_keys: ["host", "owner"]
         labels:
           ru: Хост
           en: Host
@@ -6433,6 +6665,7 @@ profiles:
           compact: true
         role: owner
       F0432:
+        binding_keys: ["member", "member_id"]
         labels:
           ru: Участник VC
           en: Member
@@ -6445,6 +6678,7 @@ profiles:
         column:
           compact: true
       F0433:
+        binding_keys: ["model"]
         labels:
           ru: Модель
           en: Model
@@ -6457,6 +6691,7 @@ profiles:
         column:
           compact: true
       F0434:
+        binding_keys: ["serial"]
         labels:
           ru: Серия
           en: Serial
@@ -6469,6 +6704,7 @@ profiles:
         column:
           compact: true
       F0435:
+        binding_keys: ["role"]
         labels:
           ru: Роль
           en: Role
@@ -6481,6 +6717,7 @@ profiles:
         column:
           compact: true
       F0436:
+        binding_keys: ["priority"]
         labels:
           ru: Приоритет
           en: Priority
@@ -6493,6 +6730,7 @@ profiles:
         column:
           compact: true
       F0437:
+        binding_keys: ["status", "state"]
         labels:
           ru: Статус
           en: Status
@@ -7168,7 +7406,22 @@ profiles:
     example_context: CARP/VIP — 3 примера на устройство
     source_table: Q059-G01
     fields:
+      F0702:
+        labels:
+          ru: Интерфейс
+          en: Interface
+        binding_keys:
+        - interface
+        observed_label: Interface
+        importance: high
+        priority: 3
+        placement: table
+        assessment: runtime_feedback
+        note: Requested scalar field retained by the shared presentation contract.
+        column:
+          compact: true
       F0484:
+        binding_keys: ["provider", "host"]
         labels:
           ru: Узел
           en: Host
@@ -7182,6 +7435,7 @@ profiles:
           compact: true
         role: owner
       F0485:
+        binding_keys: ["address", "vip"]
         labels:
           ru: VIP
           en: VIP
@@ -7194,6 +7448,7 @@ profiles:
         column:
           compact: true
       F0486:
+        binding_keys: ["vhid"]
         labels:
           ru: VHID
           en: VHID
@@ -7206,6 +7461,7 @@ profiles:
         column:
           compact: true
       F0487:
+        binding_keys: ["advskew"]
         labels:
           ru: AdvSkew
           en: AdvSkew
@@ -9838,6 +10094,7 @@ profiles:
     source_table: Q081-G01
     fields:
       F0671:
+        binding_keys: ["host", "owner"]
         labels:
           ru: Хост
           en: Host
@@ -9851,6 +10108,7 @@ profiles:
           compact: true
         role: owner
       F0672:
+        binding_keys: ["vendor"]
         labels:
           ru: Вендор
           en: Vendor
@@ -9863,6 +10121,7 @@ profiles:
         column:
           compact: true
       F0673:
+        binding_keys: ["model"]
         labels:
           ru: Модель
           en: Model
@@ -9875,6 +10134,7 @@ profiles:
         column:
           compact: true
       F0674:
+        binding_keys: ["board", "board_model"]
         labels:
           ru: Плата
           en: Board
@@ -9887,6 +10147,7 @@ profiles:
         column:
           compact: true
       F0675:
+        binding_keys: ["bios", "bios_version"]
         labels:
           ru: Версия BIOS
           en: BIOS
@@ -9899,6 +10160,7 @@ profiles:
         column:
           compact: true
       F0676:
+        binding_keys: ["bios_date", "bios_release_date"]
         labels:
           ru: Дата BIOS
           en: BIOS date

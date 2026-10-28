@@ -313,7 +313,7 @@ async def test_source_of_joined_cpu_value_is_live_not_inventory(environment):
     } == {"livestatus"}
 
 
-async def test_unknown_filter_coverage_is_shown_when_the_query_executes_successfully(
+async def test_explicit_diagnostics_show_unknown_filters_when_query_executes_successfully(
     environment,
 ):
     service = environment[0]
@@ -325,13 +325,17 @@ async def test_unknown_filter_coverage_is_shown_when_the_query_executes_successf
     )
     assert result["query_complete"] is True
     assert result["observations"]["selection"]["unknown_filter_inputs"] == 1
+    settings = PresentationSettings()
+    settings.message_formats = settings.message_formats.model_copy(deep=True)
+    settings.message_formats.observation_display["show_source_diagnostics"] = True
     answer = render_answer(
         AnswerDraft(
             content=AnswerContent(),
-            presentation=Presentation(result_refs=[result["result_ref"]]),
+            presentation=Presentation(result_refs=[result["result_ref"]], purpose="diagnosis"),
         ),
         service,
         scope="turn",
+        settings=settings,
     )
     assert "Inputs whose filter could not be evaluated: 1" in answer
 

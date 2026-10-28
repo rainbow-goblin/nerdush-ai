@@ -1113,7 +1113,7 @@ class Executor:
                 advance(0, node, row, [node], [], set())
         return results
 
-    def projection(self, frames, data):
+    def projection(self, frames, data, *, materialize_nodes=True):
         """Group complete inputs, project, deduplicate, sort, then page explicitly."""
         projections, distinct, order, skip, limit, predicate = data
         has_aggregate = any(aggregated(expr) for expr, _ in projections)
@@ -1144,7 +1144,7 @@ class Executor:
                     value, evidence = self.measured(expr, source, group if has_aggregate else None)
                     if aggregated(expr) and self.unknown_operands > before:
                         self.aggregate_coverage.setdefault(label, {"unknown": 0})["unknown"] += self.unknown_operands - before
-                    if isinstance(value, Node):
+                    if isinstance(value, Node) and materialize_nodes:
                         evidence.append((value, ""))
                     values[label], reads[label] = value, evidence
                     if metadata := self.column_metadata(expr, source):
@@ -1238,7 +1238,9 @@ class Executor:
                                 next_frames.append(frame.bind(name, value, reads))
                     frames = next_frames
                 elif clause.kind in {"return", "with"}:
-                    frames = self.projection(frames, clause.data)
+                    # WITH passes node identity into the next stage. It does
+                    # not read every attribute or attach all sibling origins.
+                    frames = self.projection(frames, clause.data, materialize_nodes=clause.kind == 'return')
                 elif clause.kind == "call":
                     name, args, yields, predicate = clause.data
                     materialized = self.procedures.get(id(clause))

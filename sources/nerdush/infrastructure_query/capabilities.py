@@ -31,6 +31,32 @@ def document(service, schema):
         'functions': sorted(FUNCTIONS),
         'aggregates': sorted(AGGREGATES),
         'predicate_pushdown_enabled': getattr(service.settings, 'predicate_pushdown_enabled', False),
+        'discovery': discovery_index(service),
+    }
+
+
+def discovery_index(service):
+    """Keep registry namespaces explicit; equal names do not imply equal APIs."""
+    profiles = getattr(getattr(service, 'presentation', None), 'profile_catalog', None)
+    return {
+        'guides': {'kind': 'query_guide',
+                   'lookup': "CALL infrastructure.guide('<topic>') YIELD row RETURN row.catalog AS catalog",
+                   'entries': sorted(getattr(service.declaration, 'query_guides', {}))},
+        'presentation_profiles': {'kind': 'presentation_profile',
+            'lookup': "CALL infrastructure.schema('presentation.<profile_id>') YIELD row RETURN row.catalog AS catalog",
+            'entries': profiles.index() if profiles is not None else {}},
+        'collections': {'kind': 'source_collection',
+            'lookup': "CALL infrastructure.schema('<collection>') YIELD row RETURN row.catalog AS catalog",
+            'entries': {name: {source: {'enabled': service.enabled(source),
+                'requires_target': adapter.requires_target,
+                'description': spec.get('description', ''),
+                **{key: spec[key] for key in ('platforms', 'operation', 'backend') if key in spec}}
+                for source, adapter in service.adapters.items()
+                for collection, spec in getattr(adapter, 'collections', {}).items()
+                if collection == name and adapter.supports(name)}
+                for name in sorted({collection for adapter in service.adapters.values()
+                                    for collection in getattr(adapter, 'collections', {})
+                                    if adapter.supports(collection)})}},
     }
 
 
@@ -43,6 +69,10 @@ def compact_index(service, schema):
     fields = '\n'.join(kind + '(' + ','.join(name + ':' + field_type(kind, name)
         for name in sorted({*spec['fields'], 'key'})) + ')'
         for kind, spec in sorted(schema.kinds.items()))
+    meanings = {kind + '.' + name: {key: spec[key] for key in ('description', 'unit') if spec.get(key)}
+                for kind, definition in sorted(schema.kinds.items())
+                for name, spec in sorted(definition['fields'].items())
+                if spec.get('description') or spec.get('unit')}
     paths = '\n'.join(name + ': ' + '; '.join(owner + '->' + child +
         (' via ' + '.'.join(path) if path else '') for owner, path, child in entries)
         for name, entries in sorted(schema.relationships.items()))
@@ -50,15 +80,14 @@ def compact_index(service, schema):
         ('; row.catalog contains the catalogue' if spec.get('catalog') else '')
         for name, spec in procedure_document().items())
     address_policy = 'IPv4 + IPv6' if getattr(schema.schema, 'ipv6_enabled', True) else 'IPv4 only; ipv6=false (IPv6 processing disabled)'
-    profiles = getattr(getattr(service, 'presentation', None), 'profile_catalog', None)
-    display_index = ('\n' + json.dumps({'presentation_profiles': {
-        **{key: profile.labels.get('ru', profile.labels['en']) for key, profile in profiles.profiles.items()},
-        profiles.selection.custom_profile: profiles.custom_guidance}},
-        ensure_ascii=False, separators=(',', ':')) if profiles is not None else '')
+    display_index = '\nDISCOVERY NAMESPACES (use each entry only with its declared lookup):\n' + json.dumps(
+        discovery_index(service), ensure_ascii=False, separators=(',', ':'))
     inventory_scope = json.dumps(service.graph.schema.inventory_scope(), ensure_ascii=False, separators=(',', ':'))
     return ('ADDRESS POLICY: ' + address_policy + '\nRESIDENT INVENTORY SCOPE: ' + inventory_scope
         + '\nCALL SIGNATURES (one query per call; optional arguments end in ?):\n' + procedures
         + '\nTYPED RECORD FIELDS (map entries are lists; .key is owner-local, never global):\n' + fields
+        + '\nFIELD MEANINGS AND UNITS (from the active YAML schema):\n'
+        + json.dumps(meanings, ensure_ascii=False, separators=(',', ':'))
         + '\nDIRECTED RELATIONSHIPS (start->end):\n' + paths + '\nINSTALLED COLLECTOR COLLECTIONS: '
         + ', '.join(sorted({name for adapter in service.adapters.values()
                            for name in getattr(adapter, 'collections', {}) if adapter.supports(name)}))

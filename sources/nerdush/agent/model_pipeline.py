@@ -20,7 +20,7 @@ from nerdush.observability import (
 from nerdush.observability.llm_logging import model_call_context
 from nerdush.models.response_continuation import prepare_continuation_fallback
 from nerdush.models.reference_context import prepare_reference_base
-from nerdush.tool_runtime import current_tool_state, lookup_entry
+from nerdush.tool_runtime import current_tool_state, lookup_entry, model_readable
 
 from .budget_middleware import ModelInputBudgetExceeded, ModelInputBudgetMiddleware
 from .output_sanitization import sanitize_model_response
@@ -87,6 +87,49 @@ def _candidate_messages(
     else:
         rebuilt.insert(0, static_system_message)
     return rebuilt
+
+
+def _execution_messages(messages, *, answer_name, search_limit, runtime_messages):
+    """Describe executed work without choosing a query, source or final evidence."""
+    messages = [m for m in messages if m.additional_kwargs.get('nerdush_context') != 'query_execution']
+    rounds = sum(isinstance(m, AIMessage) and any(c.get('name') != answer_name for c in m.tool_calls)
+                 for m in messages)
+    state = current_tool_state()
+    exhausted = search_limit is not None and rounds >= search_limit
+    if state is not None:
+        exhausted = exhausted or state.model_tool_calls >= state.max_model_tool_calls
+    if not runtime_messages:
+        return messages, exhausted
+    selections = []
+    if state is not None:
+        for entry in state.entries.values():
+            if entry.name != 'query_infrastructure' or not model_readable(entry):
+                continue
+            try:
+                result = json.loads(entry.payload)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(result, dict):
+                continue
+            selections.append({
+                'evidence_id': entry.evidence_id, 'result_ref': result.get('result_ref'),
+                'columns': result.get('columns', []),
+                'total_rows': result.get('preview', {}).get('total_rows', result.get('total_rows')),
+                'execution_status': result.get('execution_status'), 'availability': result.get('availability'),
+                'coverage': {key: result.get('coverage', {}).get(key) for key in ('objects', 'fields', 'predicates')},
+                'freshness': result.get('freshness', {}).get('status'),
+                'issues': sorted({str(issue.get('code')) for issue in result.get('issues', [])}),
+                'cache_replays': sum(c.cache_hit for c in state.calls if c.key == entry.key),
+            })
+    if selections or exhausted:
+        data = {'search_rounds': rounds, 'search_round_limit': search_limit, 'search_complete': exhausted,
+                'results': selections}
+        text = runtime_messages['query_progress'].format(data=json.dumps(data, ensure_ascii=False))
+        if exhausted:
+            text += '\n' + runtime_messages['search_complete']
+        messages = [*messages, SystemMessage(content=text, additional_kwargs={
+            'derived_context': True, 'nerdush_context': 'query_execution'})]
+    return messages, exhausted
 
 
 def _fit_tool_messages(messages: list, budget: ModelInputBudgetMiddleware) -> list:
@@ -304,6 +347,8 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
         tools: list,
         answer_schema: type | None = None,
         retry_settings: RetrySettings | None = None,
+        search_round_limit: int | None = None,
+        runtime_messages: dict | None = None,
     ) -> None:
         super().__init__()
         if not candidates:
@@ -312,6 +357,8 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
         self.budget_settings = budget_settings
         self.retry_settings = retry_settings or RetrySettings(provider_max_attempts=1)
         self.answer_schema = answer_schema
+        self.search_round_limit = search_round_limit
+        self.runtime_messages = runtime_messages
     # Produce awrap model call for the agent's evidence workflow.
     async def awrap_model_call(
         self,
@@ -334,6 +381,9 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                 request.messages,
                 candidate.static_system_message,
             )
+            messages, search_complete = _execution_messages(messages,
+                answer_name=self.answer_schema.__name__ if self.answer_schema is not None else '',
+                search_limit=self.search_round_limit, runtime_messages=self.runtime_messages)
             messages = _fit_tool_messages(
                 messages, budget
             )
@@ -343,11 +393,11 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
             tool_state = current_tool_state()
             remaining = budget.remaining_tokens(messages)
             if tool_state is not None:
-                tool_state.model_input_available_tokens = min(
-                    self.budget_settings.max_model_tool_result_tokens,
-                    max(0, remaining - budget.settings.per_message_overhead_tokens),
-                )
-            final_only = remaining < self.budget_settings.tool_result_reserve_tokens
+                tool_state.model_input_available_tokens = max(0, remaining
+                    - budget.settings.per_message_overhead_tokens - self.budget_settings.tool_result_reserve_tokens)
+                tool_state.model_tool_result_target_tokens = self.budget_settings.max_model_tool_result_tokens
+                tool_state.model_input_used_tool_tokens = 0
+            final_only = search_complete or remaining < self.budget_settings.tool_result_reserve_tokens
             if final_only and self.answer_schema is None:
                 raise ModelInputBudgetExceeded("no reserved input space remains for another tool exchange")
             candidate_request = request.override(

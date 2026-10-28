@@ -43,8 +43,10 @@ def test_real_yaml_filesystem_recipe_excludes_snapshots_but_keeps_canonical_rows
     graph=snapshot(standard,settings,{'ansible_mounted_filesystems':rows})
     guide=yaml.safe_load((Path(__file__).parents[1]/'YAML/prompts/e0_contract.yml').read_text())['query_guides']['filesystem_query_patterns']
     query=guide.split('Mounted filesystem rows: ',1)[1].split('. Locality',1)[0]
-    limits=Topology2QuerySettings();schema=GraphSchema(default_catalogue().declaration)
-    statement=parse(query,limits);Validator(schema,{'host':'srv'},{}).validate(statement)
+    limits=Topology2QuerySettings()
+    schema=GraphSchema(default_catalogue().declaration)
+    statement=parse(query,limits)
+    Validator(schema,{'host':'srv'},{}).validate(statement)
     runner=Executor(GraphView(graph,schema,WorkBudget(limits)),{'host':'srv'})
     result=runner.result(runner.run(statement))['rows']
     assert len(result)==4 and '/snap' not in [row['mount'] for row in result]

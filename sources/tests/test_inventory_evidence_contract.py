@@ -157,11 +157,14 @@ def test_nested_matching_objects_preserve_the_selected_owner_row(settings):
     assert '(+' not in str(rendered)
 
 
-def test_primary_columns_keep_other_retained_fields_in_details(settings):
+def test_explicit_detail_columns_preserve_retained_serial_without_requery(settings):
     result={'rows':[{'host':'alpha','model':'model-a','serial':'complete-serial'}],
             'columns':['host','model','serial'],'query_complete':True}
     draft=settings.agent.interface_standard.answer_model.model_validate({'presentation':{
-        'kind':'table','result_refs':['r'],'columns':[{'key':'host','label':'Host'},{'key':'model','label':'Model'}]}})
+        'kind':'table','result_refs':['r'],'result_profiles':{'r':{'profile':'custom',
+            'reason':'Hardware summary with an explicitly selected serial disclosure',
+            'columns':[{'key':'host','label':'Host'},{'key':'model','label':'Model'}],
+            'details':[{'key':'serial','label':'Serial'}]}}}})
     reader=SimpleNamespace(result=lambda ref,scope:result)
     rendered=render_answer(draft,reader,scope='turn',settings=settings.agent.e0.presentation,
                            declaration=settings.agent.e0_declaration)

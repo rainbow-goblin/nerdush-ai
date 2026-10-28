@@ -16,8 +16,9 @@ from nerdush.telegram.paging import PendingReply
 from nerdush.topology2.schema import Declaration, SchemaError
 
 
-async def test_complete_inventory_has_compact_notices_from_all_78_rows(runtime):
+async def test_explicit_field_coverage_uses_all_78_retained_rows(runtime):
     agent, model, _ = fleet(runtime)
+    agent.settings.e0.presentation.message_formats.table_rendering.field_coverage = "always"
     agent.nlp_router = SimpleNamespace(detect_language=lambda _: ("ru", 1.0),
         route=AsyncMock(return_value=SimpleNamespace(as_dict=dict)))
     for index, host in enumerate(agent.topology2.snapshot.hosts.values()):
