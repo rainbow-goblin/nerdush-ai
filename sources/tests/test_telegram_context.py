@@ -118,13 +118,13 @@ async def test_separate_network_results_keep_context_through_table_blocks_and_ba
     assert headings == ['node1', 'Network adapters', 'Routes', 'DNS', 'LLDP']
     tables = [block for packet in sent for block in packet['blocks'] if block['type'] == 'table']
     assert len(tables) == 4
-    assert [cell['text'] for cell in tables[0]['cells'][0]] == ['Interface', 'IPv4/CIDR', 'Speed', 'MTU', 'Driver']
+    assert [cell['text'] for cell in tables[0]['cells'][0]] == ['Interface', 'IPv4/CIDR', 'Speed', 'MAC', 'MTU']
     assert tables[0]['cells'][1][1]['text'] == '192.0.2.0/24\n198.51.100.0/24'
     assert tables[0]['cells'][1][2]['text'] == '10G'
     sections = [block for packet in sent for block in packet['blocks'] if block['type'] == 'details']
     assert all('eno' in block['summary'] and 'node1' in block['summary'] for block in sections)
     assert len(sections) == 3
-    assert all([cell['text'] for cell in block['blocks'][0]['cells'][0]] == ['MAC'] for block in sections)
+    assert all([cell['text'] for cell in block['blocks'][0]['cells'][0]] == ['Driver'] for block in sections)
     assert pending.shown == 7 and pending.complete
     assert all(not button.callback_data.endswith(':info') for row in message.reply_text.await_args.kwargs['reply_markup'].inline_keyboard for button in row)
     bot.do_api_request.reset_mock()

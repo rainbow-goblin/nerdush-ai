@@ -56,7 +56,7 @@ def test_relative_catalog_is_shared_by_answer_and_transport(tmp_path, monkeypatc
     for item in (root / "YAML").iterdir():
         if item.name != "presentation":
             (tmp_path / "YAML" / item.name).symlink_to(item, target_is_directory=item.is_dir())
-    for name in ("answers.yml", "progress.yml"):
+    for name in ("answers.yml", "progress.yml", "profiles.yml"):
         (tmp_path / "YAML/presentation" / name).symlink_to(root / "YAML/presentation" / name)
     policy = default_message_formats().model_dump()
     policy["monitoring"]["columns"] = ["host", "details", "age", "state"]

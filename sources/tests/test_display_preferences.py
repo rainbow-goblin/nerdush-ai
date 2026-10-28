@@ -140,8 +140,9 @@ async def test_declared_network_compact_columns_apply_only_when_full_table_is_to
     draft = agent.standard.decode_answer_transport(agent.standard.encode_answer_transport(draft.model_dump()))
     answer = render_answer(draft, graph, scope="network-display", settings=agent.settings.e0.presentation,
                            declaration=agent.settings.e0_declaration, language="en")
-    assert answer.tables[0].compact_columns == (0, 1, 2, 4)
-    for width, expected in ((64, (0, 1, 2, 4)), (160, tuple(range(6)))):
+    # The active YAML keeps MAC and MTU primary in the compact view.
+    assert answer.tables[0].compact_columns == (0, 1, 2, 3, 4)
+    for width, expected in ((64, (0, 1, 2, 3, 4)), (160, tuple(range(6)))):
         pending = PendingReply.parse(answer, chunk_size=3900, page_rows=10, width_chars=width,
                                      formats=agent.settings.e0.presentation.message_formats)
         unit = next(unit for unit in pending.units if unit.row is not None)
@@ -150,7 +151,7 @@ async def test_declared_network_compact_columns_apply_only_when_full_table_is_to
         assert "192.168.55.250/22" in rendered
         assert "9000" in rendered
         if width == 64:
-            assert "d8:5e:d3:44:ae:8c" not in rendered and "ixgbe" not in rendered
+            assert "d8:5e:d3:44:ae:8c" in rendered and "ixgbe" not in rendered
         else:
             assert "d8:5e:d3:44:ae:8c" in rendered and "ixgbe" in rendered
     assert graph.result(result["result_ref"], scope="network-display") == original

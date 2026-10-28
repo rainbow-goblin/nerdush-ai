@@ -1128,7 +1128,8 @@ def render_answer(
             if reference not in presentation.result_refs:
                 notice_columns = [fact.model_copy(update={"key": fact.key.removeprefix("rows.0.")})
                                   for fact in draft.content.facts if fact.result_ref == reference]
-            notes = _coverage_summary(result, values, notice_columns, details=presentation.purpose == "diagnosis")
+            notes = _coverage_summary(result, values, notice_columns,
+                                      details=presentation.purpose in {"diagnosis", "details"})
             if not notes and result.get("issues"):
                 notes = [values.text[1]]
             if notes:
