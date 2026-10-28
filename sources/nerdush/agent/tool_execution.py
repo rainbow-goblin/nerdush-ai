@@ -84,11 +84,7 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
     target = min(available, state.model_tool_result_target_tokens or available)
 
     def account(delivered):
-        from .budget_middleware import ModelInputBudgetExceeded
-
         cost = estimate_tokens(delivered, chars_per_token=ratio) + 32
-        if cost > available:
-            raise ModelInputBudgetExceeded('remaining input budget cannot fit the tool result contract')
         state.model_input_used_tool_tokens += cost
         return delivered
 
