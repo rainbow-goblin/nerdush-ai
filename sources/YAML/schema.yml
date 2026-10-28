@@ -1956,7 +1956,7 @@ kinds:
         default: {}
       environment:
         type: list[EnvironmentObservation]
-        description: Environmental observations at collection time.
+        description: Component status observations at collection time, including Juniper power supplies, fans, airflow and temperature; use EnvironmentObservation fields for health, preserving unknown numeric measurements.
       alarms:
         type: list[DeviceAlarm]
         description: Alarms observed at collection time; an empty successful list means none then.

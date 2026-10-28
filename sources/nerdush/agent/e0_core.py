@@ -393,6 +393,11 @@ class E0Nodes:
         )
         standard = self.settings.e0_declaration.standard
         draft, selected, completion_status = None, None, "failed"
+        # LangChain middleware adds graph nodes around each model/tool turn.
+        # Search is bounded by the middleware's semantic-free round budget;
+        # the graph guard must also leave room for terminal schema processing.
+        graph_nodes = len(agent.get_graph().nodes)
+        recursion_limit = (self.settings.max_model_calls + 1) * max(2, graph_nodes)
 
         for repair in range(self.settings.e0.max_draft_repairs + 1):
             components = self._execution_prompt_components(state) + state["response_plan"].get("prompt_components", [])
@@ -400,7 +405,7 @@ class E0Nodes:
                 with prompt_component_context(components):
                     result = await agent.ainvoke(
                         {"messages": messages},
-                        config={"recursion_limit": self.settings.max_tool_iterations * 2 + 2},
+                        config={"recursion_limit": recursion_limit},
                         context=await self._runtime_context(state["thread_id"]),
                     )
                 messages = result["messages"]

@@ -1068,7 +1068,7 @@ def render_answer(
                 blocks.append(values.table_title)
             first_policy = len(values.table_policies)
             row_presentation = (presentation.model_copy(update={"kind": settings.profile_catalog.selection.kind,
-                "preserve_columns": resolved_profile.preserve_columns})
+                "preserve_columns": resolved_profile.preserve_columns or presentation.preserve_columns})
                 if resolved_profile is not None else presentation)
             blocks.append(_render_rows(rows, columns, row_presentation, values))
             nested = [table for policy in values.table_policies[first_policy:]
@@ -1151,7 +1151,7 @@ def render_answer(
         blocks.append(values.text[2])
     return RenderedAnswer(
         values.formats.separators["block"].join(block for block in blocks if block).strip(),
-        tables=values.table_policies, delivery=presentation.delivery,
+        tables=values.table_policies, delivery=presentation.delivery, page_size=presentation.page_size,
         observation_contexts=observation_contexts, observation_notes=emitted_observation_notes,
         result_refs=selected_refs, presentation=presentation.model_dump(),
     )

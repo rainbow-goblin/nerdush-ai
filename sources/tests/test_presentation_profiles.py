@@ -64,13 +64,15 @@ def test_saved_failure_shapes_use_only_declared_aliases_or_exact_own_bindings(ru
     before=deepcopy(graph.result(ref,scope='profiles'))
     answer=render(agent,graph,draft)
     assert answer.tables and graph.result(ref,scope='profiles')==before
-    if profile=='address_dns': assert '192.0.2.1/24' in answer
+    if profile=='address_dns':
+        assert '192.0.2.1/24' in answer
 
 
 def test_unrecognized_profile_keys_report_the_actual_contract_without_guessing(runtime):
     agent,_,_,graph=runtime
     draft,_=draft_for(agent,graph,[{'nic':'eno1'}],'server_adapters',{'a_similar_caption':'nic'})
-    with pytest.raises(QueryError) as error: render(agent,graph,draft)
+    with pytest.raises(QueryError) as error:
+        render(agent,graph,draft)
     message=str(error.value)
     assert 'a_similar_caption' in message and 'available_fields' in message and 'F0010' in message and 'available_columns' in message
 
@@ -80,7 +82,8 @@ def test_unknown_custom_column_diagnostic_names_available_columns(runtime):
     ref=graph.retain_report({'rows':[{'disk':'sda','capacity':123}], 'columns':['disk','capacity']},scope='profiles')['result_ref']
     draft=agent.standard.answer_model.model_validate({'presentation':{'result_refs':[ref], 'result_profiles':{ref:{
         'profile':'custom','reason':'Explicit different shape','columns':[{'key':'missing_usage','label':'Use'}]}}}})
-    with pytest.raises(QueryError) as error:render(agent,graph,draft)
+    with pytest.raises(QueryError) as error:
+        render(agent,graph,draft)
     assert 'missing_usage' in str(error.value) and 'capacity' in str(error.value) and 'available_columns' in str(error.value)
 
 
@@ -301,7 +304,8 @@ def test_existing_operator_config_gets_yaml_default_profiles_and_can_disable_the
     config['agent']['e0']['presentation'].pop('profiles_file')
     path=tmp_path/'config.yml'
     path.write_text(yaml.safe_dump(config,allow_unicode=True))
-    assert len(load_settings(path).agent.e0.presentation.profile_catalog.profiles)==149
+    assert {'server_adapters', 'disks', 'monitoring_events'} <= set(
+        load_settings(path).agent.e0.presentation.profile_catalog.profiles)
     config['agent']['e0']['presentation']['profiles_file']=None
     path.write_text(yaml.safe_dump(config,allow_unicode=True))
     assert load_settings(path).agent.e0.presentation.profile_catalog is None

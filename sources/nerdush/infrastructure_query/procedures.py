@@ -26,7 +26,7 @@ PROCEDURES = {
     "infrastructure.metrics": {"arguments": ["metric_ids", "options?"], "min_arguments": 1, "max_arguments": 2,
         "description": "Numeric metrics per requested host/component."},
     "topology.result": {"arguments": ["result_ref", "options?"], "min_arguments": 1, "max_arguments": 2,
-        "description": "Complete retained selection in this scope; no acquisition."},
+        "description": "Complete retained selection in this scope; no acquisition. Options: record_view, details, or metadata for row.metadata projections."},
 }
 
 

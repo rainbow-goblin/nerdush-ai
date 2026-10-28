@@ -62,6 +62,7 @@ class RenderedAnswer(str):
         *,
         tables=(),
         delivery="page",
+        page_size=None,
         observation_contexts=(),
         observation_notes=(),
         result_refs=(),
@@ -70,6 +71,7 @@ class RenderedAnswer(str):
         instance = super().__new__(cls, text)
         instance.tables = tuple(tables)
         instance.delivery = delivery
+        instance.page_size = page_size
         instance.observation_contexts = tuple(observation_contexts)
         instance.observation_notes = tuple(observation_notes)
         instance.result_refs = tuple(result_refs)

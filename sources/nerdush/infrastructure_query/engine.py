@@ -110,7 +110,7 @@ class InfrastructureQueryService:
         sources = [{"name": name, "registered": name in self.adapters, "enabled": self.enabled(name)}
                    for name in self.priority]
         catalog = self.graph.schema.document()
-        attempts, problems = [], []
+        attempts, problems, empty_dynamic_sources = [], [], []
         if request.schema_scope:
             target = request.schema_scope
             if target == "presentation" or target.startswith("presentation."):
@@ -140,18 +140,27 @@ class InfrastructureQueryService:
                             kind, _ = self.graph.schema.traversal(target.split("."))
                             declared = self.graph.schema.kinds[kind]["fields"]
                         if not declared:
-                            problems.append(issue(name, "collection_fields_unavailable",
+                            missing = issue(name, "collection_fields_unavailable",
                                 f"No declared fields returned for collection {target}",
-                                stage="discover", collection=target))
+                                stage="discover", collection=target)
+                            # A dynamically probed native table may not belong to
+                            # this provider at all. It cannot invalidate a schema
+                            # declared by another installed collector.
+                            if hasattr(adapter, 'capability') and target not in getattr(adapter, 'collections', {}):
+                                empty_dynamic_sources.append(missing)
+                            else:
+                                problems.append(missing)
                             continue
                         fields[name] = declared
                     except (ValueError, OSError, QueryError) as exc:
                         problems.append(issue(name, "schema_discovery_failed", str(exc), stage="discover"))
                 if not fields:
+                    problems.extend(empty_dynamic_sources)
                     if not problems:
                         problems.append(issue("query", "unknown_collection", target, stage="discover"))
                     return self._failure(*problems, attempts=attempts)
-                catalog = {"collection": target, "fields_by_source": fields}
+                catalog = {"collection": target, "fields_by_source": fields,
+                           "not_applicable_sources": [item['source'] for item in empty_dynamic_sources]}
                 catalog["logical_fields"] = self._logical_fields(target)
         catalog["collector_collections"] = sorted({collection for adapter in self.adapters.values()
             for collection in getattr(adapter, "collections", {})})

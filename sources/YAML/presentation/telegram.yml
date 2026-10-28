@@ -498,6 +498,12 @@ labels:
     he: לא ניתן היה לשחזר תשובה שימושית מתגובת המודל.
     es: No se pudo recuperar una respuesta útil de la respuesta del modelo.
     pt: Não foi possível recuperar uma resposta útil da resposta do modelo.
+  observations.search_limit:
+    en: The query search reached its execution limit before a final answer was formed. Source availability was not established by this limit.
+    ru: Поиск данных достиг лимита выполнения до формирования итогового ответа. Этот лимит не означает недоступность источника.
+    he: חיפוש הנתונים הגיע למגבלת הביצוע לפני יצירת תשובה סופית. המגבלה אינה מעידה על אי־זמינות מקור.
+    es: La búsqueda de datos alcanzó su límite de ejecución antes de formar una respuesta final. El límite no demuestra que la fuente no esté disponible.
+    pt: A busca de dados atingiu o limite de execução antes de formar uma resposta final. O limite não demonstra indisponibilidade da fonte.
   observations.result_reference_unavailable:
     en: 'Selected result {reference} has expired or is unavailable; the explanation is preserved.'
     ru: 'Выбранный результат {reference} истёк или недоступен; пояснение сохранено.'

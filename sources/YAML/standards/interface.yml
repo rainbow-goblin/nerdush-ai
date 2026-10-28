@@ -482,6 +482,11 @@ schemas:
         enum: delivery
         default: answer.presentation.delivery
         description: Use the configured default unless the user's request calls for a different delivery. Selection scope and output length are separate; all hosts does not necessarily mean all rows in one delivery.
+      page_size:
+        type: integer
+        nullable: true
+        ge: 1
+        description: Explicit number of rows per presentation page when requested; null uses the configured page size. It does not limit the retained query selection. Combine delivery=page with a complete result_ref and stable row order.
       preserve_columns:
         type: boolean
         default: answer.presentation.preserve_columns

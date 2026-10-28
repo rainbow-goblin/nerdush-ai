@@ -618,7 +618,7 @@ class PendingReply:
             units=units,
             language=language or response_language(text),
             chunk_size=chunk_size,
-            page_rows=page_rows,
+            page_rows=getattr(text, "page_size", None) or page_rows,
             width_chars=width_chars,
             cell_max_chars=cell_max_chars,
             formats=formats or default_message_formats(),

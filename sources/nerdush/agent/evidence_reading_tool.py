@@ -90,7 +90,7 @@ def register_evidence_reading_tools(
             pending_count = 0
             blocked = False
             unknown: list[str] = []
-            available = getattr(state, "model_input_available_tokens", None)
+            available = state.model_input_remaining_tokens
             ratio = getattr(state, "chars_per_token", 3.0)
             part_tokens = getattr(state, "evidence_part_tokens", 4_096)
             for requested_ref in requested:

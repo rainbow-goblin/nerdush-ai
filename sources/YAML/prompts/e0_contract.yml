@@ -11,6 +11,10 @@ prompt:
       error, not proof of graph unavailability.
     - Discover context-specific display choices with CALL infrastructure.schema('presentation') YIELD row RETURN row.catalog.
       Read one full profile with infrastructure.schema('presentation.<id>'). These are YAML layouts, not source filters.
+    - The discovery namespaces distinguish query guides, source collections and presentation profiles. Use each name
+      with its declared lookup. Read field meanings to distinguish inventory descriptions from component state and
+      numeric readings. Consult component_states for unfamiliar component health, optional_match_scope for optional
+      enrichment and selection_and_paging for a requested first page. Do not reacquire complete results to display them.
 tools:
   resolve_dns:
     description: 'Resolve DNS names or IPs through the DNS servers explicitly selected by config.yml. forward reads
@@ -53,6 +57,9 @@ tools:
       preview while its full catalog is returned separately or retained. Read the catalogue/selected subfields before
       concluding that fields are undeclared. Catalogues are ordinary maps; use keys(map) and explicit key/property access,
       not UNWIND map as if it were a typed graph collection.
+      CALL topology.result($ref,{metadata:true}) YIELD row exposes row.metadata for selective inspection of retained
+      issues, coverage, observations or catalogue fields without another source read. Project only needed fields or
+      UNWIND a named metadata list. A reduced metadata preview does not remove the original evidence.
 
       EXECUTION: MATCH/OPTIONAL MATCH, WHERE, WITH/RETURN, UNWIND, CALL subqueries, UNION, ordering/pagination, aggregates,
       list/map expressions and supported read-only functions execute over full selections. CALL infrastructure.functions()
@@ -158,6 +165,19 @@ tools:
       include_answer:
         description: Include the search provider's short answer.
 runtime_messages:
+  query_progress: |-
+    CURRENT QUERY EXECUTION (runtime metadata, not new infrastructure observations)
+    {data}
+    Compare the task with these retained results. execution_status and coverage describe acquisition and selection;
+    total_rows is the retained cardinality, not the visible preview size. A partial preview does not require another
+    acquisition. Reuse a suitable result_ref for display. Read only missing fields or evidence needed for a decision.
+    A cache replay or unchanged query adds no new evidence. Profile discovery and binding repair do not require
+    repeating a successful data query. Choose the evidence and final claims yourself; this ledger never selects them.
+  search_complete: |-
+    The configured search phase is complete. Data tools are no longer available in this call.
+    Produce the final structured answer using suitable retained evidence. State specific gaps if required fields
+    were not obtained. A search limit does not establish that any source is unavailable. Do not invent readings,
+    relabel unrelated records, or automatically select the latest result. Preserve the user's requested scope.
   conversation_context: |-
     [Dynamic conversation state]
     {data}
@@ -205,6 +225,30 @@ runtime_messages:
     Choose suitable evidence using the question and conversation. Unselected ready queries do not impose target, metric
     or presentation requirements. Call a data tool only when needed evidence is missing.'
 query_guides:
+  component_states: |-
+    Distinguish static component inventory from reported status and numeric measurements using YAML field meanings.
+    Hardware.power_supplies and Hardware.fans are inventory description lists, not health measurements. Juniper
+    component status is retained in Hardware.environment / EnvironmentObservation (name, category, status, comment,
+    temperature_celsius). Read those canonical observations before requesting a remote raw response. Keep PSU airflow
+    observations distinct from physical PSU identity, and do not interpret an airflow comment as electrical power.
+    Example retained environment: MATCH (h:Host)-[:HAS_HARDWARE]->(hw:Hardware) WHERE h.name IN $hosts
+    UNWIND hw.environment AS e RETURN h.name AS host,e.name AS component,e.category AS category,e.status AS status,
+    e.comment AS comment,e.temperature_celsius AS temperature_celsius ORDER BY host,component
+    For an explicitly fresh source observation, discover junos_environment and its declared source, then read it
+    through infrastructure.collection with a finite hosts selection. Preserve its source time and unknown readings.
+    Query guides, source collections and presentation profiles are separate namespaces in the discovery index.
+  selection_and_paging: |-
+    Separate the logical selection from delivery pagination. A request to start with N rows normally asks for a
+    presentation page of the full selection, not a Cypher LIMIT N. Retain the complete result_ref in stable order;
+    select delivery=page and the requested page_size. The renderer retains its cursor and serves next N from that
+    same selection. Use a query LIMIT only when the requested logical result itself is limited (for example top N).
+    Null and explicitly empty lists have different meanings. Preserve both and use coverage to explain unknowns.
+  optional_match_scope: |-
+    Filter the requested main population before OPTIONAL MATCH. Its WHERE belongs to that optional match and does
+    not remove unmatched input rows. Optional enrichment must preserve the selected owners, not widen the population.
+    Example board/BIOS comparison: MATCH (h:Host)-[:HAS_HARDWARE]->(hw:Hardware)-[:HAS_SERVER]->(s:Server)
+    WHERE h.name IN $hosts OPTIONAL MATCH (s)-[:HAS_BOARD]->(b:Board) OPTIONAL MATCH (s)-[:HAS_BIOS]->(bios:Bios)
+    RETURN h.name AS host,b.model AS board_model,bios.version AS bios_version,bios.date AS bios_release_date ORDER BY host
   retained_inventory_scope: |-
     Inspect inventory_scope.excluded_source_roots in topology.schema/catalog or infrastructure.capabilities.
     The compact capability index includes the same scope generated from the active YAML schema, not from observed
@@ -228,16 +272,37 @@ query_guides:
     and repeated current-state snapshots. State codes 2/3 mean CRITICAL/UNKNOWN for service alerts, 0 means recovery/OK;
     state codes alone across all log classes do not select a transition. Apply HARD/SOFT only when requested.
     Example for alerts: CALL infrastructure.collection('log',{freshness:'live',time_range:'6h',
-    columns:['time','host_name','service_description','type','class','state','state_type','message']}) YIELD row
+    columns:['time','host_name','service_description','type','class','state','state_type','plugin_output','message']}) YIELD row
     WHERE row.type='SERVICE ALERT' AND row.state IN [2,3]
     RETURN row.time AS event_time,row.host_name AS host,row.service_description AS check,row.state AS state,
-    row.state_type AS state_type,row.message AS message ORDER BY event_time
+    row.state_type AS state_type,CASE WHEN coalesce(row.plugin_output,'')<>'' THEN row.plugin_output ELSE row.message END AS message,
+    row.message AS raw_event ORDER BY event_time
     For recovery events use the same declared source/window and SERVICE ALERT with state=0. Do not substitute current
     OK services for historical recoveries. A schema/argument error is not evidence that the source is disabled.
     Verify the actual checkmk enabled state and source result before explaining a source failure. Only a complete
     successful event selection can support no matching events in that window. Preserve partial-history limitations.
+    Presentation uses the monitoring_events YAML profile: Host and Message are the first two primary columns, in
+    that order. Time and Check are on_request and follow those primary columns when explicitly requested. A six-hour
+    selection window does not by itself request a Time column. Retain event time and check identity for ordering,
+    evidence and later analysis even when they are not displayed. Keep distinct events; do not deduplicate rows merely
+    because their visible Host/Message values match. Requested timing still uses the original event time.
+    Prefer the log event's declared plugin_output for the readable event payload when present, not the complete
+    raw message line with an epoch timestamp, SERVICE ALERT prefix, repeated host and check fields. Do not use a
+    current_service_* output as historical event text. Keep raw_event retained for explicit raw-log requests; it is
+    not automatic Details. The model preserves any service context needed to understand the event. No transport code
+    parses log prose, removes arbitrary substrings or infers a semantic summary.
   monitoring_populations: |-
     Current monitoring hosts/services, registered topology Hosts and MonitoringTargets are different populations.
+    Query current host state from the native hosts collection, not from a service-problem feed. Discover the native
+    hosts/services schema before choosing state_type, active_checks_enabled, accept_passive_checks, acknowledged,
+    scheduled_downtime_depth, last_check or downtime detail fields. A narrower problems projection does not establish
+    that those native fields are unavailable. Keep disabled active checks and acceptance of passive results separate.
+    Example service state-type counts: CALL infrastructure.collection('services',{freshness:'live',
+    columns:['host_name','description','state','state_type']}) YIELD row WHERE row.state<>0
+    RETURN row.state_type AS state_type,row.state AS state,count(*) AS checks ORDER BY state_type,state
+    Use the source's declared state-type meaning; severity and HARD/SOFT are different dimensions. Inspect the actual
+    shape of downtime/acknowledgement detail collections before selecting their members. Preserve not-yet-checked,
+    unknown and actual check timestamps separately; do not interpret missing timestamps as current observations.
     For monitoring targets without registered assets start from MonitoringTarget, not the previous VM/placement list:
     MATCH (t:MonitoringTarget) RETURN t.name AS host,t.object_role AS role,t.reported_checkmk_address AS address,
     t.platform AS platform ORDER BY role,host
@@ -247,6 +312,15 @@ query_guides:
     Likewise, to count VMs with and without a placement, start from all qualifying Host VMs and use OPTIONAL MATCH
     to their placement evidence. Existing placement rows cannot reveal VMs without that relationship. Keep each count
     and its source-linked facts tied to the same selection; do not reuse a two-row unrelated aggregate for fleet totals.
+  source_availability: |-
+    Determine current connection failures from applicable source results and their structured availability, issue
+    codes, acquisition stage and observation time. A failed Cypher expression, absent inventory field, parser warning
+    or inventory warning is not a transport failure. A Check_MK WARN state does not establish that the agent connection
+    failed when its transport reports Success. Keep transport failures and parser/inventory warnings in separate
+    selections when both are requested. A historical TLS event is not proof of a current connection failure.
+    Collection schemas describe fields_by_source; an empty dynamic probe for another provider does not invalidate
+    the provider that declares this collection. Scope source diagnostics to the selected fields and predicates.
+    Execution/search limits and result-preview limits are runtime constraints, not observations of source availability.
   presentation_profiles: 'Layouts are YAML display declarations, not data filters. Use the compact presentation_profiles
     index, then read only the profile needed for this answer:
 

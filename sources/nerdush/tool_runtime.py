@@ -90,12 +90,20 @@ class ToolRequestState:
     evidence_data_paths: tuple[str, ...] = ()
     evidence_sections: tuple[str, ...] = ()
     model_input_available_tokens: int | None = None
+    model_tool_result_target_tokens: int | None = None
+    model_input_used_tool_tokens: int = 0
     evidence_part_tokens: int = 4096
     chars_per_token: float = 3.0
     enabled_collector_sources: frozenset[str] | None = None
     interface_standard: Any = None
     tool_cache: Any = None
     cache_locks: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def model_input_remaining_tokens(self) -> int | None:
+        if self.model_input_available_tokens is None:
+            return None
+        return max(0, self.model_input_available_tokens - self.model_input_used_tool_tokens)
 
 
 _current_state: ContextVar[ToolRequestState | None] = ContextVar(
