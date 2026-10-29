@@ -24,6 +24,14 @@ class OutboxJob:
     payload: dict[str, object]
 
 
+class PersistenceJobDeferred(RuntimeError):
+    """A durable dependency is pending; this is not a failed job attempt."""
+
+
+class PersistenceLeaseLost(RuntimeError):
+    """Ownership is no longer proven; retain the job for another owner."""
+
+
 class PersistenceOutbox:
     async def acquire_job_lease(self, job_id: str, token: str, *, seconds: int) -> bool:
         """Serialize duplicate deliveries, not merely already-completed jobs."""
@@ -39,8 +47,9 @@ class PersistenceOutbox:
         key = self._done_key(job_id) + ":lease"
         script = """
         if redis.call('get', KEYS[1]) ~= ARGV[1] then return 0 end
+        local claimed = redis.call('xclaim', KEYS[2], ARGV[3], ARGV[4], 0, ARGV[5], 'JUSTID')
+        if #claimed == 0 then return 0 end
         redis.call('expire', KEYS[1], ARGV[2])
-        redis.call('xclaim', KEYS[2], ARGV[3], ARGV[4], 0, ARGV[5], 'JUSTID')
         return 1
         """
         return bool(
@@ -124,13 +133,32 @@ class PersistenceOutbox:
         return bool(await self.redis.exists(self._done_key(job_id)))
 
     # Produce complete for conversation persistence.
-    async def complete(self, stream_id: str, job_id: str) -> None:
+    async def complete(
+        self, stream_id: str, job_id: str, *, token: str | None = None
+    ) -> bool:
+        if token is not None:
+            # Checking ownership and acknowledging must be one Redis operation.
+            # A handler may finish after expiration, cancellation or takeover.
+            script = """
+            if redis.call('get', KEYS[4]) ~= ARGV[1] then return 0 end
+            redis.call('xack', KEYS[2], ARGV[3], ARGV[4])
+            redis.call('set', KEYS[1], '1', 'EX', ARGV[2])
+            redis.call('xdel', KEYS[2], ARGV[4])
+            redis.call('hdel', KEYS[3], ARGV[5])
+            return 1
+            """
+            return bool(await self.redis.eval(
+                script, 4, self._done_key(job_id), self.STREAM_KEY,
+                self.ATTEMPTS_KEY, self._done_key(job_id) + ":lease",
+                token, self.done_ttl_seconds, self.GROUP, stream_id, job_id,
+            ))
         async with self.redis.pipeline(transaction=True) as pipeline:
             pipeline.set(self._done_key(job_id), "1", ex=self.done_ttl_seconds)
             pipeline.xack(self.STREAM_KEY, self.GROUP, stream_id)
             pipeline.xdel(self.STREAM_KEY, stream_id)
             pipeline.hdel(self.ATTEMPTS_KEY, job_id)
             await pipeline.execute()
+        return True
 
     # Produce fail for conversation persistence.
     async def fail(
@@ -140,7 +168,32 @@ class PersistenceOutbox:
         *,
         error_type: str,
         max_attempts: int,
-    ) -> int:
+        token: str | None = None,
+    ) -> int | None:
+        if token is not None:
+            # An old owner must not spend attempts or dead-letter work already
+            # taken over by another worker, even when its handler raises.
+            fields = self.fields(job)
+            script = """
+            if redis.call('get', KEYS[1]) ~= ARGV[1] then return -1 end
+            local attempts = redis.call('hincrby', KEYS[2], ARGV[2], 1)
+            if attempts < tonumber(ARGV[3]) then return attempts end
+            redis.call('xadd', KEYS[4], '*',
+                'job_id', ARGV[2], 'kind', ARGV[8], 'payload', ARGV[9],
+                'created_at', ARGV[10], 'attempts', tostring(attempts),
+                'error_type', ARGV[7], 'failed_at', ARGV[6])
+            redis.call('xack', KEYS[3], ARGV[4], ARGV[5])
+            redis.call('xdel', KEYS[3], ARGV[5])
+            redis.call('hdel', KEYS[2], ARGV[2])
+            return attempts
+            """
+            attempts = int(await self.redis.eval(
+                script, 4, self._done_key(job.job_id) + ":lease", self.ATTEMPTS_KEY,
+                self.STREAM_KEY, self.DEAD_STREAM_KEY, token, job.job_id,
+                max_attempts, self.GROUP, stream_id, str(time.time()), error_type,
+                job.kind, fields["payload"], fields["created_at"],
+            ))
+            return attempts if attempts >= 0 else None
         attempts = int(await self.redis.hincrby(self.ATTEMPTS_KEY, job.job_id, 1))
         if attempts < max_attempts:
             return attempts
@@ -273,12 +326,17 @@ class PersistenceWorker:
     async def run_once(self) -> dict[str, int]:
         """Poll exclusively; expose recovery health on the existing worker."""
         if self.running:
-            return {"claimed": 0, "completed": 0, "retried": 0, "dead": 0}
+            return {"claimed": 0, "completed": 0, "retried": 0, "dead": 0,
+                    "deferred": 0, "lease_lost": 0}
         self.running = True
         self.last_poll_at = time.time()
         try:
             self.last_stats = await self._run_once()
-            self.last_error = "dead_letter" if self.last_stats["dead"] else ""
+            self.last_error = (
+                "dead_letter" if self.last_stats["dead"] else
+                "lease_lost" if self.last_stats["lease_lost"] else
+                "job_failed" if self.last_stats["retried"] else ""
+            )
             return self.last_stats
         except Exception as exc:
             self.last_error = type(exc).__name__
@@ -301,7 +359,8 @@ class PersistenceWorker:
             count=self.batch_size,
             reclaim_idle_ms=self.reclaim_idle_ms,
         )
-        stats = {"claimed": len(rows), "completed": 0, "retried": 0, "dead": 0}
+        stats = {"claimed": len(rows), "completed": 0, "retried": 0, "dead": 0,
+                 "deferred": 0, "lease_lost": 0}
         for stream_id, fields in rows:
             job: OutboxJob | None = None
             lease_token = uuid.uuid4().hex
@@ -323,6 +382,14 @@ class PersistenceWorker:
                     job.job_id, lease_token, seconds=lease_seconds
                 )
                 if not leased:
+                    stats["deferred"] += 1
+                    continue
+                # Another delivery can complete between the first check and
+                # lease acquisition. Do not execute that derived work again.
+                if await self.outbox.already_completed(job.job_id):
+                    if not await self.outbox.complete(stream_id, job.job_id, token=lease_token):
+                        raise PersistenceLeaseLost("persistence_job_lease_lost")
+                    stats["completed"] += 1
                     continue
                 handler = self.handlers.get(job.kind)
                 if handler is None:
@@ -330,14 +397,23 @@ class PersistenceWorker:
                 await self._run_with_lease(
                     handler, job, stream_id, lease_token, lease_seconds
                 )
-                await self.outbox.complete(stream_id, job.job_id)
                 stats["completed"] += 1
-            except Exception as exc:
-                logger.exception(
-                    "Persistence outbox job failed stream_id=%s error_type=%s",
-                    stream_id,
-                    type(exc).__name__,
+            except PersistenceJobDeferred as exc:
+                logger.info(
+                    "PERSISTENCE_JOB_DEFERRED stream_id=%s job_id=%s kind=%s reason=%s",
+                    stream_id, job.job_id, job.kind, exc,
                 )
+                stats["deferred"] += 1
+            except PersistenceLeaseLost as exc:
+                logger.warning(
+                    "PERSISTENCE_JOB_LEASE_LOST stream_id=%s job_id=%s kind=%s "
+                    "lease_seconds=%s cause=%s",
+                    stream_id, job.job_id, job.kind, lease_seconds,
+                    type(exc.__cause__).__name__ if exc.__cause__ else "ownership_changed_or_expired",
+                    exc_info=exc.__cause__ is not None,
+                )
+                stats["lease_lost"] += 1
+            except Exception as exc:
                 if job is None:
                     job = OutboxJob(
                         job_id=f"invalid:{stream_id}",
@@ -349,8 +425,21 @@ class PersistenceWorker:
                     job,
                     error_type=type(exc).__name__,
                     max_attempts=self.max_attempts,
+                    token=lease_token if leased else None,
                 )
-                stats["dead" if attempts >= self.max_attempts else "retried"] += 1
+                if attempts is None:
+                    logger.warning(
+                        "PERSISTENCE_JOB_LEASE_LOST stream_id=%s job_id=%s kind=%s "
+                        "lease_seconds=%s cause=ownership_changed_during_failure",
+                        stream_id, job.job_id, job.kind, lease_seconds, exc_info=True,
+                    )
+                    stats["lease_lost"] += 1
+                else:
+                    logger.exception(
+                        "Persistence outbox job failed stream_id=%s job_id=%s kind=%s error_type=%s",
+                        stream_id, job.job_id, job.kind, type(exc).__name__,
+                    )
+                    stats["dead" if attempts >= self.max_attempts else "retried"] += 1
             finally:
                 if leased and job:
                     await self.outbox.release_job_lease(job.job_id, lease_token)
@@ -360,8 +449,10 @@ class PersistenceWorker:
         """Renew stream idle time while a long extraction is actually running."""
         work = asyncio.create_task(handler(job.payload))
         stop, lost = asyncio.Event(), asyncio.Event()
+        renewal_error = None
 
         async def renew():
+            nonlocal renewal_error
             while not stop.is_set():
                 try:
                     await asyncio.wait_for(stop.wait(), seconds / 3)
@@ -374,7 +465,8 @@ class PersistenceWorker:
                             stream_id=stream_id,
                             consumer=self.consumer,
                         )
-                    except Exception:
+                    except Exception as exc:
+                        renewal_error = exc
                         valid = False
                     if not valid:
                         lost.set()
@@ -385,9 +477,9 @@ class PersistenceWorker:
         try:
             try:
                 await work
-            except asyncio.CancelledError:
+            except (Exception, asyncio.CancelledError):
                 if lost.is_set():
-                    raise RuntimeError("persistence_job_lease_lost") from None
+                    raise PersistenceLeaseLost("persistence_job_lease_lost") from renewal_error
                 raise
         finally:
             stop.set()
@@ -396,3 +488,9 @@ class PersistenceWorker:
                 with suppress(asyncio.CancelledError):
                     await work
             await heartbeat
+        # Some handlers/providers consume cancellation. Such a return does not
+        # restore ownership and must never produce a completion marker.
+        if lost.is_set():
+            raise PersistenceLeaseLost("persistence_job_lease_lost") from renewal_error
+        if not await self.outbox.complete(stream_id, job.job_id, token=token):
+            raise PersistenceLeaseLost("persistence_job_lease_lost")

@@ -1,6 +1,6 @@
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import ANY, AsyncMock
 
 from nerdush.memory.outbox import OutboxJob, PersistenceWorker
 
@@ -21,7 +21,7 @@ def test_worker_completes_claimed_job_once() -> None:
         renew_job_lease=AsyncMock(return_value=True),
         release_job_lease=AsyncMock(),
         already_completed=AsyncMock(return_value=False),
-        complete=AsyncMock(),
+        complete=AsyncMock(return_value=True),
         fail=AsyncMock(),
     )
     handler = AsyncMock()
@@ -35,9 +35,10 @@ def test_worker_completes_claimed_job_once() -> None:
 
     stats = asyncio.run(worker.run_once())
 
-    assert stats == {"claimed": 1, "completed": 1, "retried": 0, "dead": 0}
+    assert stats == {"claimed": 1, "completed": 1, "retried": 0, "dead": 0,
+                     "deferred": 0, "lease_lost": 0}
     handler.assert_awaited_once_with({"value": 7})
-    outbox.complete.assert_awaited_once_with("1-0", "job-1")
+    outbox.complete.assert_awaited_once_with("1-0", "job-1", token=ANY)
     outbox.fail.assert_not_awaited()
 
 
@@ -64,13 +65,15 @@ def test_worker_leaves_transient_failure_for_reclaim() -> None:
 
     stats = asyncio.run(worker.run_once())
 
-    assert stats == {"claimed": 1, "completed": 0, "retried": 1, "dead": 0}
+    assert stats == {"claimed": 1, "completed": 0, "retried": 1, "dead": 0,
+                     "deferred": 0, "lease_lost": 0}
     outbox.complete.assert_not_awaited()
     outbox.fail.assert_awaited_once_with(
         "2-0",
         job,
         error_type="RuntimeError",
         max_attempts=3,
+        token=ANY,
     )
 
 

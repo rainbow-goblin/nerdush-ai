@@ -28,7 +28,7 @@ from .conversation_segments import (
     reduce_passports,
     transcript_content_hash,
 )
-from .outbox import OutboxJob
+from .outbox import OutboxJob, PersistenceJobDeferred
 
 logger = logging.getLogger(__name__)
 _held_lifecycle_locks: ContextVar[dict[str, str]] = ContextVar(
@@ -577,7 +577,7 @@ class ConversationSegmentManager:
             int(payload[k]) for k in ("message_seq_from", "message_seq_to", "chunk_no")
         )
         if int(meta.get("archived_seq_to", 0)) < seq_from - 1:
-            raise RuntimeError("previous_segment_archive_pending")
+            raise PersistenceJobDeferred("previous_segment_archive_pending")
         records = await self.sessions.load_records(thread_id, seq_from - 1, seq_to - 1)
         if not records or [r.seq for r in records] != list(range(seq_from, seq_to + 1)):
             raise RuntimeError("frozen_segment_source_range_incomplete")
@@ -692,7 +692,7 @@ class ConversationSegmentManager:
         pending = json.loads(meta.get("freeze_job", "{}"))
         if pending and int(meta.get("archived_seq_to", 0)) < pending["message_seq_to"]:
             await self._recover_frozen(meta)
-            raise RuntimeError("session_finalization_waiting_for_frozen_segment")
+            raise PersistenceJobDeferred("session_finalization_waiting_for_frozen_segment")
         archived = int(meta.get("archived_seq_to", 0))
         while archived < sealed_to:
             identity = session_identity(thread_id, meta)

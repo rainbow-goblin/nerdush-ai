@@ -510,7 +510,7 @@ async def test_failed_job_lease_cancels_handler_without_ack():
         max_attempts=3,
     )
     stats = await worker.run_once()
-    assert stats["retried"] == 1 and stats["completed"] == 0
+    assert stats["lease_lost"] == 1 and stats["retried"] == stats["completed"] == 0
     assert cancelled.is_set() and not await s.outbox.already_completed("lost-job")
 
 
