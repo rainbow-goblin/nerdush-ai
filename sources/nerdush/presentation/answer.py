@@ -652,6 +652,28 @@ def _render_rows(
     )
 
 
+def scalar_fact_paths(result: dict) -> list[str]:
+    """Publish canonical metadata paths and unambiguous singleton aliases."""
+    paths = []
+
+    def visit(value, path):
+        if isinstance(value, dict) and set(value) != {"decimal"}:
+            for key, item in value.items():
+                visit(item, path + "." + key)
+        elif not isinstance(value, list):
+            paths.append(path)
+
+    visit(result.get("facts", {}), "facts")
+    rows = result.get("rows", [])
+    if len(rows) == 1:
+        for key, value in rows[0].items():
+            if key.split(".", 1)[0] not in result and (
+                not isinstance(value, (dict, list)) or isinstance(value, dict) and set(value) == {"decimal"}
+            ):
+                paths.append(key)
+    return paths
+
+
 def fact_value(result: dict, path: str):
     """Resolve a declared scalar path, including projected keys containing literal dots."""
     rows = result.get("rows", [])
@@ -844,7 +866,8 @@ def render_answer(
                                                    value=values.cell(value, fact)))
         except (QueryError, KeyError, IndexError, TypeError, ValueError):
             blocks.append(
-                values.formats.label("observations.fact_unavailable", language).format(
+                values.formats.label("observations.fact_reference_unavailable"
+                    if presentation.purpose in {"diagnosis", "details"} else "observations.fact_unavailable", language).format(
                     label=fact.label, reference=fact.result_ref, key=fact.key
                 )
             )
@@ -885,9 +908,8 @@ def render_answer(
                 "selection_reuse": result.get("selection_reuse"),
                 "rows": [{key: value for key, value in row.items() if key in {"host", "host_name", "target", "name"}}
                          for row in record_view(result.get("rows", []), result.get("column_semantics", {}))[0]]})
-        for note in observation_notes(result, values.formats, language, diagnosis=presentation.purpose == "diagnosis"):
+        for note in observation_notes(result, values.formats, language, diagnosis=presentation.purpose in {"diagnosis", "details"}):
             if note not in emitted_observation_notes:
-                blocks.append(note)
                 emitted_observation_notes.add(note)
         # The declared row view uses the complete retained projection, regardless
         # of preview size. A fact reference alone does not request a table.
@@ -1146,6 +1168,7 @@ def render_answer(
                     blocks.append(values.formats.render("answers.issues",
                         text=values.formats.separators["line"].join(values.details(
                             _visible(result["issues"], presentation.show_references, values.formats), "issues"))))
+    blocks.extend(sorted(emitted_observation_notes))
     blocks.extend(draft.content.caveats)
     blocks.extend(dict.fromkeys(values.diagnostics))
     if values.unknown:

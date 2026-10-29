@@ -170,7 +170,11 @@ runtime_messages:
     {data}
     Compare the task with these retained results. execution_status and coverage describe acquisition and selection;
     total_rows is the retained cardinality, not the visible preview size. A partial preview does not require another
-    acquisition. Reuse a suitable result_ref for display. Read only missing fields or evidence needed for a decision.
+    acquisition. query_complete describes execution; preview.complete describes only model visibility. Reuse a suitable
+    result_ref for display. Aggregate the full retained selection through topology.result when a count or comparison
+    needs values outside the preview. Do not declare those values unavailable just because the preview is partial.
+    scalar_paths are exact legal fact keys; selected_rows under facts must be addressed as facts.selected_rows.
+    Read only missing fields or evidence needed for a decision.
     A cache replay or unchanged query adds no new evidence. Profile discovery and binding repair do not require
     repeating a successful data query. Choose the evidence and final claims yourself; this ledger never selects them.
   search_complete: |-
@@ -218,7 +222,9 @@ runtime_messages:
     and explicit columns/details. Do not return the same empty result_profiles again. A row-identity error requires
     grouping/projecting the declared entity and preserving owner, not deleting rows. Correct source-mismatch bindings
     using the reported expected canonical property. Read available_fields, binding_keys, bindings and available_columns
-    from the error. Do not repeat invalid bindings or rerun unchanged data queries to repair an ID. requested_fields
+    from the error. Use an exact scalar_paths entry for a standalone fact; metadata counts use facts.selected_rows
+    and facts.matched_rows, not unqualified selected_rows/matched_rows. Do not repeat invalid bindings or rerun unchanged
+    data queries to repair an ID. requested_fields
     names a bound ID, its explicit YAML binding key or its uniquely bound query column. For scalar facts use the catalogue
     scalar_keys (singleton aliases) or explicit scalar paths; do not bind a multirow column as a scalar.
 
@@ -237,6 +243,11 @@ query_guides:
     For an explicitly fresh source observation, discover junos_environment and its declared source, then read it
     through infrastructure.collection with a finite hosts selection. Preserve its source time and unknown readings.
     Query guides, source collections and presentation profiles are separate namespaces in the discovery index.
+    Juniper may report an airflow observation with category Power and a name ending in Airflow. Category Power alone
+    therefore does not select physical PSUs. For physical supplies use WHERE e.category='Power' AND NOT
+    toLower(e.name) CONTAINS 'airflow'. Retain airflow observations in a separate selection/table when useful; never
+    count those observations as extra supplies. Only a source-backed component relation permits attaching a reading
+    to a physical supply. A generic environment table must clearly distinguish these observation kinds.
   selection_and_paging: |-
     Separate the logical selection from delivery pagination. A request to start with N rows normally asks for a
     presentation page of the full selection, not a Cypher LIMIT N. Retain the complete result_ref in stable order;
@@ -297,6 +308,16 @@ query_guides:
     hosts/services schema before choosing state_type, active_checks_enabled, accept_passive_checks, acknowledged,
     scheduled_downtime_depth, last_check or downtime detail fields. A narrower problems projection does not establish
     that those native fields are unavailable. Keep disabled active checks and acceptance of passive results separate.
+    When both hosts and services are requested, complete two independent native selections and totals. Do not use
+    the number of hosts represented by a service selection as the native host total. A partial model preview is not
+    a partial acquisition; project the required flags and use an aggregate over the full retained selection. For
+    example, after discovering the native hosts fields: CALL infrastructure.collection('hosts',{freshness:'live',
+    columns:['name','active_checks_enabled','accept_passive_checks']}) YIELD row
+    RETURN count(CASE WHEN row.active_checks_enabled=0 THEN 1 END) AS active_disabled,
+    count(CASE WHEN row.accept_passive_checks=1 THEN 1 END) AS passive_enabled,
+    count(CASE WHEN row.active_checks_enabled IS NULL THEN 1 END) AS active_unknown
+    Count unknown flags separately. Source coverage determines whether that population is complete, independently
+    of preview.complete and missing unrelated fields. Use the same distinction for services.
     Example service state-type counts: CALL infrastructure.collection('services',{freshness:'live',
     columns:['host_name','description','state','state_type']}) YIELD row WHERE row.state<>0
     RETURN row.state_type AS state_type,row.state AS state,count(*) AS checks ORDER BY state_type,state
@@ -321,6 +342,19 @@ query_guides:
     Collection schemas describe fields_by_source; an empty dynamic probe for another provider does not invalidate
     the provider that declares this collection. Scope source diagnostics to the selected fields and predicates.
     Execution/search limits and result-preview limits are runtime constraints, not observations of source availability.
+  dns_comparison: |-
+    Compare configured DNS intent with observed lookups in two tables under the target host context. Identical
+    configured name/address pairs on different providers belong in one row with collect(DISTINCT provider), not
+    alternating one-row provider tables. Keep different name/address pairs separate, including conflicting provider
+    records; configuration and observed PTR are never merged into the same evidence population.
+    Example: MATCH (h:Host)<-[:CONFIGURED_FOR]-(r:ConfiguredRelation) WHERE h.name=$host AND r.relation='dns_record'
+    AND r.provider IN $providers RETURN r.name AS dns_name,r.address AS address,collect(DISTINCT r.provider) AS providers
+    ORDER BY address,dns_name
+    Bind this result to configured_dns_comparison (dns_name, address, providers). Providers is a data column, not the
+    owner. Use one target-host heading and one configured table. Read observed PTR into a separate result using ptr;
+    include Resolver when comparing resolver results. Preserve different resolver answers and unknown/negative lookup
+    states. A configured alias is not automatically an observed PTR. Do not repeat a heading or send a new table for
+    every DNS record.
   presentation_profiles: 'Layouts are YAML display declarations, not data filters. Use the compact presentation_profiles
     index, then read only the profile needed for this answer:
 
@@ -540,6 +574,8 @@ query_guides:
     Example host DNS settings: MATCH (h:Host) WHERE h.name=$host RETURN h.name AS host,h.network.dns_servers AS dns_servers,h.network.dns_search AS dns_search
     Example observed DNS names: MATCH (h:Host) WHERE h.name=$host UNWIND h.dns_names AS d RETURN d.key AS dns_name,d.addresses AS addresses ORDER BY dns_name
     Example configured DNS names: MATCH (h:Host)<-[:CONFIGURED_FOR]-(r:ConfiguredRelation) WHERE h.name=$host AND r.relation='dns_record' RETURN r.name AS dns_name,r.address AS address,collect(DISTINCT r.provider) AS providers ORDER BY dns_name,address
+    For cross-provider comparisons use configured_dns_comparison and the dns_comparison guide: the providers list is
+    a data column, not an owner. Collect identical name/address pairs before presentation and keep observed PTR separate.
     A DNS provider query first selects its DNS Service (s.kind='dns'); monitoring checks, NTP and firewall services are different records and do not supply DNS configuration. Keep DNS settings, configured records and domain forwarding as three scalar projections, each with delivery=page. Example provider settings: MATCH (h:Host)-[:HAS_SERVICE]->(s:Service) WHERE h.name=$host AND s.kind='dns' RETURN h.name AS host,s.dns.unbound_enabled AS unbound,s.dns.dnsmasq_enabled AS dnsmasq,s.dns.configured_listen_interfaces AS listen_interfaces
     Example provider records: MATCH (h:Host)-[:HAS_SERVICE]->(s:Service) WHERE h.name=$host AND s.kind='dns' UNWIND s.dns.records AS r RETURN r.name AS dns_name,r.record_type AS record_type,r.value AS value ORDER BY dns_name,value
     Example provider forwarding: MATCH (h:Host)-[:HAS_SERVICE]->(s:Service) WHERE h.name=$host AND s.kind='dns' UNWIND s.dns.domain_overrides AS r RETURN r.domain AS domain,r.server AS server ORDER BY domain,server

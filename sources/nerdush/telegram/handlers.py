@@ -1745,18 +1745,6 @@ async def _send_pending_batch(update: Update, reply: PendingReply, count: int | 
         reply.view_message_ids = []
     if count != 0:
         reply.prepare_observation_updates()
-    while count != 0 and reply.observation_fragments and sent_count < limit:
-        sent = await _cancellable_delivery(reply, _send_reply_page(update, reply.observation_fragments[0], timeout, reply.formats))
-        if reply.cancel_event.is_set():
-            return
-        reply.observation_fragments.pop(0)
-        message_id = getattr(sent, "message_id", None)
-        if isinstance(message_id, int):
-            reply.message_ids.append(message_id)
-        sent_count += int(sent is not None)
-        if not reply.observation_fragments:
-            reply.delivered_observation_notes.update(reply.observation_batch_notes)
-            reply.observation_batch_notes = []
     while reply.view_fragments and sent_count < limit:
         sent = await _cancellable_delivery(reply, _send_rendered_page(update, reply.view_fragments[0], timeout, reply.formats, reply=reply))
         if reply.cancel_event.is_set():
@@ -1805,6 +1793,21 @@ async def _send_pending_batch(update: Update, reply: PendingReply, count: int | 
                 if previous_position < len(reply.units) and reply.units[previous_position].row is not None:
                     reply.view_message_ids.append(message_id)
             sent_count += int(sent is not None)
+
+    # Acquisition notices follow the requested data. They must not consume the
+    # first screen or the batch budget before the first table can be sent.
+    while count != 0 and reply.observation_fragments and sent_count < limit:
+        sent = await _cancellable_delivery(reply, _send_reply_page(update, reply.observation_fragments[0], timeout, reply.formats))
+        if reply.cancel_event.is_set():
+            return
+        reply.observation_fragments.pop(0)
+        message_id = getattr(sent, "message_id", None)
+        if isinstance(message_id, int):
+            reply.message_ids.append(message_id)
+        sent_count += int(sent is not None)
+        if not reply.observation_fragments:
+            reply.delivered_observation_notes.update(reply.observation_batch_notes)
+            reply.observation_batch_notes = []
 
 
 async def _send_pending(update: Update, reply: PendingReply, count: int | None,

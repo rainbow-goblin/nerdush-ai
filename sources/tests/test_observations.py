@@ -225,7 +225,7 @@ def test_appearance_can_be_changed_without_changing_observation_logic():
         ObservationSettings(freshness_max_age_seconds={"livestatus": 60}),
     )
     settings = PresentationSettings()
-    settings.message_formats.templates["observations.target_stale"] = (
+    settings.message_formats.templates["observations.stale"] = (
         "CUSTOM {source} {label} {age}"
     )
     from types import SimpleNamespace
@@ -372,7 +372,7 @@ def test_paging_recomputes_freshness_instead_of_reusing_the_original_assessment(
     )
     pending.prepare_observation_updates()
     assert (
-        "node1" in pending.observation_fragments[0]
+        "livestatus" in pending.observation_fragments[0]
         and "stale" in pending.observation_fragments[0]
     )
     assert any(

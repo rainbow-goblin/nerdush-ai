@@ -20,6 +20,7 @@ from nerdush.observability import (
 from nerdush.observability.llm_logging import model_call_context
 from nerdush.models.response_continuation import prepare_continuation_fallback
 from nerdush.models.reference_context import prepare_reference_base
+from nerdush.presentation.answer import scalar_fact_paths
 from nerdush.tool_runtime import current_tool_state, lookup_entry, model_readable
 
 from .budget_middleware import ModelInputBudgetExceeded, ModelInputBudgetMiddleware
@@ -115,6 +116,10 @@ def _execution_messages(messages, *, answer_name, search_limit, runtime_messages
                 'evidence_id': entry.evidence_id, 'result_ref': result.get('result_ref'),
                 'columns': result.get('columns', []),
                 'total_rows': result.get('preview', {}).get('total_rows', result.get('total_rows')),
+                'query_complete': result.get('query_complete'),
+                'preview': {key: result.get('preview', {}).get(key)
+                            for key in ('returned_rows', 'total_rows', 'complete')},
+                'scalar_paths': scalar_fact_paths(result),
                 'execution_status': result.get('execution_status'), 'availability': result.get('availability'),
                 'coverage': {key: result.get('coverage', {}).get(key) for key in ('objects', 'fields', 'predicates')},
                 'freshness': result.get('freshness', {}).get('status'),
