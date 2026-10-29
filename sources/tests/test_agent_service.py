@@ -578,9 +578,13 @@ async def test_invalid_fact_path_and_display_unit_preserve_other_evidence(runtim
     rendered = render_answer(draft, service, scope="display-gap",
         settings=agent.settings.e0.presentation, declaration=agent.settings.e0_declaration)
     assert "Explanation remains available." in rendered
-    assert "Missing scalar" in rendered and "rows.0.missing" in rendered
+    assert "Missing scalar: value unavailable." in rendered and "rows.0.missing" not in rendered
     assert all(host in rendered for host in ("alpha", "beta", "gamma"))
     assert "512" in rendered and "256" in rendered
+    draft.presentation.purpose = "details"
+    detailed = render_answer(draft, service, scope="display-gap",
+        settings=agent.settings.e0.presentation, declaration=agent.settings.e0_declaration)
+    assert "rows.0.missing" in detailed
     service.release("display-gap")
 
 

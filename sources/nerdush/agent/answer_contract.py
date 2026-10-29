@@ -1,6 +1,6 @@
 """Check final selections against retained data, without reading sources."""
 
-from nerdush.presentation.answer import fact_value
+from nerdush.presentation.answer import fact_value, scalar_fact_paths
 from nerdush.presentation.records import projected_keys, projected_semantics
 from nerdush.presentation.selection import selected_row_references
 from nerdush.topology2.query_language import QueryError
@@ -19,6 +19,7 @@ def selection_catalog(service, scope: str) -> list[dict]:
                              if value is None or not isinstance(value, (dict, list)) or
                              isinstance(value, dict) and set(value) == {"decimal"}]
                             if len(result.get("rows", [])) == 1 else [],
+             "scalar_paths": scalar_fact_paths(result),
              "rows": len(result.get("rows", [])),
              "summary_names": [name for name, rows in result.get("summaries", {}).items() if rows],
              "execution_status": result.get("execution_status"), "availability": result.get("availability"),

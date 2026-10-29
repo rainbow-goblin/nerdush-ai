@@ -461,6 +461,7 @@ class PendingReply:
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     delivery: str = "page"
     observation_contexts: tuple = ()
+    observation_diagnosis: bool = False
     delivered_observation_notes: set[str] = field(default_factory=set)
     observation_fragments: list[str] = field(default_factory=list)
     observation_batch_notes: list[str] = field(default_factory=list)
@@ -575,7 +576,17 @@ class PendingReply:
             def width(selected):
                 """Account for context removal before spending the table's width budget."""
                 return sum(widths[index] for index in selected) + 2 * max(0, len(selected) - 1)
-            for i, row in enumerate(rows):
+            indices = list(range(len(rows)))
+            if group_owner:
+                # A declared owner denotes one group even when input is ordered
+                # by another column. Keep original row indices for disclosures.
+                groups = {}
+                for i, row in enumerate(rows):
+                    key = ("owner", row[host_index]) if row[host_index] not in missing_values and host_counts[row[host_index]] > 1 else ("row", i)
+                    groups.setdefault(key, []).append(i)
+                indices = [i for group in groups.values() for i in group]
+            for i in indices:
+                row = rows[i]
                 owner = (row[host_index] if group_owner and row[host_index] not in missing_values
                          and (host_counts[row[host_index]] > 1 or len(rows) == 1) else None)
                 context_columns = tuple([*(index for index, _ in shared_fields), *([host_index] if owner else [])])
@@ -624,7 +635,8 @@ class PendingReply:
             formats=formats or default_message_formats(),
             delivery_policy=delivery_policy if delivery_policy is not None else DeliveryPolicy(),
             delivery=getattr(text, "delivery", "page"),
-            observation_contexts=getattr(text, "observation_contexts", ())
+            observation_contexts=getattr(text, "observation_contexts", ()),
+            observation_diagnosis=getattr(text, "presentation", {}).get("purpose") in {"diagnosis", "details"}
         )
 
     @property
@@ -699,7 +711,7 @@ class PendingReply:
             return
         from nerdush.presentation.observations import observation_notes
         current = list(dict.fromkeys(note for source in self.observation_contexts
-                       for note in observation_notes(source, self.formats, self.language)))
+                       for note in observation_notes(source, self.formats, self.language, diagnosis=self.observation_diagnosis)))
         self.observation_batch_notes = [note for note in current if note not in self.delivered_observation_notes]
         if self.observation_batch_notes:
             self.observation_fragments = prose_blocks(self.formats.join("line", self.observation_batch_notes), self.chunk_size)

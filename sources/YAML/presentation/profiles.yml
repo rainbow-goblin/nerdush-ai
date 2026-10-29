@@ -2,7 +2,7 @@ version: nerdush-presentation/v2
 source:
   workbook: nerdush-observed-tables-predicted.ods
   approved_on: '2026-10-26'
-  field_count: 709
+  field_count: 712
   original_placements: 248
   approved_predictions: 428
   importance_and_priority: Approved trial suggestions, not independently supplied user ratings.
@@ -49,6 +49,46 @@ guidance: 'Every displayed result declares a YAML profile. Choose the matching n
   Disk.type as Bus). Hidden canonical fields stay outside every user table, including details. No unselected fields
   become automatic disclosures. Avoid prose that repeats table values.'
 profiles:
+  configured_dns_comparison:
+    labels:
+      ru: Настроенные DNS-имена и провайдеры
+      en: Configured DNS names and providers
+    section: pfSense
+    example_context: Compare a target's configured name/address pairs across providers; collect providers for identical pairs and keep differing names or addresses as separate rows. Observed PTR results use their own table.
+    source_table: FEEDBACK-20261029-DNS
+    preserve_columns: true
+    row_keys: [F0710, F0711]
+    fields:
+      F0710:
+        binding_keys: [dns_name, configured_name, name]
+        labels: {ru: Имя, en: Name}
+        observed_label: Name
+        importance: high
+        priority: 1
+        placement: table
+        assessment: user_feedback
+        note: Exact configured DNS name; different names are separate records.
+        column: {compact: true}
+      F0711:
+        binding_keys: [address, ip]
+        labels: {ru: Адрес, en: Address}
+        observed_label: Address
+        importance: high
+        priority: 1
+        placement: table
+        assessment: user_feedback
+        note: Configured address belonging to the target, not the provider's address.
+        column: {compact: true}
+      F0712:
+        binding_keys: [providers, configuration_providers]
+        labels: {ru: Провайдеры, en: Providers}
+        observed_label: Providers
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_feedback
+        note: Distinct providers of this exact name/address pair. Providers are values, not row owners or separate table headings.
+        column: {compact: true}
   monitoring_events:
     labels:
       ru: События мониторинга

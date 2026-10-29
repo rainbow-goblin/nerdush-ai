@@ -425,6 +425,16 @@ class E0Nodes:
                     draft = await self.infrastructure_service.finalize_answer(draft, scope=graph_scope())
                     errors = validate_answer(draft, self.query_service, scope=graph_scope())
                     if errors:
+                        if (repair == self.settings.e0.max_draft_repairs
+                                and draft.presentation.include_rows and draft.presentation.result_refs
+                                and all(error.startswith("invalid_fact_path:") for error in errors)):
+                            # Keep the model's already validated table selection.
+                            # The renderer marks unreadable facts as unavailable;
+                            # it never substitutes a value or another selection.
+                            logger.warning("E0_PARTIAL_ANSWER request_id=%s errors=%s",
+                                           current_request_id(), ";".join(errors))
+                            completion_status = "partial"
+                            break
                         raise ValueError(";".join(errors))
                 completion_status = "repaired" if repair else "valid"
                 break

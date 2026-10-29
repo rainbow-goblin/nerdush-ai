@@ -36,6 +36,7 @@ def observation_notes(result, formats, language, *, diagnosis=False):
             )
         )
     targets = {}
+    detailed = diagnosis or formats.observation_display.get("show_source_diagnostics", False)
     for index, row in enumerate(record_view(result.get("rows", []), result.get("column_semantics", {}))[0]):
         override = contract.get("row_overrides", {}).get(str(index), {})
         target = row.get(
@@ -51,7 +52,7 @@ def observation_notes(result, formats, language, *, diagnosis=False):
                         "observations.failure",
                         source=str(target or result.get("source", "")),
                         label=formats.label("observations.source_failed", language),
-                        reason=(cell.get("reason") or "") if formats.observation_display.get("show_source_diagnostics", False) else "",
+                        reason=(cell.get("reason") or "") if detailed else "",
                     )
                 )
     for key in sorted(used):
@@ -65,11 +66,11 @@ def observation_notes(result, formats, language, *, diagnosis=False):
                     "observations.failure",
                     source=origin.source,
                     label=formats.label("observations.source_failed", language),
-                    reason=(origin.reason or "") if formats.observation_display.get("show_source_diagnostics", False) else "",
+                    reason=(origin.reason or "") if detailed else "",
                 )
             )
         elif status == "stale":
-            for target in targets.get(key) or {""}:
+            for target in (targets.get(key) or {""}) if detailed else {""}:
                 stale.setdefault((origin.source, target), []).append(age)
         elif status == "unknown" and formats.observation_display.get(
             "show_unknown_age", True

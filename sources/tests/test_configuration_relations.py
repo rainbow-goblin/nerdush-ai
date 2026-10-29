@@ -65,6 +65,27 @@ async def test_provider_target_reverse_links_preserve_shared_ips_and_rebuild(set
     assert all(r.target_hosts == ('pf02',) for r in backends)
 
 
+async def test_dns_comparison_collects_providers_without_merging_different_names(settings, monkeypatch, tmp_path):
+    xml = fixture_data.XML.replace('192.168.55.250 2001:db8::250', '192.168.55.235').replace(
+        '<host>dns</host><domain>other.internal</domain></item>',
+        '<host>dns</host><domain>other.internal</domain></item>'
+        '<item><host>HOST-only</host><domain>example.test</domain></item>')
+    monkeypatch.setattr(fixture_data, 'XML', xml)
+    snapshot, _, _ = await acquired(settings, monkeypatch, tmp_path)
+    service = engine(settings, snapshot)
+    result = await service.query(
+        "MATCH (h:Host)<-[:CONFIGURED_FOR]-(r:ConfiguredRelation) WHERE h.name=$host AND r.relation='dns_record' "
+        "AND r.provider IN $providers RETURN r.name AS dns_name,r.address AS address,collect(DISTINCT r.provider) AS providers "
+        "ORDER BY address,dns_name", parameters={'host': 'pf02', 'providers': ['pf01', 'pf02']}, scope='dns-comparison')
+    rows = service.result(result['result_ref'], scope='dns-comparison')['rows']
+    assert rows == [
+        {'dns_name': 'dns.other.internal', 'address': '192.168.55.235', 'providers': ['pf01', 'pf02']},
+        {'dns_name': 'pf01-only.example.test', 'address': '192.168.55.235', 'providers': ['pf01']},
+        {'dns_name': 'pf02-only.example.test', 'address': '192.168.55.235', 'providers': ['pf02']},
+        {'dns_name': 'pf1.evogrid.internal', 'address': '192.168.55.235', 'providers': ['pf01', 'pf02']},
+    ]
+
+
 async def test_vip_bindings_and_passive_rules_do_not_become_dns_targets(settings, monkeypatch, tmp_path):
     """Map original VIP selectors without probing passive firewall alias operands."""
     monkeypatch.setattr(fixture_data, 'XML', extended_xml())

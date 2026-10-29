@@ -511,6 +511,12 @@ labels:
     es: 'El resultado seleccionado {reference} caducó o no está disponible; se conserva la explicación.'
     pt: 'O resultado selecionado {reference} expirou ou está indisponível; a explicação foi preservada.'
   observations.fact_unavailable:
+    en: '{label}: value unavailable.'
+    ru: '{label}: значение недоступно.'
+    he: '{label}: הערך אינו זמין.'
+    es: '{label}: valor no disponible.'
+    pt: '{label}: valor indisponível.'
+  observations.fact_reference_unavailable:
     en: 'The value for {label} could not be read from {reference}, field {key}; other evidence is preserved.'
     ru: 'Значение для {label} не удалось прочитать из {reference}, поле {key}; остальные данные сохранены.'
     he: 'לא ניתן היה לקרוא את הערך עבור {label} מתוך {reference}, בשדה {key}; הנתונים האחרים נשמרו.'
