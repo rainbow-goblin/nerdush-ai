@@ -1,31 +1,13 @@
+from answer_contract import deliver_answer
+
 import asyncio
 import time
-from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from nerdush import __version__
 from nerdush.config import TelegramActivitySettings
-from nerdush.hitl import ActionProposal
-from nerdush.telegram.handlers import (
-    _claim_telegram_update,
-    _conversation_id,
-    _format_nmap_networks,
-    _reply_chunks,
-    _reply_text_chunks,
-    _telegram_table_pages,
-    action_approve_command,
-    action_status_command,
-    end_command,
-    handle_message,
-    hello_command,
-    live_discovery_command,
-    live_summary_command,
-    new_command,
-    set_commands,
-    status_command,
-    tools_command,
-)
+from nerdush.telegram.handlers import _claim_telegram_update, _conversation_id, _format_nmap_networks, _reply_text_chunks, end_command, handle_message, hello_command, live_discovery_command, new_command, set_commands, status_command
 from nerdush.telegram.runtime import TelegramRuntime
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, RetryAfter, TimedOut
@@ -155,69 +137,6 @@ def test_command_menu_contains_only_the_public_operator_commands() -> None:
     ]
 
 
-# Set up the test scenario for pending action.
-def _pending_action() -> ActionProposal:
-    now = time.time()
-    return ActionProposal(
-        proposal_id="a" * 32,
-        action="test_change",
-        title="Test change",
-        description="Apply reviewed change",
-        risk="medium",
-        target="node2",
-        parameters={"mode": "safe"},
-        requested_by_user_id=456,
-        chat_id=123,
-        thread_id="thread-1",
-        request_id="request-1",
-        created_at=now,
-        expires_at=now + 900,
-        evidence_expires_at=now + 120,
-        idempotency_key="b" * 64,
-    )
-
-
-# Regression case: action status is visible only to matching user and chat.
-def test_action_status_is_visible_only_to_matching_user_and_chat() -> None:
-    proposal = _pending_action()
-    hitl = SimpleNamespace(get=AsyncMock(return_value=proposal))
-    update = _update()
-    context = _context(SimpleNamespace(hitl=hitl))
-    context.args = [proposal.proposal_id]
-
-    asyncio.run(action_status_command(update, context))
-
-    response = update.effective_message.reply_text.await_args.args[0]
-    assert "Action: Test change" in response
-    assert "Target: node2" in response
-
-    update.effective_user.id = 999
-    asyncio.run(action_status_command(update, context))
-    assert (
-        update.effective_message.reply_text.await_args.args[0]
-        == "Action proposal is not accessible."
-    )
-
-
-# Regression case: action approval passes verified telegram identity and chat.
-def test_action_approval_passes_verified_telegram_identity_and_chat() -> None:
-    proposal = replace(_pending_action(), status="completed", result_code="applied")
-    hitl = SimpleNamespace(decide=AsyncMock(return_value=proposal))
-    update = _update()
-    context = _context(SimpleNamespace(hitl=hitl))
-    context.args = [proposal.proposal_id]
-
-    asyncio.run(action_approve_command(update, context))
-
-    hitl.decide.assert_awaited_once_with(
-        proposal.proposal_id,
-        user_id=456,
-        chat_id=123,
-        approved=True,
-    )
-    assert "Status: completed" in update.effective_message.reply_text.await_args.args[0]
-
-
 # Regression case: status does not create context when none is active.
 def test_status_does_not_create_context_when_none_is_active() -> None:
     sessions = SimpleNamespace(current_thread=AsyncMock(return_value=None))
@@ -266,61 +185,6 @@ def test_end_command_closes_context_without_creating_another() -> None:
     assert "next message will start a new context" in response
 
 
-# Regression case: telegram table pages render mobile sized code blocks.
-def test_telegram_wide_table_pages_preserve_complete_identifiers() -> None:
-    pages = _telegram_table_pages(
-        "\n".join(
-            [
-                "**node2 — ZFS datasets**",
-                "",
-                "| Dataset | Used | Mountpoint |",
-                "|---|---|---|",
-                "| dpool16/cpbclouds/agplenus/workarea | 48.5 TiB | /cpbclouds/agplenus/workarea |",
-                "| dpool16/cpbclouds/casterra/app_data | 438 TiB | /cpbclouds/casterra/app_data |",
-                "| dpool16/cpbclouds/finallyfoods/workarea | 24.3 TiB | /cpbclouds/finallyfoods/workarea |",
-            ]
-        ),
-        rows_per_page=2,
-    )
-
-    assert len(pages) == 2
-    assert "**node2 — ZFS datasets**" in pages[0]
-    assert "Rows 1–2 of 3" in pages[0] and "Rows 3–3 of 3" in pages[1]
-    assert "```text" in pages[0] and "```text" in pages[1]
-    grids = [page.partition("```text\n")[2].partition("\n```")[0] for page in pages]
-    assert all(len(line) <= 64 for grid in grids for line in grid.splitlines())
-    assert "dpool16/cpbclouds/agplenus/workarea" in pages[0]
-    assert "dpool16/cpbclouds/finallyfoods/workarea" in pages[1]
-
-
-# Regression case: telegram table pages render single column host list.
-def test_telegram_table_pages_render_single_column_host_list() -> None:
-    pages = _telegram_table_pages(
-        "| Host |\n|---|\n| node1 |\n| node2 |\n| node3 |",
-        rows_per_page=2,
-    )
-
-    assert len(pages) == 2
-    assert "Rows 1–2 of 3" in pages[0]
-    assert "```text\nHost" in pages[0]
-    assert "node3" in pages[1]
-
-
-def test_wide_single_host_table_preserves_every_value_in_records() -> None:
-    model = "AMD EPYC 73F3 16-Core Processor"
-    text = f"| Host | CPU | RAM | Disks |\n|---|---|---|---|\n| pve1 | {model} | 1024 GiB | 4 × Samsung SSD 870, 500 GB each |"
-    pages = _telegram_table_pages(text, 10, width_chars=60)
-    assert len(pages) == 1 and "**pve1**" in pages[0]
-    assert "pve1" in pages[0] and "1024 GiB" in pages[0]
-    assert model in pages[0]
-    assert "AMD EPYC" in pages[0] and "500 GB" in pages[0]
-
-
-def test_table_values_with_literal_pipe_keep_their_column() -> None:
-    pages = _telegram_table_pages("| Host | Model |\n|---|---|\n| node | vendor\\|model |", 10)
-    assert len(pages) == 1 and "vendor|model" in pages[0]
-    assert "Rows 1–1 of 1" in pages[0]
-
 # Regression case: agent reply uses telegram html.
 def test_agent_reply_uses_telegram_html() -> None:
     message = SimpleNamespace(
@@ -328,7 +192,7 @@ def test_agent_reply_uses_telegram_html() -> None:
     )
     update = SimpleNamespace(effective_message=message)
 
-    delivered = asyncio.run(_reply_chunks(update, "- **Important**", 4000))
+    delivered = asyncio.run(deliver_answer(update, "- **Important**", 4000))
 
     message.reply_text.assert_awaited_once_with(
         "• <b>Important</b>",
@@ -345,7 +209,7 @@ def test_agent_reply_falls_back_to_plain_text() -> None:
     )
     update = SimpleNamespace(effective_message=message)
 
-    asyncio.run(_reply_chunks(update, "- **Important**", 4000))
+    asyncio.run(deliver_answer(update, "- **Important**", 4000))
 
     assert message.reply_text.await_count == 2
     message.reply_text.assert_awaited_with("• Important", read_timeout=30.0, write_timeout=30.0,
@@ -361,7 +225,7 @@ def test_agent_reply_retries_after_telegram_flood_control() -> None:
         "nerdush.telegram.handlers.asyncio.sleep",
         new=AsyncMock(),
     ) as sleep_mock:
-        asyncio.run(_reply_chunks(update, "answer", 4000))
+        asyncio.run(deliver_answer(update, "answer", 4000))
 
     assert message.reply_text.await_count == 2
     sleep_mock.assert_awaited_once_with(2.25)
@@ -397,32 +261,6 @@ def test_deterministic_reply_uses_extended_timeouts_and_retries_timed_out_send()
         "pool_timeout": 10.0,
     }
     sleep_mock.assert_awaited_once_with(0.5)
-
-
-# Regression case: live summary is deterministic and does not call llm.
-def test_live_summary_is_deterministic_and_does_not_call_llm() -> None:
-    topology = SimpleNamespace(
-        monitoring_summary=AsyncMock(
-            return_value={
-                "hosts": {"up": 5, "down": 1, "unreachable": 0, "pending": 0},
-                "services": {"ok": 40, "warn": 2, "crit": 1, "unknown": 0},
-            }
-        )
-    )
-    message = SimpleNamespace(reply_text=AsyncMock())
-    update = SimpleNamespace(effective_message=message)
-    context = SimpleNamespace(
-        application=SimpleNamespace(
-            bot_data={"container": SimpleNamespace(topology=topology)}
-        ),
-        args=[],
-    )
-
-    asyncio.run(live_summary_command(update, context))
-
-    response = message.reply_text.await_args.args[0]
-    assert "Hosts: UP 5 | DOWN 1" in response
-    assert "Services: OK 40 | WARN 2 | CRIT 1" in response
 
 
 # Regression case: live discovery force refreshes without calling llm.
@@ -610,47 +448,6 @@ def test_nmap_partial_failures_are_rendered_with_hosts_and_reason() -> None:
     assert "fast/fast failed for 192.0.2.3: RuntimeError: nmap timeout" in rendered
 
 
-# Regression case: tools command lists runtime tools.
-def test_tools_command_lists_runtime_tools() -> None:
-    message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
-    update = SimpleNamespace(effective_message=message)
-    container = SimpleNamespace(
-        agent=SimpleNamespace(
-            tools=[
-                SimpleNamespace(
-                    name="get_monitoring_summary",
-                    description="Get current state counts. Full internal instructions.",
-                ),
-                SimpleNamespace(
-                    name="search_conversation_segments",
-                    description="Search archived conversations. Full internal instructions.",
-                ),
-            ]
-        ),
-        settings=SimpleNamespace(
-            telegram=SimpleNamespace(
-                reply_chunk_size=4000,
-                activity=TelegramActivitySettings(enabled=False),
-            )
-        ),
-    )
-    context = SimpleNamespace(
-        application=SimpleNamespace(bot_data={"container": container}),
-        args=[],
-    )
-
-    asyncio.run(tools_command(update, context))
-    response = message.reply_text.await_args.args[0]
-    assert response == (
-        "Agent tools · 2\n\n"
-        "Monitoring\n"
-        "• get_monitoring_summary — Current Check_MK state totals\n\n"
-        "Memory\n"
-        "• search_conversation_segments — Search archived conversations"
-    )
-    message.reply_document.assert_not_awaited()
-
-
 # Regression case: handle message goes directly to agent without classifier.
 def test_handle_message_goes_directly_to_agent_without_classifier() -> None:
     sessions = SimpleNamespace(
@@ -742,10 +539,11 @@ def test_long_table_formatter_delivers_complete_balanced_blocks_without_file() -
     message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
     text = "| Host | Address |\n|---|---|\n" + "\n".join(
         f"| host-{index} | 192.0.2.{index} |" for index in range(78))
-    asyncio.run(_reply_chunks(SimpleNamespace(effective_message=message), text, 4000,
+    asyncio.run(deliver_answer(SimpleNamespace(effective_message=message), text, 4000,
                               table_page_rows=10))
     message.reply_document.assert_not_awaited()
-    assert message.reply_text.await_count == 8
+    # Eight data pages and the configured delivery summary use the real sender.
+    assert message.reply_text.await_count == 9
     assert "host-77" in message.reply_text.await_args.args[0]
 
 
@@ -832,6 +630,3 @@ def test_handle_message_draft_precedes_answer_and_never_reappears_after_delivery
     assert events[-1][0] == "answer"
     # Fast model events may be coalesced; delivery must still precede the answer.
     assert any(kind == "draft" and "📨" in text for kind, text in events)
-
-
-

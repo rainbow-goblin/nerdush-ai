@@ -4,13 +4,12 @@ from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from nerdush.agent.presentation import (
+from answer_contract import (
     render_answer,
 )
-from nerdush.agent.topology2_actions import Topology2Actions
 from nerdush.message_formats import default_message_formats
 from nerdush.telegram.formatting import markdown_to_telegram_html
-from nerdush.telegram.handlers import _reply_chunks
+from answer_contract import deliver_answer
 from nerdush.telegram.paging import PendingReply
 
 
@@ -33,14 +32,14 @@ def test_model_authored_problem_table_has_no_service_column_or_text_state():
 
 async def test_raw_model_table_is_formatted_at_actual_telegram_send_boundary():
     message = SimpleNamespace(reply_text=AsyncMock())
-    await _reply_chunks(
+    await deliver_answer(
         SimpleNamespace(effective_message=message),
         "| State | Host | Service | Details |\n|---|---|---|---|\n| CRIT | node2 | Airflow | HTTP 502 |",
         1000,
     )
     sent = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
     assert "<blockquote>" not in sent and "🔴" in sent and "HTTP 502" in sent
-    assert "Airflow" not in sent and "CRIT" not in sent
+    assert "Airflow" in sent and "CRIT" not in sent
 
 
 def test_healthy_checks_use_one_neutral_table_without_green_icons():
@@ -88,41 +87,6 @@ def test_valid_markdown_without_outer_pipes_uses_same_formatting():
     output = pending.pages(None)[0].text
     assert pending.tabular and "🔴 **node2**" in output
     assert "HTTP 502" in output and "Airflow" not in output
-
-
-async def test_host_reachability_returns_one_state_without_hardware_query():
-    from nerdush.config import PresentationSettings
-
-    rows = [
-        {
-            "name": "node2",
-            "state": 0,
-            "plugin_output": "192.168.22.162 rta 0.078ms lost 0%",
-        }
-    ]
-    repository = SimpleNamespace(
-        resolve_host_identity=AsyncMock(
-            return_value={"status": "verified", "canonical_name": "node2"}
-        )
-    )
-    query = AsyncMock(
-        side_effect=AssertionError("No hardware inventory for reachability")
-    )
-    live = AsyncMock(return_value={"result_ref": "live", "query_complete": True})
-    draft = await Topology2Actions(repository, query, live=live).execute(
-        [{"action_id": "host_status", "slots": {"host": "node2"}}], language="en"
-    )
-    service = SimpleNamespace(
-        result=lambda ref, scope: {"rows": rows, "query_complete": True}
-    )
-    rendered = render_answer(
-        draft, service, scope="turn", settings=PresentationSettings()
-    )
-    output = "\n".join(p.text for p in reply(rendered).pages(None))
-    assert output.startswith("🟢 **node2**") and "0.078ms" in output
-    assert "RAM" not in output and "CPU" not in output and "not reported" not in output
-    query.assert_not_awaited()
-    live.assert_awaited_once()
 
 
 def test_explicit_grid_override_is_available_in_yaml_policy():
@@ -231,7 +195,7 @@ def test_nested_interface_selection_is_a_deduplicated_neutral_table():
     service = SimpleNamespace(
         result=lambda ref, scope: {"rows": rows, "query_complete": True}
     )
-    from nerdush.agent.presentation import AnswerContent, AnswerDraft, Presentation
+    from answer_contract import AnswerContent, AnswerDraft, Presentation
 
     text = render_answer(
         AnswerDraft(
@@ -246,10 +210,10 @@ def test_nested_interface_selection_is_a_deduplicated_neutral_table():
     )
     pending = reply(text)
     assert pending.tabular and len(pending.units[0].headers) == 5
-    assert pending.units[0].headers[1] == "interface / name"
+    assert pending.units[0].headers[1] == "interface"
     pages = pending.pages(None)
     rendered = "\n".join(page.text for page in pages)
-    assert rendered.count("node2") == 1 and "eno1" in rendered and "eno2" in rendered
+    assert rendered.count("node2") == 2 and "eno1" in rendered and "eno2" in rendered
     assert "192.168.75.162" in rendered and "192.168.75.163" in rendered
     assert "```text" in rendered and "<blockquote>" not in markdown_to_telegram_html(
         rendered

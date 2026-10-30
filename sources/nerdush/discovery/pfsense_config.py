@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import ipaddress
 import json
 import logging
 import os
@@ -223,14 +222,6 @@ def _flag(element: ET.Element | None, path: str) -> bool:
 def _names(value: str) -> list[str]:
     """Split configured interface/server lists while preserving their source order."""
     return list(dict.fromkeys(part for part in re.split(r"[\s,;]+", value) if part))
-
-
-# Produce safe ip for discovery observations.
-def _safe_ip(value: str) -> str | None:
-    try:
-        return str(ipaddress.ip_address(str(value).strip()))
-    except ValueError:
-        return None
 
 
 # Decode custom options.

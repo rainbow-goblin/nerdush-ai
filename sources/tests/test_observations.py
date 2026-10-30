@@ -4,7 +4,7 @@ from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from nerdush.agent.presentation import (
+from answer_contract import (
     AnswerContent,
     AnswerDraft,
     Column,

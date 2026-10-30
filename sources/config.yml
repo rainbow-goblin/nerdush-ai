@@ -183,7 +183,6 @@ dns_resolution:
   # Endpoint scanning defaults to YAML/dns_references.yml. Optional
   # reference_paths overrides those paths; OS/hardware descriptions stay out.
 topology:
-  bulk_inspection_concurrency: 4
   redis_prefix: nerdush:topology:v1
   generation_ttl_seconds: 1209600
   ansible_inventory_baseline: bot/recipes/hosts
@@ -746,7 +745,6 @@ agent:
   # Full results share topology2_query retention bounds and result_ref rendering.
   livestatus_query:
     enabled: true
-    language_file: YAML/prompts/livestatus.yml
     socat_binary: socat
     timeout_seconds: 45
     timelimit_seconds: 30
@@ -907,7 +905,6 @@ agent:
     retrieval_candidate_k: 20
     hnsw_m: 16
     hnsw_ef_construction: 200
-    hnsw_ef_runtime: 50
     checkpoint_ttl_minutes: 43200
     continuity:
       max_prompt_tokens: 8192
@@ -919,12 +916,6 @@ agent:
     index_namespace: conversation-segments
     key_namespace: conversation-segment
     schema_version: v2
-    score_weights:
-      vector: 0.70
-      text: 0.20
-      recency: 0.10
-    literal_extraction:
-      pattern: '(?:/[A-Za-z0-9_.:/-]+|\b[A-Z][A-Z0-9_-]{2,}\b)'
     segment_summary:
       prompt: >-
         Extract a conversation-segment passport from historical source data.

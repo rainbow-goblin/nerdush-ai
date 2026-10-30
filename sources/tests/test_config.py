@@ -150,7 +150,6 @@ def test_load_settings_uses_fireworks_chat_and_embeddings(monkeypatch) -> None:
         == 12_288
     )
     assert settings.agent.conversation_segments.hnsw_m == 16
-    assert settings.agent.conversation_segments.hnsw_ef_runtime == 50
     assert settings.session_lifecycle.retention_cleanup_enabled is False
     assert settings.redis.vector_db == 0
     assert settings.redis.checkpoint_db == 0
@@ -478,4 +477,3 @@ def test_integrated_request_understanding_has_no_separate_runtime_configuration(
     assert not hasattr(settings.logging, "classifier")
     assert settings.llm.defaults.system_prompt_files == [
         "YAML/prompts/base.yml", "YAML/prompts/interpret.yml", "YAML/prompts/e0.yml"]
-

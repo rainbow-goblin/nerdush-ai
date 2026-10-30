@@ -59,14 +59,6 @@ def labels(language: str, formats: MessageFormats | None = None) -> tuple[str, .
                  ("rows", "of", "total", "shown", "remaining", "next", "all", "question"))
 
 
-def _clip_cell(value: str, limit: int, formats: MessageFormats) -> str:
-    """Bound a chat cell while the complete result remains retained upstream."""
-    if len(value) <= limit:
-        return value
-    suffix = formats.render("paging.clip_suffix", count=len(value) - limit)
-    return value[: max(1, limit - len(suffix))].rstrip() + suffix
-
-
 def _display_width(value: str) -> int:
     """Measure the widest explicit line, including wide Unicode characters."""
     return max((sum(0 if unicodedata.combining(char) or unicodedata.category(char) == "Cf"
@@ -992,7 +984,6 @@ class PendingReply:
             noun=noun, shown_label=shown, shown=self.shown, remaining_label=remaining,
             remaining=self.remaining, question=question if self.remaining else "")
         return self.formats.join("block", [notice, self.formats.label("paging.details_question", self.language)]) if self.has_details and self.view_mode is None else notice
-
 
 
 def continuation_count(text: str, default: int) -> int | None | bool:

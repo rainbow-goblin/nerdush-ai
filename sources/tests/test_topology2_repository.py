@@ -72,8 +72,6 @@ def collector(monkeypatch, *, fault=None):
 async def test_source_locators_share_resident_identity_and_reject_ambiguous_hosts(repo, monkeypatch):
     from copy import deepcopy
 
-    from nerdush.agent.host_locator import resolve_host_locator
-
     assert (await repo.resolve_host_identity("node"))["error"] == "topology2_unavailable"
     calls = collector(monkeypatch)
     await repo.initialize()
@@ -89,15 +87,16 @@ async def test_source_locators_share_resident_identity_and_reject_ambiguous_host
         "inventory_host": host.name, "checkmk_host": host.name, "address": "192.0.2.10",
     }
     assert resolved["identity"]["ipv4"] == ["192.0.2.10"]
-    assert await resolve_host_locator(repo, "192.0.2.10", backend="inventory") == (host.name, host.name, None)
-    assert (await resolve_host_locator(repo, "target", backend="checkmk"))[1] == "target"
-    assert (await resolve_host_locator(repo, "target", backend="inventory"))[2]["error"] == "inventory_locator_unavailable"
+    assert (await repo.resolve_host_identity("192.0.2.10"))["locators"]["inventory_host"] == host.name
+    target = await repo.resolve_host_identity("target")
+    assert target["locators"]["checkmk_host"] == "target"
+    assert not target["locators"].get("inventory_host")
     duplicate = deepcopy(host)
     duplicate.asset = "other-asset"
     duplicate.name = "other-host"
     repo.snapshot.hosts[duplicate.asset] = duplicate
     reindex(repo.snapshot)
-    assert (await resolve_host_locator(repo, "node-alias", backend="inventory"))[2]["error"] == "host_identity_ambiguous"
+    assert (await repo.resolve_host_identity("node-alias"))["error"] == "host_identity_ambiguous"
     assert (await repo.resolve_host_identity("missing"))["error"] == "host_identity_not_found"
     assert calls == [True]
 

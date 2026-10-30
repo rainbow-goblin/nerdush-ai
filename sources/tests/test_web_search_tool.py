@@ -9,20 +9,22 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from nerdush.agent.web_search_tool import register_web_search_tools
+from nerdush.agent.web_tool import register_web_tools
+from answer_contract import interface
 from nerdush.config import TavilySettings, ToolCacheSettings, ToolLoggingSettings
 from nerdush.websearch import TavilyConfigurationError, TavilySearchError
 
 
 # Set up the test scenario for tools.
 def _tools(web_search):
+    standard, declaration = interface(web_search.settings if web_search is not None else None)
     return {
         tool.name: tool
-        for tool in register_web_search_tools(
+        for tool in register_web_tools(
             web_search,
             tool_logging=ToolLoggingSettings(enabled=False),
             tool_result_encoding="compact",
-            tool_cache=ToolCacheSettings(),
+            tool_cache=ToolCacheSettings(), standard=standard, declaration=declaration,
         )
     }
 
@@ -55,11 +57,11 @@ def test_forwards_query_and_bounds_max_results() -> None:
     result = _invoke(tools["search_web"], query="CVE-2026-1234", max_results=999)
     assert result["ok"] is True
     web_search.search.assert_awaited_once_with(
-        "CVE-2026-1234",
+        query="CVE-2026-1234",
         max_results=20,
         search_depth="basic",
-        topic="general",
-        include_answer=False,
+        topic=None,
+        include_answer=None,
     )
 
 

@@ -497,9 +497,8 @@ def test_delivery_controls_use_persisted_request_language():
     asyncio.run(exercise())
 
 
-
 def test_monitoring_quotes_preserve_details_and_wait_for_next_rows():
-    from nerdush.agent.presentation import render_problem_report
+    from answer_contract import render_problem_report
     from nerdush.config import PresentationSettings
     from nerdush.telegram.formatting import markdown_to_telegram_html
     from nerdush.telegram.paging import PendingReply
@@ -689,7 +688,6 @@ def test_narrow_table_keeps_all_meaningful_columns_despite_the_wide_table_limit(
     assert not reply.has_details
     output = "\n".join(page.text for page in reply.pages(None))
     assert "A" in output and "B" in output and "C" in output
-
 
 
 async def test_switch_view_removes_previous_delivered_view_only_after_replacement():

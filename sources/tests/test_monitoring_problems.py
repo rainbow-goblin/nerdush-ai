@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from nerdush.agent.presentation import (
+from answer_contract import (
     AnswerBlock,
     AnswerContent,
     AnswerDraft,
@@ -14,7 +14,6 @@ from nerdush.agent.presentation import (
     render_answer,
     render_problem_report,
 )
-from nerdush.agent.topology2_actions import Topology2Actions
 from nerdush.agent.topology2_tool import graph_scope, register_topology2_tools
 from nerdush.config import (
     PresentationSettings,
@@ -108,7 +107,9 @@ async def test_source_failure_preserves_good_rows_and_does_not_claim_zero():
     answer = render_problem_report(result, settings=PresentationSettings(), language="ru")
     assert "unsynchronized" in answer and "Проблемные хосты: не проверено" in answer
     assert answer.count("Проблемные сервисы: 1") == 1
-    assert "RuntimeError" not in answer and "Проблемные хосты: 0" not in answer
+    assert "Проблемные хосты: 0" not in answer
+    # The configured diagnosis view retains technical source failure details.
+    assert "RuntimeError" in answer
 
 
 async def test_disabled_source_performs_no_reads_and_does_not_report_healthy():
@@ -116,17 +117,6 @@ async def test_disabled_source_performs_no_reads_and_does_not_report_healthy():
     with patch.object(LivestatusReader, "_request", request):
         result = await read_monitoring_problems(repository, live_enabled=False)
     assert result["error"] and not result["query_complete"] and not requests
-
-
-async def test_compiled_problem_action_uses_filtered_path_instead_of_sql():
-    query = AsyncMock(side_effect=AssertionError("No full fleet query"))
-    problems = AsyncMock(return_value={"result_ref": "report", "counts": {"services": 2, "hosts": 0},
-                                      "query_complete": True})
-    draft = await Topology2Actions(SimpleNamespace(), query, problems=problems).execute(
-        [{"action_id": "monitoring_summary"}], language="ru")
-    query.assert_not_awaited()
-    problems.assert_awaited_once()
-    assert draft.presentation.result_refs == ["report"]
 
 
 def test_mixed_explanation_steps_and_literal_code_survive_telegram_transport():

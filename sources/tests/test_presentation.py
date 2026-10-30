@@ -1,10 +1,10 @@
-"""Display policy protects readable answers without changing SQL evidence."""
+"""Production display policies preserve selected evidence and retained Details."""
 
 from copy import deepcopy
 from decimal import Decimal
 
 import pytest
-from nerdush.agent.presentation import (
+from answer_contract import (
     AnswerContent,
     AnswerDraft,
     Column,
@@ -33,6 +33,11 @@ def render(service, **presentation):
     return render_answer(draft, service, scope="turn", language="ru")
 
 
+def nested_tables(answer):
+    """Inspect complete structural evidence carried beside the mobile overview."""
+    return [nested for table in answer.tables for row in table.nested_tables for nested in row]
+
+
 def test_nested_selected_values_are_complete_and_original_evidence_is_unchanged():
     disks = {
         f"disk-{i}": {
@@ -49,8 +54,10 @@ def test_nested_selected_values_are_complete_and_original_evidence_is_unchanged(
     answer = render(service)
     assert all(f"node-{i}" in answer for i in range(21))
     assert "graph/" not in answer and "sha256:" not in answer
-    assert '"partitions"' not in answer and "serial-25" in answer
-    assert "partitions: part: 25" in answer
+    details = nested_tables(answer)
+    assert len(details) == 21
+    assert all("serial-25" in str(table.rows) and "part: 25" in str(table.rows) for table in details)
+    assert all(table.headers == tuple(disks) and len(table.rows[0]) == 26 for table in details)
     assert "(+" not in answer and "Нужны подробности?" not in answer
     assert service.payload == before
 
@@ -121,11 +128,13 @@ def test_full_detail_keeps_every_requested_fact_but_refs_are_opt_in():
         ]
     )
     answer = render(service, purpose="details")
-    assert all(f"serial-{i}" in answer for i in range(47))
-    assert "partitions / p1: 47" in answer and "Нужны подробности?" not in answer
-    assert REF not in answer and '"serial"' not in answer
+    details = nested_tables(answer)
+    assert len(details) == 1 and len(details[0].rows[0]) == 47
+    assert all(f"serial-{i}" in str(details[0].rows) for i in range(47))
+    assert "p1: 47" in str(details[0].rows)
+    assert REF not in str(details)
     explicit = render(service, purpose="details", show_references=True)
-    assert REF in explicit
+    assert REF in str(nested_tables(explicit))
 
 
 def test_reference_alias_and_json_recursive_edge_cannot_leak_metadata():
@@ -173,8 +182,16 @@ def test_byte_units_are_explicit_and_converted_without_float_rounding():
     assert "1024 GiB" in answer and "995.56 GiB" in answer
     assert "1000204886016 bytes" in answer and "0 GB" in answer
     assert service.payload["rows"][0]["usable"] == 1068973527040
-    with pytest.raises(ValueError, match="display_unit_requires_source_unit"):
-        Column(key="unknown", label="No unit evidence", display_unit="GiB")
+    from answer_contract import interface
+
+    standard, _ = interface()
+    normalized = standard.normalize_answer({
+        "content": {}, "presentation": {"columns": [
+            {"key": "unknown", "label": "No unit evidence", "display_unit": "GiB"}
+        ]},
+    })
+    assert normalized.presentation.columns[0].display_unit is None
+    assert any(issue.code == "display_unit_without_source_unit" for issue in normalized.diagnostics)
 
 
 def test_small_positive_capacity_is_not_rounded_to_zero():
@@ -223,19 +240,20 @@ def test_coverage_and_failure_reasons_remain_visible_without_raw_refs():
         coverage={"base_rows": 3, "unknown_filters": 2},
         issues=[{"ref": REF, "reason": "source failed", "data_state": "failed"}],
     )
-    answer = render(service)
-    assert "Неполное покрытие" in answer and "unknown_filters: 2" in answer
-    assert "source failed" in answer and "data_state: failed" in answer
+    answer = render(service, purpose="diagnosis")
+    assert "Неопределённые проверки условий: 2" in answer
+    assert "source failed" in answer
+    assert service.payload["issues"][0]["data_state"] == "failed"
     assert REF not in answer
 
 
-def test_full_flat_inventory_uses_complete_labeled_records():
+def test_full_flat_inventory_preserves_all_selected_rows():
     service = Results(
         [{"host": f"node-{i}", "serial": f"serial-{i}"} for i in range(80)]
     )
     answer = render(service, purpose="details")
     assert all(f"serial-{i}" in answer for i in range(80))
-    assert "| ---" not in answer and "- host: node-79" in answer
+    assert "| node-79 | serial-79 |" in answer
     assert "Нужны подробности?" not in answer
 
 
@@ -273,8 +291,12 @@ def test_last_nested_failure_is_never_replaced_by_a_first_n_sample(purpose):
         ]
     )
     answer = render(service, purpose=purpose)
-    assert "late critical evidence" in answer and "status: failed" in answer
-    assert "sequence: 39" in answer and "sequence: 0" in answer
+    tables = nested_tables(answer)
+    assert len(tables) == 1
+    assert len(tables[0].rows) == 40
+    assert tables[0].headers == ("sequence", "observation")
+    assert tables[0].rows[-1] == ("39", "status: failed; reason: late critical evidence")
+    assert tables[0].rows[0][0] == "0"
     assert "(+" not in answer and '{"' not in answer
 
 
@@ -306,7 +328,10 @@ def test_summary_view_is_explicit_and_full_evidence_remains_retained(purpose):
     )
     assert "unnecessary exhaustive body" not in answer
     assert "80" in answer and "late critical evidence" in answer
-    assert "unknown_filters: 4" in answer and "source timeout" in answer
+    if purpose == "diagnosis":
+        assert "Неопределённые проверки условий: 4" in answer and "source timeout" in answer
+    else:
+        assert "Полноту проверки условий подтвердить не удалось" in answer
     assert service.payload == before
 
 
@@ -328,17 +353,11 @@ def test_missing_summaries_do_not_override_hidden_rows():
     assert "last relevant observation" not in render(service, include_rows=False)
 
 
-def test_legacy_detail_is_normalized_to_generic_purpose():
-    assert Presentation.model_validate({"detail": "full"}).purpose == "details"
-    assert Presentation.model_validate({"detail": "summary"}).purpose == "overview"
-    assert "detail" not in Presentation.model_json_schema()["properties"]
-
-
-async def test_large_nested_diagnosis_is_delivered_with_all_selected_evidence():
+async def test_large_nested_diagnosis_retains_every_detail_for_telegram():
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from nerdush.telegram.handlers import _reply_chunks
+    from answer_contract import deliver_answer
 
     service = Results(
         [
@@ -357,13 +376,17 @@ async def test_large_nested_diagnosis_is_delivered_with_all_selected_evidence():
     )
     answer = render(service, purpose="diagnosis")
     message = SimpleNamespace(reply_text=AsyncMock(), reply_document=AsyncMock())
-    await _reply_chunks(
+    await deliver_answer(
         SimpleNamespace(effective_message=message),
         answer,
         4000,
     )
     message.reply_document.assert_not_awaited()
-    complete = "\n".join(call.args[0] for call in message.reply_text.await_args_list)
-    assert "event-0 / observation / status: ok" in complete
-    assert "event-39 / observation / status: failed" in complete
+    from nerdush.telegram.paging import PendingReply
 
+    pending = PendingReply.parse(answer, chunk_size=4000, page_rows=10, width_chars=80)
+    details = "\n".join(page.text for page in pending.extra_pages(0, len(pending.units)))
+    assert "event-0" in details and "status" in details and "ok" in details
+    assert "event-39" in details and "failed" in details
+    statuses = [table.rows[0][-1] for table in nested_tables(answer) if table.headers == ("message", "status")]
+    assert statuses == ["ok"] * 39 + ["failed"]
