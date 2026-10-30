@@ -544,7 +544,8 @@ def test_long_table_formatter_delivers_complete_balanced_blocks_without_file() -
     message.reply_document.assert_not_awaited()
     # Eight data pages and the configured delivery summary use the real sender.
     assert message.reply_text.await_count == 9
-    assert "host-77" in message.reply_text.await_args.args[0]
+    assert "host-77" in message.reply_text.await_args_list[-2].args[0]
+    assert message.reply_text.await_args.args[0] == "Total: 78 table rows. Shown: 78. Remaining: 0."
 
 
 def test_long_deterministic_reply_uses_chat_blocks_without_file() -> None:

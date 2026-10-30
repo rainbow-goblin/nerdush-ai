@@ -33,6 +33,9 @@ def interface(web_settings=None):
 
 
 _STANDARD, _DECLARATION = interface()
+_PRESENTATION = PresentationSettings.model_validate(
+    yaml.safe_load((ROOT / "config.yml").read_text())["agent"]["e0"]["presentation"]
+)
 AnswerDraft = _STANDARD.answer_model
 AnswerContent = _STANDARD.models["AnswerContent"]
 AnswerBlock = _STANDARD.models["AnswerBlock"]
@@ -42,7 +45,7 @@ Presentation = _STANDARD.models["Presentation"]
 
 def render_answer(draft, service, *, scope, settings=None, language="en"):
     """Exercise the actual renderer with injected schemas and quantity policy."""
-    settings = (settings or PresentationSettings()).model_copy(
+    settings = (settings or _PRESENTATION).model_copy(
         update={"quantity_units": _STANDARD.quantities}
     )
     return _render_answer(
