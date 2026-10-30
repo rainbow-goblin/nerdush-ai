@@ -227,9 +227,10 @@ async def test_repository_rebuild_publishes_only_a_completed_bundle(graph, monke
     entered, release, stopped = Event(), Event(), Event()
     received_cancel = []
 
-    def rebuild(staged, declaration, *, cancel):
+    def rebuild(staged, declaration, *, cancel, generation):
         """Hold only the staged worker to inspect publication and cancellation."""
         received_cancel.append(cancel)
+        assert generation == original.generation
         entered.set()
         try:
             if not release.wait(3):
@@ -237,7 +238,7 @@ async def test_repository_rebuild_publishes_only_a_completed_bundle(graph, monke
             check_cancel(cancel)
             if outcome == "failure":
                 raise RuntimeError("index failure")
-            reindex(staged, declaration, cancel=cancel)
+            reindex(staged, declaration, cancel=cancel, generation=generation)
         finally:
             stopped.set()
 

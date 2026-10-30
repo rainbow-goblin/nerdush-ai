@@ -239,7 +239,8 @@ def _keep_observed(snapshot: Snapshot, run: Run) -> Run:
 
 
 # Produce the derived indexes; they are never serialized.
-def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cancel=None, references_only=False) -> None:
+def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cancel=None, references_only=False,
+            generation=None) -> None:
     """Rebuild every index from the final graph; no old asset posting survives.
 
     Build dictionaries privately before assigning them. Repositories call this
@@ -302,6 +303,11 @@ def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cance
         for value, assets in index.items():
             references.setdefault(value.casefold(), set()).update(assets)
     if bundle is not None:
+        from uuid import uuid4
+        from .identity import build_entity_index
+        bundle.identity_generation = (generation or getattr(snapshot.indexes, "identity_generation", "")
+                                      or f"topology2-{uuid4().hex}")
+        bundle.entities = build_entity_index(bundle, declaration, references, cancel=cancel)
         names = {asset for asset in snapshot.hosts}
         names.update(references)
         for index in namespaces.values():

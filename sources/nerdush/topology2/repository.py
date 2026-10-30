@@ -110,7 +110,8 @@ class Topology2Repository:
             previous_id = previous.snapshot.indexes.build_id if previous.snapshot.indexes is not None else None
             logger.info("TOPOLOGY2 resident index rebuild started generation=%s previous_build_id=%s", previous.generation, previous_id)
             try:
-                await asyncio.to_thread(reindex, staged, self.reader.catalogue.declaration, cancel=cancel)
+                await asyncio.to_thread(reindex, staged, self.reader.catalogue.declaration, cancel=cancel,
+                                        generation=previous.generation)
             except BaseException:
                 cancel.set()
                 logger.exception("TOPOLOGY2 resident index rebuild failed retained_generation=%s retained_build_id=%s", previous.generation, previous_id)
@@ -130,7 +131,16 @@ class Topology2Repository:
         key = selector.strip().casefold().rstrip(".")
         if snapshot.indexes is not None:
             from .dns_enrichment import reference_is_current
-            return sorted(asset for asset in snapshot.by_reference.get(key, ())
+            bundle = snapshot.indexes
+            if bundle.entities is not None:
+                try:
+                    addresses = bundle.entities.lookup(selector, kind="Host", namespace="reference")
+                except ValueError:
+                    return []
+                assets = {bundle.scopes[path].rows[row][0].asset for path, row in addresses}
+            else:
+                assets = snapshot.by_reference.get(key, ())
+            return sorted(asset for asset in assets
                           if reference_is_current(snapshot.hosts[asset], key,
                               snapshot.connection_targets.get(asset, {}).get("address")))
         matches = {asset for asset, host in snapshot.hosts.items()
@@ -140,6 +150,39 @@ class Topology2Repository:
                 if reference.casefold() == key:
                     matches.update(asset for asset in assets if asset in snapshot.hosts)
         return sorted(matches)
+
+    async def resolve_entity_identity(self, selector, *, kind=None, namespace="name", scope=None) -> dict[str, Any]:
+        """Resolve an exact ref or typed locators in one captured graph generation.
+
+        Candidates point to canonical rows. Identity does not grant a transport
+        target, require Host ancestry or assert absence from unavailable sources.
+        """
+        if not self.ready:
+            return {"status": "unavailable", "error": "topology2_unavailable"}
+        resident = self.capture()
+        bundle = resident.snapshot.indexes
+        if bundle is None or bundle.entities is None:
+            return {"status": "unavailable", "error": "entity_index_unavailable", "generation": resident.generation}
+        try:
+            addresses = bundle.entities.lookup(selector, kind=kind, namespace=namespace, scope=scope)
+        except (ValueError, TypeError) as exc:
+            return {"status": "invalid", "error": str(exc), "generation": resident.generation}
+        candidates = []
+        for path, row in addresses:
+            record, owner = bundle.scopes[path].rows[row]
+            reference = bundle.entities.by_address[(path, row)]
+            candidate = {"reference": reference.token, "entity_kind": reference.kind,
+                         "identity": reference.as_dict(), "record_path": path,
+                         "record_key": owner.key,
+                         "stability": "generation" if reference.generation is not None else "native"}
+            if getattr(record, "name", None):
+                candidate["canonical_name"] = record.name
+            candidates.append(candidate)
+        status = "verified" if len(candidates) == 1 else "ambiguous" if candidates else "not_found"
+        result = {"status": status, "generation": resident.generation, "candidates": candidates}
+        if len(candidates) == 1:
+            result.update(candidates[0])
+        return result
 
     async def resolve_host_identity(self, selector: str) -> dict[str, Any]:
         """Resolve source locators from the current resident generation only."""
@@ -350,7 +393,7 @@ class Topology2Repository:
             if self.dns_resolver is not None:
                 from .dns_enrichment import enrich
                 await enrich(snapshot, self.dns_resolver, self.reader.catalogue.declaration, rebuild_indexes=False)
-            await asyncio.to_thread(reindex, snapshot, self.reader.catalogue.declaration)
+            await asyncio.to_thread(reindex, snapshot, self.reader.catalogue.declaration, generation=generation)
             from nerdush.discovery.acquisition_errors import safe_detail
             for source, reason in sorted(snapshot.source_failures.items()):
                 logger.warning("TOPOLOGY2 resident source incomplete source=%s reason=%s", source, safe_detail(reason))

@@ -586,8 +586,8 @@ class Declaration:
         """Reject unsupported MAC selection policies before registration starts."""
 
         try:
-            if not isinstance(self.identity, dict) or set(self.identity) - {"mac_anchor"}:
-                raise ValueError("identity must declare only mac_anchor")
+            if not isinstance(self.identity, dict) or set(self.identity) - {"mac_anchor", "entities"}:
+                raise ValueError("identity must declare mac_anchor and/or entities")
             policy = self.identity.get("mac_anchor", {})
             if not isinstance(policy, dict) or set(policy) - {"order", "preferred_interfaces"}:
                 raise ValueError("invalid MAC anchor policy")
@@ -602,8 +602,85 @@ class Declaration:
                     if not isinstance(pattern, str):
                         raise TypeError("preferred interface patterns must be strings")
                     re.compile(pattern)
+            self._check_entity_identities()
         except (ValueError, TypeError, AttributeError, re.error) as exc:
             raise SchemaError(f"identity: {exc}") from exc
+
+    def _check_entity_identities(self) -> None:
+        """Check static identity operands against canonical kinds, never Live."""
+        entities = self.identity.get("entities", {})
+        if not isinstance(entities, dict):
+            raise ValueError("entities must be a mapping of indexed record paths")
+        scalar_types = {"str", "text", "int", "bool", "enum", "mac", "ip", "ipv4", "ipv6",
+                        "ip_network", "cidr", "path", "url", "iso8601"}
+
+        def traverse(path):
+            kind, ancestors, key_type = "Snapshot", [], "str"
+            for part in path.split("."):
+                ancestors.append((kind, key_type))
+                declared = self.kinds[kind]["fields"][part]["type"].removesuffix("?")
+                collection = re.fullmatch(r"(list|map)\[(?:str -> )?(\w+)\]", declared)
+                kind = collection[2] if collection else declared
+                key_type = "int" if collection and collection[1] == "list" else "str"
+            return kind, ancestors, key_type
+
+        def operand_type(kind, ancestors, key_type, path):
+            if not isinstance(path, str) or not path or any(p.startswith("_") for p in path.split(".")):
+                raise ValueError("identity operand must name a static field")
+            parts, parents = path.split("."), list(ancestors)
+            if parts[0] == "host" and "host" not in self.kinds[kind]["fields"]:
+                choices = [(k, t) for k, t in [*parents, (kind, key_type)] if k in {"Host", "MonitoringTarget"}]
+                if not choices:
+                    raise ValueError("identity operand has no host context")
+                kind, key_type = choices[-1]
+                parts = parts[1:]
+            elif parts[0] == "parent":
+                while parts and parts[0] == "parent":
+                    kind, key_type = parents.pop()
+                    parts = parts[1:]
+            elif parts[0] in {k.lower() for k, _ in parents if k != "Snapshot"}:
+                kind, key_type = next((k, t) for k, t in reversed(parents) if k.lower() == parts[0])
+                parts = parts[1:]
+            if parts == ["key"] and "key" not in self.kinds[kind]["fields"]:
+                return key_type
+            for i, part in enumerate(parts):
+                declared = self.kinds[kind]["fields"][part]["type"].removesuffix("?")
+                if i < len(parts) - 1 and declared not in self.kinds:
+                    raise ValueError("identity operands cannot traverse collections")
+                kind = declared
+            return kind
+
+        try:
+            for path, rule in entities.items():
+                if path not in self.indexing.get("scopes", []):
+                    raise ValueError("entity identity requires an indexed record path")
+                if (not isinstance(rule, dict) or set(rule) != {"key", "scope", "stability", "locators"}
+                        or rule["stability"] not in {"native", "generation"}
+                        or not isinstance(rule["key"], list) or not rule["key"]
+                        or any(not isinstance(p, str) for p in rule["key"])
+                        or len(set(rule["key"])) != len(rule["key"])
+                        or not isinstance(rule["scope"], dict) or not isinstance(rule["locators"], dict)):
+                    raise ValueError("invalid entity identity rule")
+                kind, ancestors, key_type = traverse(path)
+                for label in rule["scope"]:
+                    if not isinstance(label, str) or not label or label.startswith("_"):
+                        raise ValueError("invalid identity scope label")
+                for field in [*rule["key"], *rule["scope"].values()]:
+                    if operand_type(kind, ancestors, key_type, field) not in scalar_types:
+                        raise ValueError("identity keys and scopes must be scalar")
+                for namespace, locator in rule["locators"].items():
+                    if (not isinstance(namespace, str) or not namespace or namespace.startswith("_")
+                            or not isinstance(locator, dict) or set(locator) != {"fields", "normalize"}
+                            or locator["normalize"] not in {"exact", "casefold", "dns", "mac", "ip"}
+                            or not isinstance(locator["fields"], list) or not locator["fields"]):
+                        raise ValueError("invalid entity locator")
+                    for field in locator["fields"]:
+                        declared = operand_type(kind, ancestors, key_type, field)
+                        inner = re.fullmatch(r"list\[(\w+)\]", declared)
+                        if (inner[1] if inner else declared) not in scalar_types:
+                            raise ValueError("identity locators require scalars or scalar lists")
+        except (KeyError, IndexError, StopIteration) as exc:
+            raise ValueError("unknown entity identity field or owner") from exc
 
     # Produce an early failure for a malformed declaration.
     def _check_spec(self, kind: str, field: str, spec: Any) -> None:
