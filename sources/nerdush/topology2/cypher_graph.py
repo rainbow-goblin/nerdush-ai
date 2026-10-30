@@ -28,6 +28,7 @@ class Node:
     host: object = None
     origin: tuple | None = None
     projection: bool = False
+    external_identity: tuple[str, str] | None = None
 
     def __hash__(self):
         """Distinct/grouping compares graph identities rather than mutable records."""
@@ -190,7 +191,7 @@ class GraphView:
         self._reference_peers = {}
         self.root = self.node("Snapshot", snapshot, (), None, "", None)
 
-    def node(self, kind, value, uid, key=None, path="", host=None, origin=None):
+    def node(self, kind, value, uid, key=None, path="", host=None, origin=None, external_identity=None):
         """Reuse wrappers by location, never by possibly shared MAC/IP/name values."""
         if value is None:
             return None
@@ -200,7 +201,7 @@ class GraphView:
             uid = ("resident", kind, id(value), key)
         if uid not in self.nodes:
             self.nodes[uid] = Node(uid, kind, value, key, path, host, origin,
-                                   bool(self.schema.kinds.get(kind, {}).get("projection_record")))
+                                   bool(self.schema.kinds.get(kind, {}).get("projection_record")), external_identity)
         return self.nodes[uid]
 
     def property(self, value, name):

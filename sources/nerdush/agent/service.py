@@ -650,6 +650,15 @@ class AgentService(E0Nodes):
                     input_user_id=origin.get("user_id"),
                     input_message_id=origin.get("message_id"),
                 )
+            entity_references = {}
+            entity_locators = {}
+            for reference in getattr(state["answer"], "result_refs", ()):
+                try:
+                    selected = self.query_service.result(reference, scope=graph_scope())
+                except ValueError:
+                    continue
+                entity_references.update(selected.get("entity_references", {}))
+                entity_locators.update(selected.get("entity_locators", {}))
             await self.sessions.persist_turn(
                 state["thread_id"],
                 state["user_text"],
@@ -663,6 +672,8 @@ class AgentService(E0Nodes):
                 request_id=state["request_id"],
                 lock_token=(self.segment_manager.lock_token(state["thread_id"])
                             if self.segment_manager else None),
+                entity_references=entity_references,
+                entity_locators=entity_locators,
             )
         else:
             await asyncio.gather(

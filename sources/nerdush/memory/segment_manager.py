@@ -171,9 +171,9 @@ class ConversationSegmentManager:
         thread_id = await self.sessions.current_thread(conversation_id)
         if thread_id:
             meta = await self.sessions.metadata(thread_id)
-            # Old active windows have no v2 manifest. Begin a new session; never
-            # interpret v1 summaries as a v2 ledger or run a migration.
-            if meta.get("schema_version") != "v2":
+            # Old active windows have no v3 manifest. Begin a new session;
+            # old summaries/passports are not reinterpreted or migrated.
+            if meta.get("schema_version") != "v3":
                 await self.sessions.end_thread_cas(
                     conversation_id, thread_id, reason="new_session"
                 )
@@ -227,7 +227,7 @@ class ConversationSegmentManager:
         candidate = next(
             (m for m in candidates if m.get("session_id") == session_id), None
         )
-        if not candidate or candidate.get("schema_version") != "v2":
+        if not candidate or candidate.get("schema_version") != "v3":
             return False
         current = await self.sessions.current_thread(conversation_id)
         if current == candidate["thread_id"]:
@@ -242,7 +242,7 @@ class ConversationSegmentManager:
             candidate = next(
                 (m for m in candidates if m.get("session_id") == session_id), None
             )
-            if not candidate or candidate.get("schema_version") != "v2":
+            if not candidate or candidate.get("schema_version") != "v3":
                 return False
             current = await self.sessions.current_thread(conversation_id)
             if current and current != candidate["thread_id"]:
@@ -450,33 +450,43 @@ class ConversationSegmentManager:
         return PreparedConversation(proposed, capsule, retrieval, rolled, budget)
 
     async def _topology_refs(self, records):
-        if not self.topology or not self.topology.ready:
-            return []
         refs = []
+        from nerdush.topology2.identity import EntityReference
+        topology_ready = self.topology is not None and self.topology.ready
         for record in records:
+            for token, generation in record.entity_references.items():
+                exact = EntityReference.parse(token)
+                refs.append(TopologyReference(reference=token, entity_kind=exact.kind,
+                    graph_generation=generation, entity_reference=exact.as_dict(),
+                    locators=record.entity_locators.get(token, {}),
+                    message_refs=[message_reference(record)]))
+            # This recognizes an explicit wire format, not entity meaning in
+            # free prose. The source transcript retains the original evidence.
+            import re
+            for token in dict.fromkeys(re.findall(r"(?<![\w])entity:v1:[A-Za-z0-9_-]+", record.content)):
+                try:
+                    exact = EntityReference.parse(token)
+                except ValueError:
+                    continue
+                if token not in record.entity_references:
+                    refs.append(TopologyReference(reference=token, entity_kind=exact.kind,
+                        graph_generation=exact.generation or "", entity_reference=exact.as_dict(),
+                        message_refs=[message_reference(record)]))
+            if record.entity_references or not topology_ready:
+                continue
             found = await self.topology.find_host_references(record.content)
             for reference in found.get("references", []):
                 selector = reference.get("reference", reference.get("text", ""))
                 if not selector:
                     continue
-                resolved = await self.topology.resolve_host_identity(selector)
-                if resolved.get("status") != "verified":
-                    continue
-                names = {"name": resolved["canonical_name"]}
-                hardware = resolved.get("identity", {})
-                if hardware.get("product_uuid"):
-                    names["product_uuid"] = hardware["product_uuid"]
-                if hardware.get("serial"):
-                    names["serial"] = hardware["serial"]
+                # A name in old prose is a locator, not proof of which machine
+                # existed then. Do not acquire today's hardware for that prose.
                 refs.append(
                     TopologyReference(
                         reference=selector,
-                        entity_kind="host"
-                        if resolved.get("asset_id")
-                        else "monitoring_target",
-                        graph_generation=resolved["generation"],
-                        asset_id=resolved.get("asset_id", ""),
-                        locators=names,
+                        entity_kind="host",
+                        graph_generation="",
+                        locators={"name": selector},
                         message_refs=[message_reference(record)],
                     )
                 )
@@ -490,14 +500,14 @@ class ConversationSegmentManager:
         job = OutboxJob(
             job_id=f"passport-index:{kind}:{identity}:{passport.revision}:{store._descriptor().index_suffix}",
             kind="passport_index",
-            payload={"schema_version": "v2", "kind": kind, "identity": identity},
+            payload={"schema_version": "v3", "kind": kind, "identity": identity},
         )
         async with self.sessions.redis.pipeline(transaction=True) as pipe:
             self.outbox.enqueue(pipe, job)
             await pipe.execute()
 
     async def process_passport_index(self, payload):
-        if payload.get("schema_version") != "v2":
+        if payload.get("schema_version") != "v3":
             return
         store = (
             self.store if payload["kind"] == "segment" else self.session_passport_store
@@ -542,7 +552,7 @@ class ConversationSegmentManager:
         recovered = 0
         async for stream_id, job in self.outbox.dead_jobs():
             payload = job.payload
-            if job.kind not in {"segment_archive", "session_finalize"} or payload.get("schema_version") != "v2":
+            if job.kind not in {"segment_archive", "session_finalize"} or payload.get("schema_version") != "v3":
                 continue
             meta = await self.sessions.metadata(payload.get("thread_id", ""))
             if not meta or meta.get("epoch", "") != payload.get("epoch", ""):
@@ -565,7 +575,7 @@ class ConversationSegmentManager:
         await self.process_segment_archive(payload, extraction_only=True)
 
     async def process_segment_archive(self, payload, *, extraction_only=False):
-        if payload.get("schema_version") != "v2":
+        if payload.get("schema_version") != "v3":
             logger.info("LEGACY_CONVERSATION_JOB_RETIRED")
             return
         thread_id = payload["thread_id"]
@@ -682,7 +692,7 @@ class ConversationSegmentManager:
 
     async def process_session_finalize(self, payload):
         """Seal-based finalization reuses segment extraction and the reducer."""
-        if payload.get("schema_version") != "v2":
+        if payload.get("schema_version") != "v3":
             return
         thread_id = payload["thread_id"]
         meta = await self.sessions.metadata(thread_id)
@@ -703,7 +713,7 @@ class ConversationSegmentManager:
             chunk_no = int(meta.get("next_chunk_no", 1))
             await self.process_segment_archive(
                 {
-                    "schema_version": "v2",
+                    "schema_version": "v3",
                     "epoch": payload.get("epoch", ""),
                     "thread_id": thread_id,
                     "chunk_no": chunk_no,

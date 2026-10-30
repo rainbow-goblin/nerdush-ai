@@ -231,5 +231,9 @@ def execute_result(request, inputs, limits):
         if any(join_coverage.values()):
             result["query_complete"] = False
     result["row_count"] = len(result["rows"])
+    result["entity_references"] = {token: generation for original in inputs
+                                    for token, generation in original.get("entity_references", {}).items()}
+    result["entity_locators"] = {token: evidence for original in inputs
+                                for token, evidence in original.get("entity_locators", {}).items()}
     from nerdush.observations.adapters import compose_observations
     return compose_observations(result, inputs, origins)

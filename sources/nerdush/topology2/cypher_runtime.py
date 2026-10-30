@@ -24,7 +24,7 @@ from .query_schema import collection_type
 FUNCTIONS = frozenset({"coalesce", "size", "length", "head", "last", "keys", "properties", "labels", "type",
     "nodes", "relationships", "startnode", "endnode", "tolower", "toupper", "trim", "ltrim", "rtrim",
     "tostring", "tointeger", "tofloat", "toboolean", "abs", "ceil", "ceiling", "floor", "round", "sqrt",
-    "substring", "split", "replace", "reverse", "range", "elementid", "infra.incidr", "infra.perf",
+    "substring", "split", "replace", "reverse", "range", "elementid", "infra.entityref", "infra.incidr", "infra.perf",
     "datetime", "date", "timestamp", "duration", "duration.between", "log", "log10", "exp", "infra.percent",
     'infra.dbm', 'infra.milliwatts', *AGGREGATES})
 FUNCTION_ARITIES = {name: (1,1) for name in FUNCTIONS} | {
@@ -187,6 +187,10 @@ class Validator:
                 if types[0] not in STRING_TYPES | {"map", "unknown", *self.graph.kinds} or types[1] not in STRING_TYPES | {"unknown"}:
                     raise QueryError("infra.perf_requires_performance_data_and_metric_name")
                 return "float"
+            if name == "infra.entityref":
+                if types[0] not in {"unknown", "node", *self.graph.kinds}:
+                    raise QueryError("infra.entityRef_requires_node")
+                return "str"
             if name == "keys":
                 return "list[str]"
             return "list[unknown]" if name in {"keys", "labels", "nodes", "relationships", "range", "split"} else "map" if name == "properties" else "int" if name in {"size", "length", "tointeger"} else "bool" if name in {"infra.incidr", "toboolean"} else "str" if name in {"tolower", "toupper", "trim", "ltrim", "rtrim", "tostring", "replace", "substring", "elementid", "type"} else "unknown"
@@ -764,6 +768,13 @@ class Executor:
             return value.end
         if name == "elementid":
             return repr(value.uid)
+        if name == "infra.entityref":
+            if not isinstance(value, Node):
+                raise QueryError("infra.entityRef_requires_node")
+            from .retained_values import node_identity
+            self.current_reads.append((value, "key"))
+            identity = node_identity(value, self.graph)
+            return identity[0] if identity is not None else None
         if name in {"tolower", "toupper", "trim", "ltrim", "rtrim"}:
             if not isinstance(value, str):
                 raise QueryError("string_function_requires_string")
@@ -1142,6 +1153,15 @@ class Executor:
                 else:
                     before = self.unknown_operands
                     value, evidence = self.measured(expr, source, group if has_aggregate else None)
+                    if has_aggregate and not aggregated(expr):
+                        # A grouping value represents every row in its bucket.
+                        # Retaining only the representative row's reads would
+                        # identify an arbitrary member as the whole group.
+                        evidence = list(dict.fromkeys([
+                            *evidence,
+                            *(read for member in group[1:]
+                              for read in self.measured(expr, member)[1]),
+                        ]))
                     if aggregated(expr) and self.unknown_operands > before:
                         self.aggregate_coverage.setdefault(label, {"unknown": 0})["unknown"] += self.unknown_operands - before
                     if isinstance(value, Node) and materialize_nodes:
@@ -1287,10 +1307,36 @@ class Executor:
         if len(frames) > self.budget.limits.max_rows:
             raise QueryError("result_row_limit")
         rows = [{label: serialize(value, self.budget) for label, value in frame.values.items()} for frame in frames]
-        from .retained_values import merge_shape, value_shape
+        from .retained_values import merge_shape, value_shape, node_identity, value_references
         graph_value_schema = {}
-        for frame in frames:
+        entity_references = {}
+        entity_locators = {}
+        graph_entity_references = {}
+        for index, frame in enumerate(frames):
             merge_shape(graph_value_schema, value_shape(frame.values, self.budget))
+            anchors = list(value_references(frame.values, self.graph))
+            if anchors:
+                graph_entity_references[str(index)] = anchors
+                entity_references.update((entry["reference"], entry["generation"]) for entry in anchors)
+                entity_locators.update((entry["reference"], entry["locators"]) for entry in anchors if entry.get("locators"))
+            for entries in frame.reads.values():
+                bindings = {}
+                for node, _ in entries:
+                    self.budget.check()
+                    if isinstance(node, Node) and (identity := node_identity(node, self.graph)) is not None:
+                        bindings.setdefault(node.kind, {})[identity] = node
+                # A summary depending on many objects does not identify one
+                # object. Explicitly returned Node collections retain all refs.
+                for candidates in bindings.values():
+                    if len(candidates) != 1:
+                        continue
+                    identity, node = next(iter(candidates.items()))
+                    entity_references[identity[0]] = identity[1]
+                    if node.kind == "Host":
+                        from .identity import host_identity_evidence
+                        evidence = {key: value for key, value in host_identity_evidence(node.value).items() if value}
+                        if evidence:
+                            entity_locators[identity[0]] = evidence
         labels = list(rows[0]) if rows else []
         field_counts, semantics = {}, {}
         for label in labels:
@@ -1375,6 +1421,9 @@ class Executor:
         complete = not self.graph.issues and not self.unknown_filters and not missing
         return {"rows": rows, "columns": labels, "query_language": "cypher",
                 "graph_value_schema": graph_value_schema,
+                "entity_references": entity_references,
+                "entity_locators": entity_locators,
+                "graph_entity_references": graph_entity_references,
                 "query_complete": complete, "execution_status": "complete", "column_semantics": semantics,
                 "source": "topology", "issues": list(self.graph.issues), "selection_limited": self.limited,
                 "matched_row_count": self.matched, "execution_metrics": self.graph.metrics,

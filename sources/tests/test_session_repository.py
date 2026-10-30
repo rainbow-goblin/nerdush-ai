@@ -462,7 +462,7 @@ def test_queue_segment_archive_freezes_exact_range_without_raw_transcript() -> N
         meta = await repository.metadata(thread_id)
         queued = (await redis.xrange(outbox.STREAM_KEY))[0][1]
         assert payload["message_seq_from"] == 1 and payload["message_seq_to"] == 2
-        assert payload["schema_version"] == "v2" and payload["epoch"] == "e"
+        assert payload["schema_version"] == "v3" and payload["epoch"] == "e"
         assert meta["archived_seq_to"] == "0" and meta["next_chunk_no"] == "1"
         assert meta["archive_status"] == "queued" and "segment_state" not in meta
         assert "secret user" not in queued["payload"] and "secret answer" not in queued["payload"]

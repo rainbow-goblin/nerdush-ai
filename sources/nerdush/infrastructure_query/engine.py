@@ -68,8 +68,11 @@ class InfrastructureQueryService:
         """Expose saved results without acquiring data or evaluating another query."""
         return self.graph.result(reference, scope=scope)
 
-    async def resolve_identity(self, selector: str) -> dict:
-        """Resolve aliases, addresses and stable IDs without guessing an ambiguous host."""
+    async def resolve_identity(self, selector, *, kind=None, namespace=None, scope=None, resident=None) -> dict:
+        """Resolve declared entities; unqualified legacy callers retain Host targets."""
+        if kind is not None or namespace is not None or scope is not None or resident is not None:
+            return await self.repository.resolve_entity_identity(selector, kind=kind,
+                namespace=namespace or ("reference" if kind == "Host" else "name"), scope=scope, resident=resident)
         return await self.repository.resolve_host_identity(selector)
 
     async def query(self, query: str, *, scope: str, parameters=None, freshness=None) -> dict:

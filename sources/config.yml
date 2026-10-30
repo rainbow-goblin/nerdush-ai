@@ -915,7 +915,7 @@ agent:
       allow_previous_sessions: true
     index_namespace: conversation-segments
     key_namespace: conversation-segment
-    schema_version: v2
+    schema_version: v3
     segment_summary:
       prompt: >-
         Extract a conversation-segment passport from historical source data.

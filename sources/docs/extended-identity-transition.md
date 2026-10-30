@@ -63,11 +63,54 @@ are introduced only with an installed collector that consumes them.
 
 ## Release B: consumers and new persisted references
 
-Move query consumers, explicit external Cypher references and newly persisted
-selection/history references onto the typed contract. Preserve Cypher Node.uid,
+Query consumers, explicit external Cypher references and newly persisted
+selection/history references use the typed contract in 1.1.55. Preserve Cypher Node.uid,
 DISTINCT, grouping and old result shapes. Exercise write/outbox/archive/read,
 restart and re-resolution. Historical observations never become current facts
 merely because an equally named resource exists.
+
+`infra.entityRef(node)` returns an exact reference. `CALL topology.resolveIdentity`
+resolves a reference or explicit kind/namespace/scope locators against the query's
+pinned generation. Catalog discovery exposes the actual YAML identity rules.
+Returned Node rows keep their old shape; reference sidecars preserve identities
+and original generations through retained selections. Default previews hide
+these technical anchors. Scalar cells carry an identity only where their reads
+identify a single candidate of that kind; explicit Node collections retain all.
+
+Final selections stamp their source references into the canonical assistant
+message transaction. Host UUID/serial evidence is captured at query time, not
+looked up from today's same-named replacement during archival. Stored IDs can
+be archived while topology is unavailable. Unobserved names in prose remain
+unverified locators. Passport, active-window and archive-job format is v3;
+canonical/search passport namespaces are v3 and no v2 passport reader is added.
+
+## Deployment and addressable conversation reset
+
+Stop application intake and every writer/worker before updating and cleaning.
+Use the maintenance CLI in the same configured Python environment, from the
+repository root. Relative runtime paths still resolve through paths.base_dir.
+
+```bash
+PYTHONPATH=sources python sources/scripts/reset_conversation_memory.py --config sources/config.yml --all --dry-run
+PYTHONPATH=sources python sources/scripts/reset_conversation_memory.py --config sources/config.yml --all --apply --writers-stopped
+```
+
+The default is inspection. Review discovered conversations/checkpoint threads,
+key counts and queued-job counts. Apply removes known conversation categories
+in sessions/memory/vectors, configured saved selections and turn receipts.
+Old/current passport namespaces and session manifests are included. Checkpoints
+are deleted through the installed saver's thread API for discovered threads.
+Known archive/extraction/finalization/projection jobs, attempts, completion
+markers and leases are retired before deleting their source data. Unknown
+outbox job families and unrelated infrastructure/cache keys are preserved.
+Persona preferences are preserved. Search postings follow deletion of their
+owned documents; shared DBs and search namespaces are not flushed.
+
+Restart a consistent 1.1.55 application/worker version after cleanup. An old
+paging/Details reference remains expired. For rollback, stop writers, use this
+maintenance CLI to discard incompatible new conversations, restore the prior
+source/config version and restart with new sessions. Deployment and actual
+cleanup are operator actions, not effects of publishing either source release.
 
 The user permits deleting old conversations. At deployment, stop old writers
 and workers, addressably remove old sessions and their archives, selections,

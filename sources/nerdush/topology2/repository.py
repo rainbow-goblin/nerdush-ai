@@ -151,15 +151,17 @@ class Topology2Repository:
                     matches.update(asset for asset in assets if asset in snapshot.hosts)
         return sorted(matches)
 
-    async def resolve_entity_identity(self, selector, *, kind=None, namespace="name", scope=None) -> dict[str, Any]:
+    async def resolve_entity_identity(self, selector, *, kind=None, namespace="name", scope=None,
+                                      resident=None) -> dict[str, Any]:
         """Resolve an exact ref or typed locators in one captured graph generation.
 
         Candidates point to canonical rows. Identity does not grant a transport
         target, require Host ancestry or assert absence from unavailable sources.
         """
-        if not self.ready:
-            return {"status": "unavailable", "error": "topology2_unavailable"}
-        resident = self.capture()
+        if resident is None:
+            if not self.ready:
+                return {"status": "unavailable", "error": "topology2_unavailable"}
+            resident = self.capture()
         bundle = resident.snapshot.indexes
         if bundle is None or bundle.entities is None:
             return {"status": "unavailable", "error": "entity_index_unavailable", "generation": resident.generation}
@@ -213,11 +215,11 @@ class Topology2Repository:
             locators["checkmk_host"] = host.name
         addresses = (resident.snapshot.ips_by_asset.get(host.asset, ()) if resident.snapshot.indexes is not None else
                      (ip for ip, members in resident.snapshot.by_ip.items() if host.asset in members))
+        from .identity import host_identity_evidence
         return {"status": "verified", "canonical_name": host.name,
                 "platform_family": host.platform, "asset_id": host.asset,
                 "identity": {"aliases": list(host.aliases),
-                             "product_uuid": host.hardware.server.product_uuid if host.hardware.server else "",
-                             "serial": host.hardware.server.serial if host.hardware.server else "",
+                             **host_identity_evidence(host),
                              "ipv4": sorted(ip for ip in addresses if ":" not in ip)},
                 "locators": locators,
                 "generation": resident.generation}
@@ -228,7 +230,31 @@ class Topology2Repository:
             return {"status": "unavailable", "error": "topology2_unavailable"}
         resident = self.capture()
         locators = reference.get("locators", {})
-        if reference.get("entity_kind") == "monitoring_target":
+        entity_kind = reference.get("entity_kind", "host")
+        exact = reference.get("entity_reference")
+        if exact is not None:
+            from .identity import EntityReference
+            try:
+                identity = EntityReference.from_dict(exact)
+            except ValueError:
+                return {"status": "invalid", "error": "invalid_historical_entity_reference",
+                        "generation": resident.generation}
+            expected_kind = {"host": "Host", "monitoring_target": "MonitoringTarget"}.get(entity_kind, entity_kind)
+            if identity.kind != expected_kind or (identity.generation is not None
+                    and identity.generation != reference.get("graph_generation")):
+                return {"status": "invalid", "error": "historical_entity_reference_context_mismatch",
+                        "generation": resident.generation}
+            if identity.generation is None or identity.generation == resident.generation:
+                result = await self.resolve_entity_identity(identity, kind=identity.kind, resident=resident)
+                result["historical"] = True
+                return result
+            if identity.kind != "Host":
+                return {"status": "unverified", "error": "historical_identity_requires_confirmation",
+                        "generation": resident.generation, "historical": True}
+        if entity_kind in {"monitoring_target", "MonitoringTarget"}:
+            if reference.get("graph_generation") != resident.generation:
+                return {"status": "unverified", "error": "historical_identity_requires_confirmation",
+                        "generation": resident.generation}
             name = locators.get("name", reference.get("reference", ""))
             targets = [t for t in resident.snapshot.monitoring_targets.values()
                        if t.name.casefold() == str(name).casefold()]
@@ -236,6 +262,9 @@ class Topology2Repository:
                 return {"status": "verified", "canonical_name": targets[0].name,
                         "generation": resident.generation, "historical": True}
             return {"status": "not_found", "generation": resident.generation}
+        if entity_kind not in {"host", "Host"}:
+            return {"status": "unverified", "error": "historical_identity_requires_confirmation",
+                    "generation": resident.generation}
         # Strong hardware identities survive a graph rebuild or a rename. A name
         # alone must not silently bind an old physical host to replacement hardware.
         strong = [str(locators[key]) for key in ("product_uuid", "serial") if locators.get(key)]
@@ -397,8 +426,9 @@ class Topology2Repository:
             from nerdush.discovery.acquisition_errors import safe_detail
             for source, reason in sorted(snapshot.source_failures.items()):
                 logger.warning("TOPOLOGY2 resident source incomplete source=%s reason=%s", source, safe_detail(reason))
-            if not snapshot.hosts and not snapshot.monitoring_targets:
-                raise Topology2Unavailable("topology2 collection returned no monitoring objects")
+            has_entities = snapshot.indexes is not None and snapshot.indexes.entities is not None and bool(snapshot.indexes.entities.by_address)
+            if not snapshot.hosts and not snapshot.monitoring_targets and not has_entities:
+                raise Topology2Unavailable("topology2 collection returned no infrastructure objects")
             if enrichment is not None:
                 await self.enricher.publish_inventory(enrichment, generation)
             collected_at = datetime.now(UTC).isoformat()

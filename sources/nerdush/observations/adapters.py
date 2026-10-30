@@ -203,6 +203,11 @@ def observe_value(result: dict, row_index: int, key: str) -> ValueObservation:
 
 def preview_observations(result: dict, start: int, count: int) -> dict:
     """Bound row exceptions to the delivered preview, retaining full selection counts."""
+    # Identity anchors remain in the full retained result. They are not a
+    # default model/user-facing column or an unbounded preview payload.
+    if any(key in result for key in ("entity_references", "graph_entity_references", "entity_locators")):
+        result = {key: value for key, value in result.items()
+                  if key not in {"entity_references", "graph_entity_references", "entity_locators"}}
     observations = result.get("observations")
     if not observations:
         return result
