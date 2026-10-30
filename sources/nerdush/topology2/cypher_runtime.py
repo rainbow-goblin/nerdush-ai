@@ -1153,6 +1153,15 @@ class Executor:
                 else:
                     before = self.unknown_operands
                     value, evidence = self.measured(expr, source, group if has_aggregate else None)
+                    if has_aggregate and not aggregated(expr):
+                        # A grouping value represents every row in its bucket.
+                        # Retaining only the representative row's reads would
+                        # identify an arbitrary member as the whole group.
+                        evidence = list(dict.fromkeys([
+                            *evidence,
+                            *(read for member in group[1:]
+                              for read in self.measured(expr, member)[1]),
+                        ]))
                     if aggregated(expr) and self.unknown_operands > before:
                         self.aggregate_coverage.setdefault(label, {"unknown": 0})["unknown"] += self.unknown_operands - before
                     if isinstance(value, Node) and materialize_nodes:

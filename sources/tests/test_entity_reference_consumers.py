@@ -47,6 +47,22 @@ async def test_query_refs_are_retained_without_changing_rows_or_default_preview(
 
 
 @pytest.mark.asyncio
+async def test_grouped_scalar_does_not_stamp_a_representative_member_identity(settings):
+    snapshot, declaration = graph({
+        "one": {"cluster": "a", "uid": "one", "name": "worker"},
+        "two": {"cluster": "a", "uid": "two", "name": "worker"},
+    })
+    infra = service(settings, snapshot, declaration)
+    preview = await infra.query(
+        "MATCH (n:FixtureObject) RETURN n.name AS name,count(n) AS objects", scope="turn")
+    assert preview["rows"] == [{"name": "worker", "objects": 2}]
+    assert not infra.result(preview["result_ref"], scope="turn")["entity_references"]
+    unique = await infra.query(
+        "MATCH (n:FixtureObject) WITH n.uid AS uid,count(n) AS objects RETURN uid,objects", scope="turn")
+    assert len(infra.result(unique["result_ref"], scope="turn")["entity_references"]) == 2
+
+
+@pytest.mark.asyncio
 async def test_explicit_function_and_resolution_share_the_pinned_canonical_object(settings):
     snapshot, declaration = graph({"slot": {"cluster": "a", "uid": "old", "name": "worker"}})
     infra = service(settings, snapshot, declaration)
