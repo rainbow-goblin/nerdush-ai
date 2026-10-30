@@ -110,9 +110,8 @@ def offline(config: Path = ROOT / "config.yml") -> dict[str, Any]:
 
 def _summarize(result: dict) -> dict:
     """Count complete adapter results without printing inventory or secrets."""
-    failed = bool(result.get("error")) or any(
-        issue.get("code") in {"collector_failed", "collector_backend_unavailable", "target_required"}
-        for issue in result.get("issues", [])
+    failed = bool(result.get("error")) or (
+        not result.get("query_complete") and not result.get("rows")
     )
     return {"status": "failed" if failed else "returned" if result.get("query_complete") else "partial",
             "row_count": len(result.get("rows", [])),

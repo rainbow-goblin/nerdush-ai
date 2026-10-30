@@ -10,7 +10,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
 
-from audit_collection_paths import live, offline  # noqa: E402
+from audit_collection_paths import _summarize, live, offline  # noqa: E402
 from nerdush.infrastructure_query.collectors import FixedCollectorAdapter  # noqa: E402
 
 
@@ -20,6 +20,13 @@ def test_offline_audit_covers_the_real_catalogue_without_credentials():
     assert "ssh.hosts" in result["paths"]
     assert "hardware.cpu.model" in result["paths"]["ssh.hosts"]["fields"]
     assert all(spec["supported"] for spec in result["paths"].values())
+
+
+def test_audit_distinguishes_complete_empty_data_from_a_failed_collection():
+    assert _summarize({"rows": [], "query_complete": True})["status"] == "returned"
+    assert _summarize({"rows": [], "query_complete": False,
+        "issues": [{"code": "unsupported_collector_options"}]})["status"] == "failed"
+    assert _summarize({"rows": [{"value": 1}], "query_complete": False})["status"] == "partial"
 
 
 @pytest.mark.parametrize("defect", ["backend", "operation"])
