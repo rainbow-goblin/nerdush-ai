@@ -204,3 +204,21 @@ def test_cancellation_preserves_published_bundle_and_reference_postings():
     with pytest.raises(IndexBuildCancelled):
         reindex(snapshot, declaration, cancel=cancel)
     assert snapshot.indexes is previous and snapshot.by_reference is references
+
+
+@pytest.mark.asyncio
+async def test_repository_can_publish_and_resolve_a_real_root_without_hosts(monkeypatch):
+    from unittest.mock import AsyncMock
+    from nerdush.topology2.catalogue import default_catalogue
+    from nerdush.topology2.livestatus import build_reader
+    from nerdush.topology2 import discovery_enrichment
+    monkeypatch.setattr(discovery_enrichment, "enrich_cached", AsyncMock())
+    network = SimpleNamespace(id="lab", name="lab", cidr="192.0.2.0/24", dns_domains=[], dns_servers=[])
+    discovery = SimpleNamespace(settings=SimpleNamespace(networks=[network], nmap_dns_servers=[]))
+    reader = build_reader("/unused", default_catalogue(), timeout_seconds=1)
+    repo = Topology2Repository(reader, check_mk_enabled=False, network_discovery=discovery)
+    resident = await repo.initialize()
+    assert repo.ready and not resident.snapshot.hosts
+    result = await repo.resolve_entity_identity("lab", kind="Subnet")
+    assert result["status"] == "verified"
+    assert result["identity"]["generation"] == resident.generation

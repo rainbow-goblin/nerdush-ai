@@ -1133,7 +1133,7 @@ class SessionPassportSettings(BaseModel):
     log_profile: str = "session-passport-summary"
     index_namespace: str = "session-passports"
     key_namespace: str = "session-passport"
-    schema_version: Literal["v2"] = "v2"
+    schema_version: Literal["v3"] = "v3"
     search_limit: int = Field(default=5, ge=1, le=100)
     summary_schema: SessionSummarySchemaSettings = Field(
         default_factory=SessionSummarySchemaSettings
@@ -1180,7 +1180,7 @@ class ConversationSegmentSettings(BaseModel):
     # store so incompatible embedding spaces never share an index.
     index_namespace: str = "conversation-segments"
     key_namespace: str = "conversation-segment"
-    schema_version: Literal["v2"] = "v2"
+    schema_version: Literal["v3"] = "v3"
     segment_summary: SegmentSummarySettings = Field(
         default_factory=SegmentSummarySettings
     )

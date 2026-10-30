@@ -28,6 +28,13 @@ def _scalar_key(value):
     return type(value).__name__, value
 
 
+def host_identity_evidence(host):
+    """Read the existing Host history anchors from this exact observation."""
+    from .query_common import member
+    server = member(member(host, "hardware"), "server")
+    return {"product_uuid": member(server, "product_uuid") or "", "serial": member(server, "serial") or ""}
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class EntityReference:
     """An exact typed reference, independent of names and transport locators.

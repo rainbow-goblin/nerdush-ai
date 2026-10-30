@@ -9,6 +9,41 @@ from .cypher_graph import Node
 from .query_common import QueryError
 
 
+def node_identity(value, view):
+    """Retained observations keep their original identity, never a name rebind."""
+    if value.external_identity is not None:
+        return value.external_identity
+    bundle = getattr(view.snapshot, "indexes", None)
+    if bundle is None or bundle.entities is None:
+        return None
+    references = bundle.entities.tokens_for(value.value)
+    return (references[0], bundle.identity_generation) if len(references) == 1 else None
+
+
+def value_references(value, view, path=(), depth=0):
+    """Sidecar paths leave existing serialized Node shapes and UIDs unchanged."""
+    view.budget.check()
+    if depth > view.budget.limits.max_depth:
+        raise QueryError("result_depth_limit")
+    if isinstance(value, Node):
+        if value.projection:
+            yield from value_references(value.value, view, path, depth + 1)
+        elif (identity := node_identity(value, view)) is not None:
+            entry = {"path": list(path), "reference": identity[0], "generation": identity[1]}
+            if value.kind == "Host":
+                from .identity import host_identity_evidence
+                evidence = {key: item for key, item in host_identity_evidence(value.value).items() if item}
+                if evidence:
+                    entry["locators"] = evidence
+            yield entry
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            yield from value_references(child, view, (*path, str(key)), depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for index, child in enumerate(value):
+            yield from value_references(child, view, (*path, index), depth + 1)
+
+
 def value_shape(value, budget, depth=0):
     """Describe graph-bearing paths, independent of row contents and domain."""
     budget.check()
@@ -56,7 +91,7 @@ def bind_shape_types(kinds, name, shape, graph_kinds):
                              descriptor.get("items", descriptor), graph_kinds)
 
 
-def restore_graph_values(value, shape, view, origin, path=(), depth=0):
+def restore_graph_values(value, shape, view, origin, path=(), depth=0, *, references=None):
     """Restore declared graph nodes with their exact keys and source row lineage."""
     if not shape:
         return value
@@ -68,11 +103,21 @@ def restore_graph_values(value, shape, view, origin, path=(), depth=0):
         if (kind in shape.get("nodes", ()) and kind in view.schema.kinds
                 and set(value) == {"label", "key", "properties"}
                 and isinstance(value["properties"], dict)):
+            identity = (references or {}).get(path)
+            if identity is not None:
+                from .identity import EntityReference
+                try:
+                    exact = EntityReference.parse(identity[0])
+                except (ValueError, TypeError) as exc:
+                    raise QueryError("invalid_retained_entity_reference") from exc
+                if exact.kind != kind or not isinstance(identity[1], str) or not identity[1] or (
+                        exact.generation is not None and exact.generation != identity[1]):
+                    raise QueryError("invalid_retained_entity_reference")
             return view.node(kind, value["properties"], ("retained", *origin, *path),
-                             value["key"], path=".".join(map(str, path)), origin=origin)
+                             value["key"], path=".".join(map(str, path)), origin=origin, external_identity=identity)
         return {key: restore_graph_values(item, shape.get("fields", {}).get(key, {}),
-                    view, origin, (*path, key), depth + 1) for key, item in value.items()}
+                    view, origin, (*path, key), depth + 1, references=references) for key, item in value.items()}
     if isinstance(value, list):
         return [restore_graph_values(item, shape.get("items", {}), view, origin,
-                    (*path, index), depth + 1) for index, item in enumerate(value)]
+                    (*path, index), depth + 1, references=references) for index, item in enumerate(value)]
     return value

@@ -5,6 +5,8 @@ ROW = "row"
 # The public YIELD binding is a retained row for every procedure. Discovery
 # rows contain a catalog field; catalog is not a separate YIELD binding.
 PROCEDURES = {
+    "topology.resolveIdentity": {"arguments": ["selector", "options?"], "min_arguments": 1, "max_arguments": 2,
+        "description": "Resolve an exact infra.entityRef(node) or explicit kind/namespace/scope locators in the pinned graph. Does not acquire sources or grant a connection target."},
     "topology.schema": {"arguments": ["type_or_types?"], "min_arguments": 0, "max_arguments": 1, "catalog": True,
         "description": "Every declared field, virtual key and relationship for the requested types."},
     "topology.catalog": {"arguments": [], "min_arguments": 0, "max_arguments": 0, "catalog": True,

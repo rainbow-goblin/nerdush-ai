@@ -1,4 +1,4 @@
-"""Conversation passports v2: source references, reducer projections and search.
+"""Conversation passports v3: typed entity references, reducer projections and search.
 
 SessionRepository owns the only transcript. SegmentPassport owns extracted
 events. SessionPassport is a rebuildable projection; embeddings never own data.
@@ -16,7 +16,7 @@ from array import array
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, create_model
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, create_model, model_validator
 from langchain_core.exceptions import OutputParserException
 from redis.commands.search.field import NumericField, TagField, TextField, VectorField
 from redis.commands.search.index_definition import IndexDefinition, IndexType
@@ -149,16 +149,32 @@ class TopologyReference(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     reference: str
-    entity_kind: Literal["host", "monitoring_target"] = "host"
+    entity_kind: str = Field(default="host", min_length=1)
     graph_generation: str
+    entity_reference: dict[str, object] | None = None
     asset_id: str = ""
     locators: dict[str, str] = Field(default_factory=dict)
     message_refs: list[MessageReference] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def exact_reference_is_typed(self):
+        """Validate the wire reference, never interpret conversation meaning."""
+        if self.entity_reference is not None:
+            from nerdush.topology2.identity import EntityReference
+            exact = EntityReference.from_dict(self.entity_reference)
+            kind = {"host": "Host", "monitoring_target": "MonitoringTarget"}.get(self.entity_kind, self.entity_kind)
+            if exact.kind != kind:
+                raise ValueError("topology reference kind disagrees with exact identity")
+            if exact.generation is not None and exact.generation != self.graph_generation:
+                raise ValueError("topology reference generation disagrees with exact identity")
+        elif self.entity_kind not in {"host", "Host", "monitoring_target", "MonitoringTarget"}:
+            raise ValueError("non-host history requires an exact entity reference")
+        return self
+
 
 class SegmentPassport(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    schema_version: Literal["v2"] = "v2"
+    schema_version: Literal["v3"] = "v3"
     chunk_id: str
     tenant_id: str
     user_id: str
@@ -197,7 +213,7 @@ class SegmentPassport(BaseModel):
         """A navigation view; source data and state remain explicitly addressable."""
         return json.dumps(
             {
-                "schema_version": "v2",
+                "schema_version": "v3",
                 "chunk_id": self.chunk_id,
                 "time": [self.started_at, self.ended_at],
                 "title": self.title,
@@ -259,7 +275,7 @@ class SessionPassport(BaseModel):
     """The only session-level semantic state, derived from ordered segment events."""
 
     model_config = ConfigDict(extra="forbid")
-    schema_version: Literal["v2"] = "v2"
+    schema_version: Literal["v3"] = "v3"
     session_id: str
     tenant_id: str
     user_id: str
@@ -299,7 +315,7 @@ class SessionPassport(BaseModel):
     def compact_prompt(self) -> str:
         return json.dumps(
             {
-                "schema_version": "v2",
+                "schema_version": "v3",
                 "session_id": self.session_id,
                 "title": self.title,
                 "summary": self.summary,
@@ -833,7 +849,7 @@ class _PassportStorage:
         return self.embeddings.descriptor(route_name=self.settings.embedding_route)
 
     def _prefix(self):
-        return f"nerdush:{self.options.key_namespace}:v2:"
+        return f"nerdush:{self.options.key_namespace}:{self.options.schema_version}:"
 
     def _key(self, identity):
         return self._prefix() + _session_key(identity)
@@ -842,7 +858,7 @@ class _PassportStorage:
         return self._prefix() + "search:" + self._descriptor().index_suffix + ":"
 
     def _index_name(self):
-        return f"idx:nerdush:{self.options.index_namespace}:v2:{self._descriptor().index_suffix}"
+        return f"idx:nerdush:{self.options.index_namespace}:{self.options.schema_version}:{self._descriptor().index_suffix}"
 
     @staticmethod
     def _text(value):
@@ -1181,7 +1197,7 @@ class ConversationSegmentStore(_PassportStorage):
     passport_model = SegmentPassport
 
     def _manifest_key(self, session_id):
-        return f"nerdush:session-segments:v2:{_session_key(session_id)}"
+        return f"nerdush:session-segments:{self.settings.schema_version}:{_session_key(session_id)}"
 
     async def upsert(self, passport, records):
         if transcript_content_hash(records) != passport.content_hash:

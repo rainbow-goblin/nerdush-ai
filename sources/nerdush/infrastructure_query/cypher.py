@@ -67,6 +67,10 @@ def catalog(service, schema, kind=None):
         for name, entries in schema.relationships.items()
         if not kinds or any(start in kinds or end in kinds for start, _, end in entries)}
     result["procedures"] = procedure_document()
+    declaration = service.graph.schema.declaration
+    result["entity_identity"] = {path: rule for path, rule in getattr(declaration, "identity", {}).get("entities", {}).items()
+                                 if not kinds or service.graph.schema.root_kind(path.split(".")) in kinds}
+    result["entity_reference_function"] = "infra.entityRef(node)"
     result["collector_collections"] = sorted({name for adapter in service.adapters.values()
         for name in getattr(adapter, "collections", {})})
     result["logical_collections"] = sorted(service.protocol.get("logical_collections", {}))
@@ -223,6 +227,17 @@ class CypherRequest:
             self.catalog_result = detail
             return {"rows": [{"catalog": detail}], "columns": ["catalog"], "query_complete": True,
                     "coverage": {"objects": "complete", "fields": "complete", "predicates": "complete"}}
+        if name == "topology.resolveIdentity":
+            options = options_map(args[1] if len(args) == 2 else {}, {"kind", "namespace", "scope"})
+            if self.resident is None:
+                resolution = {"status": "unavailable", "error": "topology2_unavailable"}
+            else:
+                resolution = await service.repository.resolve_entity_identity(args[0], kind=options.get("kind"),
+                    namespace=options.get("namespace", "name"), scope=options.get("scope"), resident=self.resident)
+            return {"rows": [resolution], "columns": list(resolution), "query_complete": self.resident is not None,
+                    "entity_references": {candidate["reference"]: self.resident.generation
+                        for candidate in resolution.get("candidates", [])} if self.resident else {},
+                    "generation": self.resident.generation if self.resident else None}
         if name == "topology.result":
             if not 1 <= len(args) <= 2 or not isinstance(args[0], str):
                 raise QueryError("topology.result_requires_reference")
@@ -403,8 +418,23 @@ class CypherRequest:
         self.inputs.append(result)
         rows = restore(result.get("rows", []), self.budget)
         from nerdush.topology2.retained_values import restore_graph_values
-        rows = [restore_graph_values(row, result.get("graph_value_schema", {}),
-                    self.view, (index, offset)) for offset, row in enumerate(rows)]
+        restored = []
+        for offset, row in enumerate(rows):
+            references = {}
+            for anchor in result.get("graph_entity_references", {}).get(str(offset), []):
+                if (not isinstance(anchor, dict) or set(anchor) - {"path", "reference", "generation", "locators"}
+                        or not {"path", "reference", "generation"}.issubset(anchor)
+                        or not isinstance(anchor["path"], list)
+                        or any(type(part) not in {str, int} for part in anchor["path"])):
+                    raise QueryError("invalid_retained_entity_reference")
+                path = tuple(anchor["path"])
+                binding = (anchor["reference"], anchor["generation"])
+                if path in references and references[path] != binding:
+                    raise QueryError("ambiguous_retained_entity_reference")
+                references[path] = binding
+            restored.append(restore_graph_values(row, result.get("graph_value_schema", {}),
+                            self.view, (index, offset), references=references))
+        rows = restored
         columns = result.get("columns", [])
         if clause.data[0] == "infrastructure.collection":
             rows = [nested_row(row) for row in rows]
@@ -553,6 +583,8 @@ class CypherRequest:
                 if key in self.inputs[0] and all(item.get(key) == self.inputs[0][key] for item in self.inputs):
                     result[key] = deepcopy(self.inputs[0][key])
         for item in self.inputs:
+            result.setdefault("entity_references", {}).update(item.get("entity_references", {}))
+            result.setdefault("entity_locators", {}).update(item.get("entity_locators", {}))
             result["issues"].extend(item.get("issues", []))
             result["selection_limited"] = result["selection_limited"] or bool(item.get("selection_limited"))
             for dimension in ("objects", "fields", "predicates"):

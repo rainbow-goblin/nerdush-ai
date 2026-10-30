@@ -16,7 +16,7 @@ from nerdush.config import SessionLifecycleSettings
 from nerdush.observability.llm_logging import HTTP_USAGE_COUNTERS, redact_log_content
 
 from .outbox import OutboxJob, PersistenceOutbox
-from .session_records import SessionMessageRecord
+from .session_records import SessionMessageRecord, validate_entity_references
 from .turn_receipts import (
     TurnReceipt,
     TurnReceiptDraft,
@@ -114,7 +114,7 @@ class SessionRepository:
                     chunk_no = int(meta.get("next_chunk_no", "1"))
                     session_id = meta.get("session_id") or thread_id.rsplit(":", 1)[-1]
                     payload = {
-                        "schema_version": "v2",
+                        "schema_version": "v3",
                         "epoch": meta.get("epoch", ""),
                         "thread_id": thread_id,
                         "chunk_no": chunk_no,
@@ -305,7 +305,7 @@ class SessionRepository:
                     meta = await pipe.hgetall(key)
                     seq_to = int(await pipe.llen(self._key(thread_id)))
                     payload = {
-                        "schema_version": "v2",
+                        "schema_version": "v3",
                         "epoch": meta.get("epoch", ""),
                         "thread_id": thread_id,
                         "message_seq_to": seq_to,
@@ -561,6 +561,8 @@ class SessionRepository:
                     created_at=item.get("created_at"),
                     turn_id=item.get("turn_id"),
                     request_id=item.get("request_id"),
+                    entity_references=item.get("entity_references", {}),
+                    entity_locators=item.get("entity_locators", {}),
                 )
             )
         return records
@@ -597,6 +599,8 @@ class SessionRepository:
         turn_receipt: TurnReceiptDraft | None = None,
         request_id: str | None = None,
         lock_token: str | None = None,
+        entity_references: dict[str, str] | None = None,
+        entity_locators: dict[str, dict[str, str]] | None = None,
     ) -> TurnReceipt | None:
         """Atomically append the canonical turn, context and derived-work jobs."""
 
@@ -606,6 +610,7 @@ class SessionRepository:
         user_at = user_created_at or now
         user_text = redact_log_content(user_text, None)
         assistant_text = redact_log_content(str(assistant_text), None)
+        entity_references = validate_entity_references(entity_references or {})
         turn_id = (
             "turn-" + self._request_digest(thread_id, request_id)
             if request_id
@@ -640,6 +645,8 @@ class SessionRepository:
                     "id": assistant_message_record_id,
                     "role": "assistant",
                     "content": assistant_text,
+                    "entity_references": entity_references,
+                    "entity_locators": entity_locators or {},
                     "created_at": now,
                     "turn_id": turn_id,
                     "request_id": (
@@ -807,7 +814,7 @@ class SessionRepository:
                     "conversation_id": conversation_id,
                     "next_chunk_no": "1",
                     "archived_seq_to": "0",
-                    "schema_version": "v2",
+                    "schema_version": "v3",
                     "epoch": uuid.uuid4().hex,
                     "active_segment_no": "1",
                     "window_start_seq": "1",
