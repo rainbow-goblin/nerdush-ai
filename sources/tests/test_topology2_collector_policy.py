@@ -50,7 +50,7 @@ async def test_disabled_checkmk_never_reads_livestatus(settings, monkeypatch):
         repository_module.build_reader("/unused", default_catalogue(), timeout_seconds=1),
         check_mk_enabled=False,
     )
-    with pytest.raises(Topology2Unavailable, match="no monitoring objects"):
+    with pytest.raises(Topology2Unavailable, match="no infrastructure objects"):
         await repo.initialize()
     assert not repo.ready
 
