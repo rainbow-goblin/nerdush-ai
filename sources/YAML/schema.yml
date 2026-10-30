@@ -1106,6 +1106,41 @@ identity:
     order: [snmp_index, natural_name]
     preferred_interfaces:
       junos: ['^fxp0$', '^me0$', '^em0$']
+  # Exact entity references address canonical records. Locator normalization is
+  # explicit per namespace; a lookup never merges records with equal evidence.
+  entities:
+    hosts:
+      key: [asset]
+      scope: {}
+      stability: generation
+      locators: {}  # Derived from the same published legacy host references.
+    monitoring_targets:
+      key: [key]
+      scope: {}
+      stability: generation
+      locators:
+        name: {fields: [name], normalize: dns}
+    hosts.hardware.ports:
+      key: [key]
+      scope: {host_asset: host.asset}
+      stability: generation
+      locators:
+        name: {fields: [name], normalize: exact}
+        mac: {fields: [mac, permanent_mac], normalize: mac}
+    hosts.network.interfaces:
+      key: [key]
+      scope: {host_asset: host.asset}
+      stability: generation
+      locators:
+        name: {fields: [name], normalize: exact}
+        mac: {fields: [mac, permanent_mac], normalize: mac}
+    subnets:
+      key: [key]
+      scope: {}
+      stability: generation
+      locators:
+        name: {fields: [name, network_id], normalize: exact}
+        cidr: {fields: [cidr], normalize: exact}
 
 indexing:
   version: 1

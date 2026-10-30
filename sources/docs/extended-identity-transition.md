@@ -1,0 +1,89 @@
+# Extended identity transition
+
+The canonical topology2 records remain the source of truth. Entity references,
+locator postings and scope postings are derived within the existing
+GraphIndexes bundle. The existing E0 and query_infrastructure interface stay
+in place. The approved transition consists of two source releases.
+
+## Release A: declarations and indexes
+
+`identity.entities` in YAML/schema.yml maps an indexed record collection path
+to key operands, named scope operands, stability and named locator namespaces.
+Kind names come from that same schema's traversal. Operands read declared
+static fields and enclosing collection keys; Live evaluation is unavailable.
+
+An exact reference contains version, kind, scope and key. A native reference
+omits generation only when every declared key and scope component is present.
+Other references include the graph generation. Missing evidence retains the
+canonical record with a generation-local collection address. Component types,
+case and boundaries are preserved. Equal references may point to several
+canonical records; resolution returns ambiguity instead of merging them.
+
+Repository.resolve_entity_identity accepts an exact reference or typed
+locators, optional scope constraints and explicit locator namespaces. Host
+compatibility uses the same published evidence with its existing freshness
+rules. Identity alone does not grant SSH/SNMP/NETCONF transport access.
+
+## Independent placement and worker lifecycle
+
+Kubernetes Cluster, API Node and Host have separate identity. Host may be a
+physical machine or VM; Node remains addressable without a Host match. VM to
+hypervisor/cloud-resource links require confirmed source evidence. Bare
+metal, virtual, cloud, mixed and unknown placement use the same mechanism.
+
+Node to Host associations, membership and roles represent observations. They
+may change while a native Node identity remains the same. A new UID creates a
+different API object even when its name is reused. Adding/removing a worker
+changes the next published graph, and a removed registration alone does not
+prove destruction of its machine. Source gaps, stale observations, confirmed
+removal and contradictory evidence retain their distinct existing provenance.
+Known observation times do not invent an exact unobserved replacement time.
+
+## Main configuration contract for later API integrations
+
+- topology.collectors.gcp / kubernetes enable the installed collectors.
+- topology.gcp.connections names access configurations, credentials references,
+  organization IDs and project discovery/include/exclude scopes. Connection
+  names are not resource identities. Explicit projects may be used when an
+  organization is unavailable. Partial listing/access is coverage, not absence.
+- Organization domain_aliases are optional operator-declared search aliases.
+  They do not replace native organization/project IDs or DNS network context.
+- topology.kubernetes.clusters uses a persistent cluster key independent of
+  placement, kubeconfig context, endpoint and credentials. A recreated cluster
+  receives a new key. Namespace filters constrain collection coverage;
+  cluster-scoped resources such as Node have their own actual access coverage.
+- Workers are discovered through the API, not enumerated or permanently bound
+  to Host in config.yml. Credentials remain in external credential/kubeconfig
+  files; existing paths.base_dir resolves relative paths.
+- Local DNS retains network_discovery.networks[].dns_domains / dns_servers.
+  Cloud DNS zones use their actual project and network context when connected.
+
+These settings are a future integration contract. Active settings and loaders
+are introduced only with an installed collector that consumes them.
+
+## Release B: consumers and new persisted references
+
+Move query consumers, explicit external Cypher references and newly persisted
+selection/history references onto the typed contract. Preserve Cypher Node.uid,
+DISTINCT, grouping and old result shapes. Exercise write/outbox/archive/read,
+restart and re-resolution. Historical observations never become current facts
+merely because an equally named resource exists.
+
+The user permits deleting old conversations. At deployment, stop old writers
+and workers, addressably remove old sessions and their archives, selections,
+checkpoints, conversation vectors and queued jobs, then restart a consistent
+application/worker version. Shared Redis databases must not be flushed. Source
+release publication and actual deployment/cleanup are distinct operations.
+
+## Verification and rollback
+
+The 1.1.53 baseline passed 159 focused identity/index/Cypher tests. An offline
+64-host, two-port fixture fixes the legacy reference-index fingerprint. Before
+evaluating changes, tolerances were set to 1.35x index-build time, 1.25x peak
+traced memory and 1.30x lookup time. Compare the same input population; a newly
+discovered real host may legitimately make a formerly unique name ambiguous.
+
+Each release uses the existing full CI. Targeted regressions run during work.
+Release A rollback restores the previous source and rebuilds the resident graph.
+Release B rollback may discard incompatible new conversations and start fresh.
+Live TestBridge requires an explicitly requested run against a deployed bot.

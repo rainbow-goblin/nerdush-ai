@@ -10,11 +10,243 @@ from __future__ import annotations
 import re
 import hashlib
 import secrets
-from dataclasses import dataclass
+import base64
+import binascii
+import json
+import ipaddress
+from dataclasses import dataclass, field
 from typing import Any
 
 from .normalization import normalize, normalize_mac
 from .schema import Declaration
+
+
+def _scalar_key(value):
+    """Keep text, integer and boolean identifiers in distinct namespaces."""
+    if type(value) not in {str, int, bool} or value == "":
+        raise ValueError("identity components require nonempty text, integers or booleans")
+    return type(value).__name__, value
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class EntityReference:
+    """An exact typed reference, independent of names and transport locators.
+
+    Native references omit generation. Weak references are explicitly bounded
+    to the graph generation that observed them. Encoding preserves component
+    names, types and boundaries; equal native evidence never merges records.
+    """
+
+    kind: str
+    scope: tuple
+    key: tuple
+    generation: str | None = None
+    token: str = field(init=False)
+
+    def __post_init__(self):
+        if not isinstance(self.kind, str) or not self.kind or not self.key:
+            raise ValueError("entity reference requires kind and key")
+        if self.generation is not None and (not isinstance(self.generation, str) or not self.generation):
+            raise ValueError("invalid entity reference generation")
+        for name in ("scope", "key"):
+            pairs = getattr(self, name)
+            if (not isinstance(pairs, tuple) or any(not isinstance(p, tuple) or len(p) != 2 for p in pairs)
+                    or any(not isinstance(k, str) or not k for k, _ in pairs)
+                    or len({k for k, _ in pairs}) != len(pairs)):
+                raise ValueError("identity components require unique named parts")
+            for _, value in pairs:
+                _scalar_key(value)
+            object.__setattr__(self, name, tuple(sorted(pairs)))
+        raw = json.dumps(self.as_dict(), sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+        object.__setattr__(self, "token", "entity:v1:" + base64.urlsafe_b64encode(raw).decode().rstrip("="))
+
+    def as_dict(self):
+        """Return the versioned wire contract without copying a graph payload."""
+        result = {"version": 1, "kind": self.kind, "scope": dict(self.scope), "key": dict(self.key)}
+        if self.generation is not None:
+            result["generation"] = self.generation
+        return result
+
+    @classmethod
+    def from_dict(cls, value):
+        """Reject unknown fields, unsupported versions and incomplete keys."""
+        if (not isinstance(value, dict) or set(value) - {"version", "kind", "scope", "key", "generation"}
+                or type(value.get("version")) is not int or value["version"] != 1
+                or not isinstance(value.get("scope"), dict) or not isinstance(value.get("key"), dict)):
+            raise ValueError("invalid entity reference")
+        return cls(value.get("kind"), tuple(value["scope"].items()), tuple(value["key"].items()), value.get("generation"))
+
+    @classmethod
+    def parse(cls, token):
+        """Decode only the explicit versioned reference format."""
+        if not isinstance(token, str) or not token.startswith("entity:v1:"):
+            raise ValueError("invalid entity reference prefix")
+        encoded = token[len("entity:v1:"):]
+        try:
+            raw = base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True)
+            result = cls.from_dict(json.loads(raw))
+        except (ValueError, TypeError, KeyError, UnicodeDecodeError, binascii.Error, RecursionError) as exc:
+            raise ValueError("invalid entity reference encoding") from exc
+        if result.token != token:
+            raise ValueError("noncanonical entity reference")
+        return result
+
+    def __hash__(self):
+        return hash(self.token)
+
+    def __eq__(self, other):
+        return isinstance(other, EntityReference) and self.token == other.token
+
+
+def _locator_value(value, mode):
+    if mode == "exact":
+        return value
+    if not isinstance(value, str):
+        return None
+    if mode in {"dns", "legacy"}:
+        return value.strip().casefold().rstrip(".")
+    if mode == "casefold":
+        return value.casefold()
+    if mode == "mac":
+        return normalize_mac(value)
+    if mode == "ip":
+        try:
+            return str(ipaddress.ip_address(value))
+        except ValueError:
+            return None
+    raise ValueError("unknown identity locator normalization")
+
+
+def _identity_operand(record, owner, path):
+    """Read validated static fields and enclosing keys without virtual Live."""
+    from .query_common import member
+
+    parts = path.split(".")
+    if parts[0] == "host" and not hasattr(type(record), "host"):
+        record, parts = owner.host, parts[1:]
+    elif parts[0] == "parent":
+        while parts and parts[0] == "parent":
+            owner, parts = owner.parent, parts[1:]
+        record = owner.record if owner else None
+    elif len(parts) > 1 and (ancestor := owner.ancestor(parts[0])) is not None:
+        owner, record, parts = ancestor, ancestor.record, parts[1:]
+    if parts == ["key"] and not hasattr(type(record), "key"):
+        return owner.key if owner else None
+    for part in parts:
+        record = member(record, part)
+    return record
+
+
+@dataclass(slots=True)
+class EntityIndex:
+    """Derived postings inside GraphIndexes, pointing at its canonical row slots."""
+
+    references: dict = field(default_factory=dict)  # token -> set[(scope path, row)]
+    by_address: dict = field(default_factory=dict)  # row slot -> EntityReference
+    by_record: dict = field(default_factory=dict)   # id(canonical record) -> row slots
+    locators: dict = field(default_factory=dict)
+    normalizers: dict = field(default_factory=dict)
+    scopes: dict = field(default_factory=dict)
+
+    def add_locator(self, kind, namespace, mode, value, address, *, normalized=False):
+        value = value if normalized else _locator_value(value, mode)
+        if value is None or value == "":
+            return
+        tagged = _scalar_key(value)
+        self.normalizers.setdefault((kind, namespace), set()).add(mode)
+        self.locators.setdefault((kind, namespace, mode, tagged), set()).add(address)
+
+    def lookup(self, selector, *, kind=None, namespace="name", scope=None):
+        """Intersect typed locator/scope postings; never fall back to a scan."""
+        if isinstance(selector, EntityReference) or isinstance(selector, str) and selector.startswith("entity:v1:"):
+            reference = selector if isinstance(selector, EntityReference) else EntityReference.parse(selector)
+            if kind is not None and kind != reference.kind:
+                return []
+            kind = reference.kind
+            candidates = set(self.references.get(reference.token, ()))
+        else:
+            if not isinstance(kind, str) or not kind:
+                raise ValueError("locator lookup requires an entity kind")
+            selectors = selector if isinstance(selector, dict) else {namespace: selector}
+            if not selectors:
+                raise ValueError("empty identity selector")
+            candidates = None
+            for name, value in selectors.items():
+                if not isinstance(name, str):
+                    raise ValueError("invalid locator namespace")
+                _scalar_key(value)
+                matches = set()
+                for mode in self.normalizers.get((kind, name), ()):
+                    normalized = _locator_value(value, mode)
+                    if normalized is not None and normalized != "":
+                        matches.update(self.locators.get((kind, name, mode, _scalar_key(normalized)), ()))
+                candidates = matches if candidates is None else candidates & matches
+        if scope is not None:
+            if not isinstance(scope, dict):
+                raise ValueError("identity scope must be a mapping")
+            for label, value in scope.items():
+                candidates.intersection_update(self.scopes.get((kind, label, _scalar_key(value)), ()))
+        return sorted(candidates or ())
+
+    def tokens_for(self, record):
+        """Expose exact refs without treating equal records as the same object."""
+        return sorted({self.by_address[address].token for address in self.by_record.get(id(record), ())})
+
+    def report(self):
+        return {"records": len(self.by_address), "references": len(self.references),
+                "locator_postings": len(self.locators), "scope_postings": len(self.scopes)}
+
+
+def build_entity_index(bundle, declaration, host_references, *, cancel=None):
+    """Stage exact references and scoped locators from the already indexed rows."""
+    from .indexes import check_cancel
+
+    policies = declaration.identity.get("entities", {})
+    if not policies:
+        return None
+    result, hosts = EntityIndex(), {}
+    for path, policy in policies.items():
+        indexed = bundle.scopes[path]
+        for row, (record, owner) in enumerate(indexed.rows):
+            check_cancel(cancel)
+            address = (path, row)
+            scope = {label: _identity_operand(record, owner, field) for label, field in policy["scope"].items()}
+            key = {field: _identity_operand(record, owner, field) for field in policy["key"]}
+            complete = all(v is not None and v != "" for v in [*scope.values(), *key.values()])
+            if not complete:
+                # Missing native evidence keeps the object addressable in this
+                # generation; collection keys retain typed component boundaries.
+                key = {"$path": path}
+                current, depth = owner, 0
+                while current is not None:
+                    if current.key is not None:
+                        key[f"$owner.{depth}"] = current.key
+                    current, depth = current.parent, depth + 1
+            scope = {k: v for k, v in scope.items() if v is not None and v != ""}
+            generation = None if complete and policy["stability"] == "native" else bundle.identity_generation
+            reference = EntityReference(indexed.kind, tuple(scope.items()), tuple(key.items()), generation)
+            result.by_address[address] = reference
+            result.references.setdefault(reference.token, set()).add(address)
+            result.by_record.setdefault(id(record), set()).add(address)
+            for label, value in scope.items():
+                result.scopes.setdefault((indexed.kind, label, _scalar_key(value)), set()).add(address)
+            if indexed.kind == "Host":
+                hosts.setdefault(record.asset, set()).add(address)
+            for namespace, locator in policy["locators"].items():
+                for field_path in locator["fields"]:
+                    value = _identity_operand(record, owner, field_path)
+                    values = value if isinstance(value, (list, tuple, set, frozenset)) else (value,)
+                    for item in values:
+                        if item is not None:
+                            result.add_locator(indexed.kind, namespace, locator["normalize"], item, address)
+    # Host compatibility views and typed Host lookup consume exactly the same
+    # evidence, including DNS freshness and confirmed transport addresses.
+    for value, assets in host_references.items():
+        check_cancel(cancel)
+        for asset in assets:
+            for address in hosts.get(asset, ()):
+                result.add_locator("Host", "reference", "legacy", value, address, normalized=True)
+    return result
 
 
 def unique_asset(candidate: str, occupied) -> str:
@@ -149,9 +381,9 @@ def lldp_assets(observation, references, snapshot):
     from .dns_enrichment import reference_is_current
 
     evidence = []
-    for field, namespace in (("system", "by_name"), ("management_address", "by_ip"),
+    for field_name, namespace in (("system", "by_name"), ("management_address", "by_ip"),
                              ("chassis_id", "by_mac"), ("port", "by_mac")):
-        value = member(observation, field)
+        value = member(observation, field_name)
         if namespace == "by_mac":
             value = normalize_mac(value)
         if not value:

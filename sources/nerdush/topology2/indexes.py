@@ -393,6 +393,8 @@ class GraphIndexes:
     reference_patterns: tuple = ()
     build_id: str = field(default_factory=lambda: uuid4().hex)
     built_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    identity_generation: str = ""
+    entities: object | None = None
 
     def report(self):
         """Expose structure/counts for diagnostics without dumping indexed values."""
@@ -411,6 +413,7 @@ class GraphIndexes:
                 "build_id": self.build_id, "built_at": self.built_at,
                 "build_seconds": self.build_seconds,
                 "semantic": semantic,
+                "entities": self.entities.report() if self.entities is not None else {},
                 "field_indexes": sum(row["fields"] for row in scopes.values())}
 
 
