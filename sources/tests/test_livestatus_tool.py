@@ -7,15 +7,14 @@ import sys
 from pathlib import Path
 
 import pytest
-from nerdush.agent.livestatus_tool import register_livestatus_tools
-from nerdush.agent.presentation import (
+from answer_contract import (
     AnswerContent,
     AnswerDraft,
     Presentation,
     render_answer,
 )
 from nerdush.agent.topology2_tool import graph_scope
-from nerdush.config import LivestatusQuerySettings, ToolLoggingSettings, load_settings
+from nerdush.config import LivestatusQuerySettings, load_settings
 from nerdush.lql import LivestatusQueryService, prepare_lql
 from nerdush.tool_runtime import tool_request_scope
 from test_agent_service import ScriptedModel
@@ -160,55 +159,7 @@ class Data:
                 "rows": [{"name": "monitoring-only-" + str(i)} for i in range(5)], "row_count": 5}
 
 
-def registered(environment, data=None):
-    results = environment[0]
-    return register_livestatus_tools(data or Data(), results, settings=LivestatusQuerySettings(),
-                                     tool_logging=ToolLoggingSettings(), tool_result_encoding="json")[0]
-
-
-async def test_full_result_uses_shared_scope_and_renderer_without_graph_reads(environment):
-    tool = registered(environment)
-    results = environment[0]
-    with tool_request_scope("direct") as state:
-        scope = graph_scope()
-        result = json.loads(await tool.ainvoke({"query": "GET hosts\nColumns: name"}))
-        assert len(result["rows"]) == 2 and result["total_rows"] == 5
-        draft = AnswerDraft(content=AnswerContent(), presentation=Presentation(
-            kind="table", result_refs=[result["result_ref"]]))
-        answer = render_answer(draft, results, scope=scope, language="ru")
-        assert all("monitoring-only-" + str(i) in answer for i in range(5))
-        assert "не проверено" not in answer and "Проблемные" not in answer
-        assert len(state.calls) == state.model_tool_calls == 1
-        with pytest.raises(Exception, match="result_expired_or_unknown"):
-            results.result(result["result_ref"], scope="other")
-        results.release(scope)
-        assert not results.results
-    assert not environment[3]  # No Checkmk graph hydration.
-
-
-async def test_source_switch_and_tool_budget_apply_before_transport(environment):
-    data = Data()
-    tool = registered(environment, data)
-    with tool_request_scope("off", enabled_collector_sources={"cache"}):
-        result = json.loads(await tool.ainvoke({"query": "GET hosts"}))
-        assert result["error"] == "collector_source_disabled" and data.calls == 0
-    with tool_request_scope("limited", max_model_tool_calls=1):
-        await tool.ainvoke({"query": "GET hosts"})
-        result = json.loads(await tool.ainvoke({"query": "GET services"}))
-        assert result["error"] == "model_tool_call_reserved_for_evidence_parts" and data.calls == 1
-
-
-async def test_small_model_window_keeps_the_full_result_reference(environment):
-    tool = registered(environment)
-    with tool_request_scope("small", evidence_part_tokens=64) as state:
-        state.model_input_available_tokens = 80
-        result = json.loads(await tool.ainvoke({"query": "GET hosts"}))
-        assert result["format"] == "evidence-parts-v1"
-        assert result["result_ref"] in environment[0].results
-        assert "do not call the tool again" in result["instruction"]
-
-
-def test_configuration_loads_the_language_and_direct_tool_can_be_disabled(monkeypatch):
+def test_active_infrastructure_tool_and_disabled_livestatus_source(monkeypatch):
     from nerdush.bootstrap import build_container
 
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "123456:test-token")
@@ -249,10 +200,12 @@ async def test_actual_executor_projects_live_collection_and_renders_every_retain
 async def test_limited_lql_coverage_is_rendered_even_when_the_model_omits_it(environment):
     results = environment[0]
     result = {"source": "livestatus", "query_language": "lql", "rows": [{"stats_1": 5}],
-              "query_complete": False, "coverage": {"selection": "limited", "input_limit": "20"}}
+              "query_complete": False, "execution_status": "partial",
+              "coverage": {"objects": "partial", "fields": "complete", "predicates": "complete"},
+              "issues": [{"code": "input_limit", "message": "Input limited to 20 rows"}]}
     with tool_request_scope("coverage"):
         scope = graph_scope()
         reference = results.retain_report(result, scope=scope)["result_ref"]
-        draft = AnswerDraft(content=AnswerContent(), presentation=Presentation(kind="table", result_refs=[reference]))
+        draft = AnswerDraft(content=AnswerContent(), presentation=Presentation(kind="table", purpose="diagnosis", result_refs=[reference]))
         answer = render_answer(draft, results, scope=scope, language="en")
         assert "limited" in answer and "20" in answer and "not checked" not in answer

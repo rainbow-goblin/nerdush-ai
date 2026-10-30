@@ -9,7 +9,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from nerdush.agent.infrastructure_tool import register_infrastructure_tool
-from nerdush.agent.presentation import (
+from answer_contract import (
     AnswerContent,
     AnswerDraft,
     Presentation,
@@ -521,7 +521,6 @@ async def test_model_prose_after_queries_is_not_subject_to_semantic_repair(runti
     assert len(model._seen) == 2
 
 
-
 async def test_unknown_answer_form_is_repaired_or_fails_explicitly(runtime):
     agent, model, _, _ = runtime
     model.query = True
@@ -645,8 +644,6 @@ async def test_problem_report_preserves_partial_source_errors(runtime):
         language="en", presentation=agent.settings.action_catalog.document["commands"]["live_crit"]["presentation"])
     assert "alpha" in rendered and "hot" in rendered
     assert "Socket read deadline for hosts" in rendered
-
-
 
 
 async def test_reference_context_is_portable_budgeted_and_excluded_from_transcript(runtime):

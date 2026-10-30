@@ -17,7 +17,6 @@ from nerdush.telegram.handlers import (
     _format_nmap_networks,
     _send_reply_page,
     hello_command,
-    start_command,
 )
 from nerdush.telegram.paging import PendingReply
 from nerdush.telegram.persona import _menu
@@ -54,7 +53,6 @@ async def test_command_markdown_uses_configured_html_adapter():
     formats = default_message_formats()
     formats.templates["commands.hello"] = "**{version}** / {redis_status} / {commands}"
     formats.templates["html.bold"] = "<u>{text}</u>"
-    formats.templates["commands.start.nerdush_ai_is_ready_send"] = "> **Ready**"
     container = SimpleNamespace(
         settings=SimpleNamespace(telegram=TelegramSettings(message_formats=formats)),
         redis=SimpleNamespace(runtime=SimpleNamespace(ping=AsyncMock())),
@@ -65,11 +63,6 @@ async def test_command_markdown_uses_configured_html_adapter():
     update = SimpleNamespace(effective_message=SimpleNamespace(reply_text=AsyncMock()))
     await hello_command(update, context)
     assert update.effective_message.reply_text.await_args.args[0].startswith("<u>")
-    await start_command(update, context)
-    assert (
-        update.effective_message.reply_text.await_args.args[0]
-        == "<blockquote><u>Ready</u></blockquote>"
-    )
 
 
 def test_grid_border_and_cell_separation_are_catalogue_policy():
@@ -208,4 +201,3 @@ def test_unsafe_html_placeholders_fail_at_catalogue_load(tmp_path, template):
     path.write_text(yaml.safe_dump(policy))
     with pytest.raises(ValueError, match="template"):
         load_message_formats(path)
-

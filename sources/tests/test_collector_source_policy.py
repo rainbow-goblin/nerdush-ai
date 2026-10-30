@@ -6,7 +6,6 @@ import json
 from pydantic import ValidationError
 
 from nerdush.agent.tool_execution import execute_tool
-from nerdush.agent.tools import INTERNAL_RUNTIME_TOOL_NAMES
 from nerdush.config import CollectorSourcesSettings, ToolLoggingSettings
 from nerdush.tool_runtime import (
     collector_source,
@@ -16,7 +15,13 @@ from nerdush.tool_runtime import (
 
 
 def test_every_runtime_collector_has_a_source_class() -> None:
-    assert all(collector_source(name) for name in INTERNAL_RUNTIME_TOOL_NAMES)
+    from pathlib import Path
+    import yaml
+
+    catalog = yaml.safe_load((Path(__file__).parents[1] / "YAML/standards/collectors.yml").read_text())
+    assert catalog
+    # The active catalogue's source names must be controllable by operator policy.
+    assert set(catalog["sources"]) <= set(CollectorSourcesSettings.model_fields)
 
 
 def test_source_settings_reject_unknown_classes() -> None:

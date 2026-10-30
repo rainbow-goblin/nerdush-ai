@@ -9,7 +9,7 @@ from pydantic import PrivateAttr
 from test_agent_service import ScriptedModel
 from test_agent_service import runtime as runtime  # noqa: PLC0414 - pytest fixture export
 
-from nerdush.agent.web_search_tool import register_web_search_tools
+from nerdush.agent.web_tool import register_web_tools
 from nerdush.config import TavilySettings, ToolCacheSettings, ToolLoggingSettings
 
 
@@ -71,8 +71,9 @@ async def test_web_tool_is_available_without_capability_or_classifier_call(runti
     agent, model = use_model(runtime, task="web")
     search = SimpleNamespace(settings=TavilySettings(cache_freshness_seconds=0), search=AsyncMock(
         return_value={"results": [{"url": "https://example.org/doc", "title": "Doc", "content": "Evidence"}]}))
-    tools = register_web_search_tools(search, tool_logging=ToolLoggingSettings(enabled=False),
-        tool_result_encoding="json", tool_cache=ToolCacheSettings(enabled=False))
+    tools = register_web_tools(search, tool_logging=ToolLoggingSettings(enabled=False),
+        tool_result_encoding="json", tool_cache=ToolCacheSettings(enabled=False),
+        standard=agent.standard, declaration=agent.settings.e0_declaration)
     agent.enabled_collector_sources = frozenset({*agent.enabled_collector_sources, "web_search"})
     agent.tools.extend(tools)
     agent.model_tools.extend(tools)

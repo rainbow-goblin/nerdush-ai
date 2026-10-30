@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 import yaml
-from nerdush.agent.presentation import (
+from answer_contract import (
     AnswerContent,
     AnswerDraft,
     Presentation,
@@ -187,4 +187,3 @@ async def test_hello_uses_configured_template():
     )
     await hello_command(SimpleNamespace(effective_message=message), context)
     assert message.reply_text.await_args.args[0].startswith("Nerdush / ")
-

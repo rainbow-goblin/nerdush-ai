@@ -12,7 +12,6 @@ from nerdush.memory.conversation_segments import (
     SegmentSummarizer,
     SegmentSummary,
     _session_key,
-    _redis_mapping_value,
     _text_search_filter,
     build_passport,
 )
@@ -30,15 +29,6 @@ def _records() -> list[SessionMessageRecord]:
             id="m2", seq=82, role="assistant", content="It may be DEGRADED", created_at=1_786_877_225
         ),
     ]
-
-
-# Regression case: redis mapping value serializes bool and structured values.
-def test_redis_mapping_value_serializes_bool_and_structured_values() -> None:
-    assert _redis_mapping_value(True) == "1"
-    assert _redis_mapping_value(False) == "0"
-    assert _redis_mapping_value(["a", "b"]) == '["a", "b"]'
-    assert _redis_mapping_value({"key": "value"}) == '{"key": "value"}'
-    assert _redis_mapping_value("text") == "text"
 
 
 # Regression case: session key is safe and deterministic.

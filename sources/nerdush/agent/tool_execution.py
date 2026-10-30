@@ -12,7 +12,6 @@ import asyncio
 import inspect
 import json
 import logging
-import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -52,7 +51,6 @@ from .resilience import classify_failure
 
 logger = logging.getLogger(__name__)
 
-_EVIDENCE_ID_RE = re.compile(r"(?<![A-Za-z0-9_])E\d+(?![A-Za-z0-9_])", re.IGNORECASE)
 
 
 # Check origin exposes evidence for the agent's evidence workflow.
@@ -206,72 +204,6 @@ def _tool_progress_completed(started: ProgressEvent | None, *, failed: bool = Fa
         status="failed" if failed else "completed", operation_id=started.operation_id,
         current=started.current, elapsed_seconds=max(0.0, time.time() - started.emitted_at),
         metadata={**started.metadata, "cached": cached, **({"error": error} if error else {})}))
-
-
-# Produce requested evidence ids for the agent's evidence workflow.
-def _requested_evidence_ids(value: str) -> list[str]:
-    result: list[str] = []
-    for match in _EVIDENCE_ID_RE.finditer(str(value)):
-        evidence_id = match.group(0).upper()
-        if evidence_id not in result:
-            result.append(evidence_id)
-    return result
-
-
-def _deterministic_evidence_bundle(
-    evidence_ids: str,
-    *,
-    max_chars: int,
-) -> tuple[str, list[str], list[str]]:
-    """Resolve evidence IDs against the request-local store.
-
-    The primary model's free-form evidence argument is deliberately not used as
-    infrastructure evidence. If no IDs are supplied, all current non-delegation
-    entries are selected in collection order for runtime-enforced escalation.
-    """
-
-    state = current_tool_state()
-    entries = [
-        entry
-        for entry in (state.entries.values() if state is not None else [])
-        if entry.name != "consult_model" and model_readable(entry)
-    ]
-    by_id = {entry.evidence_id.upper(): entry for entry in entries}
-    requested = _requested_evidence_ids(evidence_ids)
-    selected_ids = requested or [entry.evidence_id for entry in entries]
-    unknown = [item for item in selected_ids if item.upper() not in by_id]
-    if unknown:
-        return "", [], unknown
-
-    blocks: list[str] = []
-    used: list[str] = []
-    remaining = max_chars
-    for evidence_id in selected_ids:
-        entry = by_id[evidence_id.upper()]
-        block = "\n".join(
-            [
-                f"[{entry.evidence_id}] tool={entry.name}",
-                "arguments="
-                + json.dumps(
-                    entry.arguments,
-                    ensure_ascii=False,
-                    sort_keys=True,
-                    default=str,
-                ),
-                "result=",
-                entry.payload,
-            ]
-        )
-        separator = "\n\n" if blocks else ""
-        available = remaining - len(separator)
-        if available <= 0:
-            break
-        blocks.append(separator + block[:available])
-        used.append(entry.evidence_id)
-        remaining -= len(separator) + min(len(block), available)
-        if len(block) > available:
-            break
-    return "".join(blocks), used, []
 
 
 # Run a registered tool through the shared cache, evidence, budget, and logging boundary.
@@ -680,4 +612,3 @@ async def invoke_internal_tool(
             "error": "source_execution_failed",
             "error_type": type(exc).__name__,
         }
-

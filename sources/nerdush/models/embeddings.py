@@ -204,9 +204,6 @@ class EmbeddingRegistry:
             )
         return EmbeddingResult(vector=vector, descriptor=descriptor)
 
-    # Produce embed with model for model selection and invocation.
-    async def _embed_with_model(self, text: str, model_name: str) -> list[float]:
-        return (await self._embed_result_with_model(text, model_name)).vector
 
     async def embed_document_result(
         self,

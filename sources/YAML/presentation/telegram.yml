@@ -159,74 +159,10 @@ templates:
     {role_label}: {role}
     {style_label}: {style}
   persona.selected: ✓ {label}
-  commands.age_text.n_a: n/a
-  commands.age_text.value_s: '{value}s'
-  commands.age_text.value_m: '{value_1}m'
-  commands.age_text.value_h: '{value_1}h'
-  commands.age_text.value_d: '{value_1}d'
-  commands.host_line.ack: ack
-  commands.host_line.downtime: downtime
-  commands.host_line.flapping: flapping
-  commands.host_line.value: ' [{value_1}]'
-  commands.service_line.ack: ack
-  commands.service_line.downtime: downtime
-  commands.service_line.flapping: flapping
-  commands.service_line.value: ' [{value_1}]'
-  commands.telegram_table_pages.prefix_value: |-
-    {prefix}
-
-    {value_2}
   commands.reply_live_error.check_mk_livestatus_query_failed: 'Check_MK Livestatus query failed: {__name__}: {exc}'
-  commands.start.nerdush_ai_is_ready_send: Nerdush AI is ready. Send a question, forward an alert, or ask me to
-    inspect Check_MK.
   commands.status.unknown_usage: unknown (usage ещё не получен)
   commands.status.n_a: n/a
-  commands.sessions.no_saved_conversations: No saved conversations.
-  commands.sessions.value_value: '{value_1} — {value_2}'
-  commands.resume.usage_chat_resume_session_id: 'Usage: /chat_resume <session-id>'
-  commands.resume.conversation_resumed: Conversation resumed.
-  commands.resume.conversation_not_found_or_expired: Conversation not found or expired.
   commands.live_crit.check_mk_source_is_disabled: Check_MK source is disabled; current criticals were not checked.
-  commands.live_summary.check_mk_live_summary_hosts: |-
-    Check_MK live summary
-
-    Hosts: UP {value_1} | DOWN {value_2} | UNREACHABLE {value_3} | PENDING {value_4}
-    Services: OK {value_5} | WARN {value_6} | CRIT {value_7} | UNKNOWN {value_8}
-  commands.live_problems.for_host: ' for {host}'
-  commands.live_problems.no_problem_hosts: ✅ No problem hosts.
-  commands.live_problems.no_problem_services: ✅ No problem services.
-  commands.live_problems.all_current_check_mk_problems: |-
-    All current Check_MK problems{scope}
-
-    Hosts ({value_2}):
-    {host_text}
-
-    Services ({value_4}):
-    {service_text}
-  commands.live_recent.for_host: ' for {host}'
-  commands.live_recent.active_problems_changed_in_the: Active problems changed in the last {value_1}m{scope}
-  commands.live_recent.hosts_value: 'Hosts ({value_1}):'
-  commands.live_recent.none: None
-  commands.live_recent.services_value: 'Services ({value_1}):'
-  commands.live_recent.none_2: None
-  commands.live_downtime.for_host: ' for {host}'
-  commands.live_downtime.problems_inside_scheduled_downtime_scope: Problems inside scheduled downtime{scope}
-  commands.live_downtime.hosts_value: 'Hosts ({value_1}):'
-  commands.live_downtime.none: None
-  commands.live_downtime.services_value: 'Services ({value_1}):'
-  commands.live_downtime.none_2: None
-  commands.live_host.usage_live_host_exact_host: 'Usage: /live_host <exact-host-name>'
-  commands.live_host.host_not_found_host: 'Host not found: {host}'
-  commands.live_host.check_mk_host_host: 'Check_MK host: {host}'
-  commands.live_host.address_value: 'Address: {value_1}'
-  commands.live_host.parents_value: 'Parents: {value_1}'
-  commands.live_host.groups_value: 'Groups: {value_1}'
-  commands.live_host.problem_services_value: 'Problem services ({value_1}):'
-  commands.live_host.none: None
-  commands.live_host.children_value: 'Children ({value_1}): '
-  commands.live_host.layout: '?'
-  commands.live_host.none_2: none
-  commands.live_host.service_list_was_truncated_at: Service list was truncated at 250 entries.
   commands.live_discovery.usage_live_discovery_fping_network: |-
     Usage:
     /live_discovery fping [network_id|all] - force-refresh reachability
@@ -269,13 +205,6 @@ templates:
   commands.format_nmap_networks.value_more_2: ', +{value_1} more'
   commands.format_nmap_networks.warning_stage_protocol_failed_for: '  warning: {stage}/{protocol} failed for {value_3}:
     {error_type}: {message}'
-  commands.tool_run_disabled.direct_tool_execution_from_telegram: Direct tool execution from Telegram is disabled.
-    Use the local Nerdush tool CLI for operator testing.
-  commands.tools.agent_tools_value: Agent tools · {value_1}
-  commands.tools.name_value: • {name} — {value_2}
-  commands.tools.other: Other
-  commands.tools.agent_tool: Agent tool
-  commands.tools.name_summary: • {name} — {summary}
   commands.profile.profiling_enabled_value: 'Profiling enabled: {value_1}'
   commands.profile.profiling_active_value: 'Profiling active: {value_1}'
   commands.profile.clock_clock_type: 'Clock: {clock_type}'
@@ -310,23 +239,6 @@ templates:
   commands.profile.usage_profiling_status_start_wall: 'Usage: /profiling [status|start [wall|cpu]|stop|top [N] [app|all]|requests
     [N]]'
   commands.profile.profiling_error_exc: 'Profiling error: {exc}'
-  commands.resolved.there_is_no_previous_incident: There is no previous incident discussion to confirm.
-  commands.resolved.confirmed_resolution_stored_incident_id: 'Confirmed resolution stored: {incident_id}'
-  commands.action_proposal_text.key_value: '{key}={value}'
-  commands.action_proposal_text.action_title: 'Action: {title}'
-  commands.action_proposal_text.id_proposal_id: 'ID: {proposal_id}'
-  commands.action_proposal_text.status_status: 'Status: {status}'
-  commands.action_proposal_text.risk_risk: 'Risk: {risk}'
-  commands.action_proposal_text.target_value: 'Target: {value_1}'
-  commands.action_proposal_text.expires_expires: 'Expires: {expires}'
-  commands.action_proposal_text.description_description: 'Description: {description}'
-  commands.action_proposal_text.parameters_parameters: 'Parameters: {parameters}'
-  commands.action_proposal_text.result_result_code: 'Result: {result_code}'
-  commands.action_status.usage_action_status_action_id: 'Usage: /action_status <action-id>'
-  commands.action_status.action_proposal_not_found: Action proposal not found.
-  commands.action_status.action_proposal_is_not_accessible: Action proposal is not accessible.
-  commands.action_decision.usage_command_action_id: 'Usage: /{command} <action-id>'
-  commands.action_decision.action_decision_denied_exc: 'Action decision denied: {exc}'
   commands.handle_message.this_file_type_is_not: This file type is not supported yet. Add a text caption or send
     text.
   commands.reply_page_callback.access_denied: Access denied
@@ -336,7 +248,6 @@ templates:
   commands.discovery.ports: '  open: {text}'
   commands.discovery.service_details: '{name} {product} {version}'
   commands.discovery.more: ', +{count} more'
-  commands.tools.truncated: '{text}…'
   commands.profiling.location: '{module}:{line} {name}'
   commands.profiling.row: '{index:>3}. calls={calls} total={total:.6f}s own={own:.6f}s avg={average:.6f}s {location}'
   commands.profiling.report: |
@@ -356,13 +267,8 @@ templates:
   commands.graph2_dump.caption: 'Резидентный граф второго поколения: {value_1} хостов, {value_2} портов, {value_3}
     связей LLDP. Объектов мониторинга без регистрации хоста: {value_4}. Ошибок источников: {value_5}. Отчёт о сборе
     — внутри архива.'
-  commands.host_line.row: '🚨 {value_1} {value_2} ({value_3}){suffix}: {value_5}'
-  commands.service_line.row: '❗ {value_1} {value_2} — {value_3} ({value_4}){suffix}: {value_6}'
   commands.common.yes: 'yes'
   commands.common.no: 'no'
-  commands.common.none: none
-  commands.common.not_available: n/a
-  commands.common.unknown: '?'
   commands.profile.success: ok
   commands.profile.failed: failed
 labels:

@@ -375,16 +375,6 @@ def message_reference(
     )
 
 
-def _extract_literals(
-    records: list[SessionMessageRecord],
-    settings: LiteralExtractionSettings | None = None,
-) -> list[str]:
-    """No storage cap: every recognized value remains recoverable."""
-    return list(
-        dict.fromkeys(ref.value for ref in extract_literal_refs(records, settings))
-    )
-
-
 def extract_literal_refs(
     records: list[SessionMessageRecord],
     settings: LiteralExtractionSettings | None = None,
@@ -796,14 +786,6 @@ class SegmentSummarizer:
 
 class SegmentConflictError(RuntimeError):
     pass
-
-
-def _redis_mapping_value(value: object) -> object:
-    if isinstance(value, bool):
-        return "1" if value else "0"
-    if isinstance(value, (list, dict)):
-        return json.dumps(value, ensure_ascii=False)
-    return value
 
 
 def _tag(value: str) -> str:

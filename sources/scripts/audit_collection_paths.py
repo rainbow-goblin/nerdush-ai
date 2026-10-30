@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""Audit collector paths; optionally exercise live collectors on explicit hosts.
+"""Audit the current YAML collector bindings; optional live checks require hosts.
 
-Offline: PYTHONPATH=sources python sources/scripts/audit_collection_paths.py
-Live:    PYTHONPATH=sources python sources/scripts/audit_collection_paths.py --live --host ex4550-01
-
-Live mode runs read-only collectors and prints coverage/row counts, never raw
-SNMP data or secrets. It requires access to the configured runtime and devices.
+Offline inspection constructs adapters with inert backends and never opens a
+connection. Live inspection reuses the application's registered adapters and
+identity resolution, returning counts and coverage rather than raw payloads.
+Selectors use SOURCE.COLLECTION=VALUE from the offline path list.
 """
 
 from __future__ import annotations
@@ -13,19 +12,20 @@ from __future__ import annotations
 import argparse
 import ast
 import asyncio
+import inspect
 import json
+import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from zipfile import ZipFile
 
-from nerdush.agent.collector_contracts import build_collection_contract, contract_fetch_contracts
+import yaml
+
+from nerdush.infrastructure_query.collectors import FixedCollectorAdapter
 
 ROOT = Path(__file__).resolve().parents[1]
-AGENT = ROOT / "nerdush" / "agent"
-SELECTOR_REQUIRED = {
-    "interface_optics", "interface_detail", "lacp", "bgp_neighbor", "route", "arp", "mac_table",
-    "operational_rpc", "snmp_subtree",
-}
+
 WALK_ROOTS = {
     "system": ("SNMPv2-MIB::sysDescr.0", "SNMPv2-SMI::mib-2.1.1.0"),
     "entity": ("ENTITY-MIB::entPhysicalDescr.", "SNMPv2-SMI::mib-2.47.1.1.1.1.2."),
@@ -63,252 +63,133 @@ def audit_walk_archive(path: Path) -> dict[str, Any]:
     return report
 
 
-def registered_tool_names() -> set[str]:
-    """Read the declared internal name set without loading external services."""
-    module = ast.parse((AGENT / "tools.py").read_text(encoding="utf-8"))
-    for statement in module.body:
-        if isinstance(statement, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == "INTERNAL_RUNTIME_TOOL_NAMES"
-            for target in statement.targets
-        ):
-            return set(ast.literal_eval(statement.value.args[0]))
-    raise RuntimeError("internal runtime tool catalog not found")
+def _catalogue(config: Path) -> dict:
+    """Read the operator-selected catalogue without loading credentials."""
+    data = yaml.safe_load(config.read_text())
+    path = data["agent"]["infrastructure_query"]["collector_catalog_file"]
+    return yaml.safe_load((config.parent / path).read_text())
 
 
-def literal_set(path: Path, name: str) -> set[str]:
-    """Read a constant tuple/frozenset from the actual collector source."""
-    for statement in ast.parse(path.read_text(encoding="utf-8")).body:
-        if not isinstance(statement, ast.Assign) or not any(
-            isinstance(target, ast.Name) and target.id == name
-            for target in statement.targets
-        ):
-            continue
-        value = statement.value
-        return set(ast.literal_eval(value.args[0] if isinstance(value, ast.Call) else value))
-    raise RuntimeError(f"{name} not found in {path}")
-
-
-# Produce literal mapping keys for this module's workflow.
-def literal_mapping_keys(path: Path, name: str) -> set[str]:
-    for statement in ast.parse(path.read_text(encoding="utf-8")).body:
-        if isinstance(statement, ast.Assign) and any(
-            isinstance(target, ast.Name) and target.id == name for target in statement.targets
-        ):
-            return set(ast.literal_eval(statement.value))
-    raise RuntimeError(f"{name} not found in {path}")
-
-
-# Produce implemented tool names for this module's workflow.
-def implemented_tool_names() -> set[str]:
-    names: set[str] = set()
-    for source in AGENT.glob("*.py"):
-        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
-                isinstance(decorator, ast.Name) and decorator.id == "tool"
-                for decorator in node.decorator_list
-            ):
-                names.add(node.name)
-    return names
-
-
-# Produce offline for this module's workflow.
-def offline() -> dict[str, Any]:
-    declared, implemented = registered_tool_names(), implemented_tool_names()
-    families: dict[str, Any] = {}
-    errors: list[str] = []
-    for family in ("linux", "freebsd", "junos", "pfsense", "snmp", "windows", "unclassified"):
-        host = f"audit-{family}"
-        passport = build_collection_contract(host, family, attributes={
-            "probes": {"snmp": {"available": family in {"snmp", "junos", "pfsense", "freebsd", "linux"}}}})
-        contracts = contract_fetch_contracts(passport)
-        families[family] = sorted(contracts)
-        for path, contract in contracts.items():
-            for candidate in contract.get("candidates") or []:
-                name = candidate.get("tool")
-                if name not in declared or name not in implemented:
-                    errors.append(f"{family}:{path} -> {name}: absent runtime collector")
-                if candidate.get("arguments", {}).get("host") not in (None, host):
-                    errors.append(f"{family}:{path} -> {name}: host mismatch")
-    junos_paths = set(families["junos"])
-    declared_operations = literal_set(ROOT / "nerdush" / "discovery" / "netconf_tools.py", "DIAGNOSTIC_OPERATIONS")
-    advertised_operations = {
-        "system", "chassis", "interfaces", "interface_detail", "config",
-    } | {
-        path.rsplit(".", 1)[-1]
-        for path in junos_paths if path.startswith("junos.diagnostics.")
-    }
-    for missing in sorted(declared_operations - advertised_operations):
-        errors.append(f"junos operation {missing} has no collector path")
-    for extra in sorted(advertised_operations - declared_operations):
-        errors.append(f"junos passport operation {extra} has no NETCONF implementation")
-    profiles = literal_mapping_keys(ROOT / "nerdush" / "discovery" / "snmp_tools.py", "SNMP_PROFILES")
-    expected_subtrees = {f"diagnostics.snmp_mib_{profile}" for profile in profiles | {"vendor"}}
-    expected_subtrees.add("diagnostics.snmp_subtree")
-    for family in ("junos", "linux", "freebsd", "snmp", "pfsense"):
-        for missing in sorted(expected_subtrees - set(families[family])):
-            errors.append(f"{family} SNMP subtree {missing} has no collector path")
-    expected_snmp = {"system", "sensors", "storage", "neighbors", "vlan_names", "mac_table"}
-    snmp_paths = {
-        "system.summary", "hardware.live", "network.interfaces", "storage.summary",
-        "diagnostics.environment",
-        "system.snmp", "hardware.snmp", "network.snmp_interfaces",
-        "storage.snmp", "diagnostics.snmp_sensors", "network.snmp_neighbors",
-        "diagnostics.snmp_vlan_names", "diagnostics.snmp_mac_table",
-        "diagnostics.vlan_names", "diagnostics.mac_table",
-    }
-    for missing in sorted(snmp_paths - set(families["snmp"])):
-        errors.append(f"SNMP capability {missing} has no collector path")
-    snmp_passport = build_collection_contract("audit-snmp", "snmp")
-    actual_snmp = {
-        candidate.get("arguments", {}).get("operation")
-        for contract in contract_fetch_contracts(snmp_passport).values()
-        for candidate in contract.get("candidates") or []
-        if candidate.get("tool") == "get_snmp_standard"
-    }
-    for missing in sorted(expected_snmp - actual_snmp):
-        errors.append(f"SNMP operation {missing} has no collector path")
-    return {"ok": not errors, "families": families, "errors": errors}
-
-
-# Produce summarize for this module's workflow.
-def _summarize(result: Any) -> dict[str, Any]:
-    payload = result.get("result", result) if isinstance(result, dict) else result
-    if not isinstance(payload, dict):
-        return {"status": "returned", "value_type": type(payload).__name__}
-    if payload.get("error") or result.get("error"):
-        return {"status": "failed", "error": payload.get("error") or result.get("error")}
-    coverage = payload.get("coverage") or {}
-    if isinstance(coverage, dict) and coverage.get("supported") is False:
-        return {"status": "unsupported", "source": payload.get("source"), "coverage": coverage}
-    source_data = payload.get("data")
-    data_truncated = (
-        isinstance(source_data, dict) and source_data.get("truncated") is True
-    )
+def _backends() -> set[str]:
+    """Derive dispatch names from the real adapter rather than another registry."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(FixedCollectorAdapter._collect)))
     return {
-        "status": "partial" if data_truncated or (
-            isinstance(coverage, dict) and coverage.get("complete") is False
-        ) else "returned",
-        "source": payload.get("source"),
-        "component_count": payload.get("component_count"),
-        "interface_count": payload.get("interface_count"),
-        "row_count": payload.get("row_count"),
-        "truncated": data_truncated,
-        "coverage": coverage if isinstance(coverage, dict) else {},
+        right.value
+        for node in ast.walk(tree) if isinstance(node, ast.Compare)
+        and isinstance(node.left, ast.Name) and node.left.id == "backend"
+        and len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq)
+        for right in node.comparators if isinstance(right, ast.Constant)
+        and isinstance(right.value, str)
     }
 
 
-# Produce live for this module's workflow.
-async def live(
-    hosts: list[str], config: Path, selectors: dict[str, str], *, all_pages: bool = False,
-) -> dict[str, Any]:
+def offline(config: Path = ROOT / "config.yml") -> dict[str, Any]:
+    """Validate every collection against the canonical adapter's dispatch."""
+    errors, paths = [], {}
+    backends = _backends()
+    for name, spec in _catalogue(config)["sources"].items():
+        for operation, binding in spec["operations"].items():
+            if binding["backend"] not in backends:
+                errors.append(f"{name}.{operation}: unsupported backend {binding['backend']}")
+        try:
+            adapter = FixedCollectorAdapter(
+                name, spec, {backend: object() for backend in backends},
+                topology_settings=SimpleNamespace(), query_settings=SimpleNamespace(),
+                observations=SimpleNamespace(),
+            )
+            for collection in adapter.collections:
+                path = f"{name}.{collection}"
+                paths[path] = {"fields": list(adapter.collections[collection]["fields"]),
+                               "supported": adapter.supports(collection)}
+                if not paths[path]["supported"]:
+                    errors.append(f"{path}: no executable fields")
+        except (KeyError, TypeError, ValueError) as exc:
+            errors.append(f"{name}: {exc}")
+    return {"ok": not errors, "paths": paths, "errors": errors}
+
+
+def _summarize(result: dict) -> dict:
+    """Count complete adapter results without printing inventory or secrets."""
+    failed = bool(result.get("error")) or (
+        not result.get("query_complete") and not result.get("rows")
+    )
+    return {"status": "failed" if failed else "returned" if result.get("query_complete") else "partial",
+            "row_count": len(result.get("rows", [])),
+            "complete": result.get("query_complete", False),
+            "selection_limited": bool(result.get("selection_limited")),
+            "issue_codes": sorted({str(issue.get("code")) for issue in result.get("issues", [])})}
+
+
+async def live(hosts: list[str], config: Path, selectors: dict[str, str]) -> dict:
+    """Exercise registered adapters for resolved hosts; never create another pipeline."""
     from nerdush.bootstrap import build_container
     from nerdush.config import load_settings
-    from nerdush.tool_cli import describe_tool, invoke_tool
 
     container = build_container(load_settings(config))
-    checks: list[dict[str, Any]] = []
+    checks = []
     try:
         await container.topology2.initialize()
+        service = container.agent.infrastructure_service
         for host in hosts:
             identity = await container.topology2.resolve_host_identity(host)
             if identity.get("status") != "verified":
-                checks.append({"host": host, "status": "unverified_identity"})
+                checks.append({"host": host, "status": "failed", "issue_codes": [identity.get("error")]})
                 continue
-            canonical = identity["canonical_name"]
-            passport = build_collection_contract(canonical, identity.get("platform_family", "unknown"))
-            for path, contract in sorted(contract_fetch_contracts(passport).items()):
-                for candidate in contract.get("candidates") or []:
-                    name = candidate.get("tool")
-                    arguments = dict(candidate.get("arguments") or {})
-                    selected_operation = arguments.get("diagnostic") or path.rsplit(".", 1)[-1]
-                    if selected_operation in SELECTOR_REQUIRED and path not in selectors:
-                        checks.append({"host": canonical, "path": path, "status": "selector_required"})
+            for name, adapter in service.adapters.items():
+                if not isinstance(adapter, FixedCollectorAdapter):
+                    continue
+                if not service.enabled(name):
+                    checks.append({"host": host, "source": name, "status": "source_disabled"})
+                    continue
+                for collection, spec in adapter.collections.items():
+                    path = f"{name}.{collection}"
+                    available = await adapter.describe(collection)
+                    fields = tuple(field for field in available if "identity" not in spec["fields"][field] and (
+                        not adapter.operations[spec["fields"][field].get("operation", spec.get("operation"))].get("platforms")
+                        or identity.get("platform_family") in adapter.operations[
+                            spec["fields"][field].get("operation", spec.get("operation"))]["platforms"]))
+                    if not fields:
                         continue
-                    if path in selectors:
-                        if selected_operation not in SELECTOR_REQUIRED:
-                            checks.append({"host": canonical, "path": path, "status": "selector_not_applicable"})
-                            continue
-                        arguments[
-                            "interface" if selected_operation == "interface_detail"
-                            else "root" if selected_operation == "snmp_subtree"
-                            else "selector"
-                        ] = selectors[path]
                     try:
-                        describe_tool(container.agent, name)
-                        outcome = await invoke_tool(container.agent, name, arguments)
-                        summary = _summarize(outcome)
-                        if all_pages and name == "get_snmp_subtree" and summary["status"] in {"partial", "returned"}:
-                            seen: set[str] = set()
-                            pages = 1
-                            row_count = summary.get("row_count") or 0
-                            payload = outcome.get("result", outcome) if isinstance(outcome, dict) else {}
-                            cursor = payload.get("next_cursor") if isinstance(payload, dict) else None
-                            while cursor:
-                                if cursor in seen:
-                                    raise RuntimeError("SNMP subtree cursor did not advance")
-                                seen.add(cursor)
-                                next_page = await invoke_tool(
-                                    container.agent, name, {**arguments, "cursor": cursor}
-                                )
-                                summary = _summarize(next_page)
-                                if summary["status"] == "failed":
-                                    break
-                                pages += 1
-                                row_count += summary.get("row_count") or 0
-                                payload = next_page.get("result", next_page) if isinstance(next_page, dict) else {}
-                                cursor = payload.get("next_cursor") if isinstance(payload, dict) else None
-                            summary["pages"] = pages
-                            summary["row_count_total"] = row_count
-                    except Exception as exc:  # noqa: BLE001 - audit all paths
-                        summary = {"status": "failed", "error": type(exc).__name__}
-                    checks.append({"host": canonical, "path": path, "tool": name, **summary})
+                        result = await adapter.read(collection, fields, identities=[identity],
+                            freshness="live", options={"Selector": selectors[path]} if path in selectors else {})
+                        summary = _summarize(result)
+                    except Exception as exc:  # noqa: BLE001 - continue independent audit paths
+                        summary = {"status": "failed", "issue_codes": [type(exc).__name__]}
+                    checks.append({"host": identity["canonical_name"], "path": path, **summary})
     finally:
         await container.redis.close()
     return {"checks": checks}
 
 
-# Run the command-line entry point for this module.
 def main() -> int:
+    """Keep collection, local archive inspection and live execution explicit."""
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=ROOT / "config.yml")
     parser.add_argument("--live", action="store_true", help="Contact configured devices (read only)")
     parser.add_argument("--host", action="append", default=[], help="Exact host; repeat for multiple")
-    parser.add_argument(
-        "--selector", action="append", default=[], metavar="PATH=VALUE",
-        help="Exact selector for one guarded path, e.g. junos.diagnostics.interface_optics=xe-0/0/1",
-    )
-    parser.add_argument("--config", type=Path, default=ROOT / "config.yml")
-    parser.add_argument(
-        "--walk-archive", type=Path,
-        help="Analyze exported snmpwalk ZIP locally; print OID counts only",
-    )
-    parser.add_argument(
-        "--all-pages", action="store_true",
-        help="in live mode, follow every SNMP subtree next_cursor until complete",
-    )
+    parser.add_argument("--selector", action="append", default=[], metavar="SOURCE.COLLECTION=VALUE")
+    parser.add_argument("--walk-archive", type=Path, help="Inspect local snmpwalk ZIP; print OID counts only")
+    parser.add_argument("--all-pages", action="store_true",
+                        help="Compatibility flag: current adapter results always count every retained row")
     args = parser.parse_args()
     if args.live and not args.host:
         parser.error("--live requires at least one explicit --host")
-    if args.host and not args.live:
-        parser.error("--host requires --live")
-    if args.selector and not args.live:
-        parser.error("--selector requires --live")
-    if args.all_pages and not args.live:
-        parser.error("--all-pages requires --live")
-    selectors: dict[str, str] = {}
+    if (args.host or args.selector or args.all_pages) and not args.live:
+        parser.error("--host, --selector and --all-pages require --live")
+    result = offline(args.config)
+    selectors = {}
     for item in args.selector:
         path, separator, value = item.partition("=")
-        if not separator or not path or not value:
-            parser.error("--selector requires PATH=VALUE")
+        if not separator or path not in result["paths"] or not value:
+            parser.error("--selector requires a current SOURCE.COLLECTION=VALUE path from the offline audit")
         selectors[path] = value
-    result = offline()
     if args.walk_archive:
         result["walk_archive"] = audit_walk_archive(args.walk_archive)
     if args.live and result["ok"]:
-        result.update(asyncio.run(live(args.host, args.config, selectors, all_pages=args.all_pages)))
+        result.update(asyncio.run(live(args.host, args.config, selectors)))
     print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))
-    return 0 if result["ok"] and not any(
-        item.get("status") == "failed" for item in result.get("checks", [])
-    ) else 1
+    return int(not result["ok"] or any(item["status"] == "failed" for item in result.get("checks", [])))
 
 
 if __name__ == "__main__":

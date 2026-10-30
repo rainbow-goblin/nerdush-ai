@@ -2,10 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
-import logging
 import re
-from collections.abc import Mapping
-from types import SimpleNamespace
 from typing import Any
 
 from pysnmp.hlapi.v3arch.asyncio import (
@@ -21,48 +18,11 @@ from pysnmp.hlapi.v3arch.asyncio import (
 
 from .snmp_auth import SnmpAuthError, safe_snmp_error, select_snmp_auth
 
-logger = logging.getLogger(__name__)
 
 SECTION_RE = re.compile(r"^<<<([^>]+)>>>")
 AGENT_OS_RE = re.compile(r"^(?:AgentOS|OS)\s*:\s*(.+)$", re.IGNORECASE)
 SYS_DESCR_OID = "1.3.6.1.2.1.1.1.0"
 SYS_OBJECT_ID_OID = "1.3.6.1.2.1.1.2.0"
-
-
-# Produce ip for discovery observations.
-def _ip(value: Any) -> str | None:
-    try:
-        address = ipaddress.ip_address(str(value).strip())
-    except ValueError:
-        return None
-    return str(address) if not address.is_unspecified else None
-
-
-def probe_targets_from_graph(graph: Mapping[str, Any]) -> dict[str, str]:
-    """Return trusted machine targets, excluding raw scan-only observations.
-
-    Active baseline inventory entries are operator-authorized targets even when
-    Check_MK intentionally does not monitor them. Disabled baseline entries
-    never enter the graph, and Nmap alone still cannot authorize a probe.
-    """
-    targets: dict[str, str] = {}
-    for node in graph.get("nodes", []):
-        if node.get("type") != "host":
-            continue
-        sources = {str(item) for item in node.get("sources", [])}
-        if not sources.intersection(
-            {"checkmk_livestatus", "ansible_inventory"}
-        ):
-            continue
-        attrs = node.get("attributes", {})
-        if not isinstance(attrs, Mapping):
-            continue
-        address = _ip(attrs.get("address") or attrs.get("ansible_host"))
-        if not address:
-            continue
-        name = str(node.get("name") or node.get("id") or address)
-        targets[name] = address
-    return targets
 
 
 # Parse checkmk agent output.
@@ -241,113 +201,3 @@ async def _probe_tcp_port(
             except OSError:
                 pass
     return result
-
-
-# Probe graph hosts.
-async def probe_graph_hosts(
-    graph: Mapping[str, Any],
-    *,
-    concurrency: int,
-    timeout_seconds: float,
-    snmp_enabled: bool,
-    snmp_community: str | Mapping[str, Any],
-    snmp_version: str,
-    snmp_port: int,
-    snmp_retries: int = 0,
-    checkmk_agent_enabled: bool,
-    checkmk_agent_port: int,
-    checkmk_agent_max_bytes: int,
-    netconf_enabled: bool,
-    netconf_port: int,
-) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
-    targets = probe_targets_from_graph(graph)
-    semaphore = asyncio.Semaphore(max(1, int(concurrency)))
-    snmp_engine = SnmpEngine() if snmp_enabled else None
-
-    # Probe one.
-    async def probe_one(name: str, address: str) -> tuple[str, dict[str, Any]]:
-        async with semaphore:
-            result: dict[str, Any] = {"address": address}
-            calls = []
-            call_names = []
-            if snmp_engine is not None:
-                calls.append(
-                    probe_snmp_host(
-                        address, host=name,
-                        engine=snmp_engine,
-                        settings=SimpleNamespace(snmp_community=snmp_community,
-                            snmp_version=snmp_version, snmp_port=snmp_port),
-                        timeout_seconds=timeout_seconds,
-                        retries=snmp_retries,
-                    )
-                )
-                call_names.append("snmp")
-            if checkmk_agent_enabled:
-                calls.append(
-                    _probe_checkmk_agent(
-                        address,
-                        port=checkmk_agent_port,
-                        timeout_seconds=timeout_seconds,
-                        max_bytes=checkmk_agent_max_bytes,
-                    )
-                )
-                call_names.append("checkmk_agent")
-            if netconf_enabled:
-                calls.append(
-                    _probe_tcp_port(
-                        address,
-                        port=netconf_port,
-                        timeout_seconds=timeout_seconds,
-                    )
-                )
-                call_names.append("netconf")
-            values = await asyncio.gather(*calls)
-            result.update(dict(zip(call_names, values, strict=True)))
-            return name, result
-
-    try:
-        rows = await asyncio.gather(
-            *(probe_one(name, address) for name, address in targets.items())
-        )
-    finally:
-        if snmp_engine is not None:
-            snmp_engine.close_dispatcher()
-
-    results = dict(rows)
-    snmp_ok = sum(
-        1 for item in results.values() if item.get("snmp", {}).get("available")
-    )
-    agent_ok = sum(
-        1
-        for item in results.values()
-        if item.get("checkmk_agent", {}).get("available")
-    )
-    linux_agents = sum(
-        1
-        for item in results.values()
-        if str(item.get("checkmk_agent", {}).get("agent_os") or "").lower()
-        == "linux"
-    )
-    netconf_ok = sum(
-        1
-        for item in results.values()
-        if item.get("netconf", {}).get("available")
-    )
-    logger.info(
-        "DISCOVERY_SERVICE_PROBES targets=%d snmp_ok=%d checkmk_agent_ok=%d "
-        "linux_agents=%d netconf_ok=%d",
-        len(targets),
-        snmp_ok,
-        agent_ok,
-        linux_agents,
-        netconf_ok,
-    )
-    return results, {
-        "state": "completed",
-        "backend": "python-asyncio",
-        "targets": len(targets),
-        "snmp_ok": snmp_ok,
-        "checkmk_agent_ok": agent_ok,
-        "checkmk_linux_agents": linux_agents,
-        "netconf_ok": netconf_ok,
-    }

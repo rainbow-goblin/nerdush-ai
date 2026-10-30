@@ -427,7 +427,6 @@ class TopologySettings(BaseModel):
 
     model_config = ConfigDict(hide_input_in_errors=True)
 
-    bulk_inspection_concurrency: int = Field(default=4, ge=1, le=32)
     enabled: bool = True
     collectors: TopologyCollectorSettings = Field(default_factory=TopologyCollectorSettings)
     enrichment: GraphEnrichmentSettings | None = None
@@ -1048,31 +1047,6 @@ class SessionSummarySchemaSettings(SummarySchemaSettings):
     exact_literals_max_items: int = Field(default=30, ge=0, le=128)
 
 
-class RetrievalScoreWeights(BaseModel):
-    """Hybrid retrieval scoring weights: vector + full text + recency.
-
-    The three weights are combined additively when ranking candidates, so a
-    typo (e.g. vector=7.0 instead of 0.70) would silently distort every
-    ranking rather than raising. Enforce that the three stay close to a
-    normalized 1.0 total instead of trusting free-form floats.
-    """
-
-    vector: float = Field(default=0.70, ge=0.0, le=1.0)
-    text: float = Field(default=0.20, ge=0.0, le=1.0)
-    recency: float = Field(default=0.10, ge=0.0, le=1.0)
-
-    # Produce weights are normalized for operator settings validation.
-    @model_validator(mode="after")
-    def weights_are_normalized(self) -> RetrievalScoreWeights:
-        total = self.vector + self.text + self.recency
-        if not 0.5 <= total <= 1.5:
-            raise ValueError(
-                "score_weights.{vector,text,recency} must sum to roughly 1.0 "
-                f"(got {total:.4f}); check for a typo such as a missing decimal point"
-            )
-        return self
-
-
 class LiteralExtractionSettings(BaseModel):
     """Identifier recognition; archive references are never item-truncated."""
 
@@ -1161,7 +1135,6 @@ class SessionPassportSettings(BaseModel):
     key_namespace: str = "session-passport"
     schema_version: Literal["v2"] = "v2"
     search_limit: int = Field(default=5, ge=1, le=100)
-    score_weights: RetrievalScoreWeights = Field(default_factory=RetrievalScoreWeights)
     summary_schema: SessionSummarySchemaSettings = Field(
         default_factory=SessionSummarySchemaSettings
     )
@@ -1200,7 +1173,6 @@ class ConversationSegmentSettings(BaseModel):
     retrieval_candidate_k: int = Field(default=20, ge=1, le=200)
     hnsw_m: int = Field(default=16, ge=4, le=128)
     hnsw_ef_construction: int = Field(default=200, ge=16, le=2000)
-    hnsw_ef_runtime: int = Field(default=50, ge=10, le=2000)
     checkpoint_ttl_minutes: int = Field(default=43_200, ge=1)
     continuity: ContinuitySettings = Field(default_factory=ContinuitySettings)
     # RedisSearch index/key namespacing. Changing schema_version starts a new
@@ -1209,10 +1181,6 @@ class ConversationSegmentSettings(BaseModel):
     index_namespace: str = "conversation-segments"
     key_namespace: str = "conversation-segment"
     schema_version: Literal["v2"] = "v2"
-    score_weights: RetrievalScoreWeights = Field(default_factory=RetrievalScoreWeights)
-    literal_extraction: LiteralExtractionSettings = Field(
-        default_factory=LiteralExtractionSettings
-    )
     segment_summary: SegmentSummarySettings = Field(
         default_factory=SegmentSummarySettings
     )
@@ -1312,30 +1280,6 @@ class RetrySettings(BaseModel):
         "resolve_target",
         "collect_evidence",
     )
-    retryable_tools: tuple[str, ...] = (
-        "find_monitored_objects",
-        "get_critical_services",
-        "get_downtime_problems",
-        "get_group_problems",
-        "get_host_context",
-        "get_monitoring_summary",
-        "get_problem_hosts",
-        "get_problem_services",
-        "get_recent_state_changes",
-        "get_service_context",
-        "get_junos_system",
-        "get_junos_chassis",
-        "get_junos_interfaces",
-        "get_junos_diagnostics",
-        "get_junos_committed_config",
-        "get_linux_system",
-        "get_linux_hardware",
-        "get_linux_interfaces",
-        "get_linux_storage",
-        "get_linux_diagnostics",
-        "search_linux_log_anomalies",
-        "get_pfsense_config",
-    )
 
     # Retry backoff is valid.
     @model_validator(mode="after")
@@ -1351,14 +1295,6 @@ class RetrySettings(BaseModel):
 class ResilienceSettings(BaseModel):
     deadlines: DeadlineSettings = Field(default_factory=DeadlineSettings)
     retries: RetrySettings = Field(default_factory=RetrySettings)
-
-
-class HitlSettings(BaseModel):
-    enabled: bool = True
-    allowed_user_ids: set[int] = Field(default_factory=set)
-    approval_ttl_seconds: int = Field(default=900, ge=60, le=86_400)
-    audit_ttl_seconds: int = Field(default=31_536_000, ge=86_400)
-    max_description_chars: int = Field(default=2000, ge=100, le=10_000)
 
 
 class ResponseLanguageSettings(BaseModel):
@@ -1485,8 +1421,6 @@ class LivestatusQuerySettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     enabled: bool = True
-    language_file: str = "YAML/prompts/livestatus.yml"
-    language_description: str = Field(default="", exclude=True)
     socat_binary: str = "socat"
     timeout_seconds: float = Field(default=45, gt=0, le=600)
     timelimit_seconds: int = Field(default=30, ge=1, le=600)
@@ -1608,7 +1542,6 @@ class AgentSettings(BaseModel):
     )
     persistence: PersistenceSettings = Field(default_factory=PersistenceSettings)
     resilience: ResilienceSettings = Field(default_factory=ResilienceSettings)
-    hitl: HitlSettings = Field(default_factory=HitlSettings)
 
 
 class LLMLoggingSettings(BaseModel):
@@ -2114,11 +2047,6 @@ def load_settings(path: str | Path | None = None) -> Settings:
     )
     # Compatibility settings receive prose from the configured prompt catalogue.
     agent["response_language"]["context_template"] = declaration.runtime_messages["response_language"]
-    livestatus = agent.setdefault("livestatus_query", {})
-    if livestatus.get("enabled", True):
-        livestatus["language_description"] = _read_prompt_file(
-            livestatus.get("language_file", "YAML/prompts/livestatus.yml"),
-            relative_to=config_path.parent, description="Livestatus language description")
     agent["persona"] = load_persona_settings(agent.get("persona", {}), relative_to=config_path.parent)
     presentation = agent.setdefault("e0", {}).setdefault("presentation", {})
     if presentation.get("catalog_file"):
@@ -2148,4 +2076,3 @@ def load_settings(path: str | Path | None = None) -> Settings:
     from nerdush.presentation.overview import validate_record_overviews
     validate_record_overviews(settings.agent.e0.presentation, QuerySchema(default_catalogue()))
     return settings
-

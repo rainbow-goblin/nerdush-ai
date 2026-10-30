@@ -5,7 +5,7 @@ import json
 import pytest
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
-from nerdush.agent.presentation import (
+from answer_contract import (
     AnswerContent,
     AnswerDraft,
     Presentation,

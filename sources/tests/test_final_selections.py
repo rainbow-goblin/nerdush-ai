@@ -14,7 +14,7 @@ from test_agent_service import ScriptedModel
 from test_agent_service import runtime as runtime  # noqa: PLC0414
 from test_topology2_query import environment as environment  # noqa: PLC0414
 
-from nerdush.agent.presentation import AnswerDraft, render_answer
+from answer_contract import AnswerDraft, render_answer
 from nerdush.config import Topology2QuerySettings
 from nerdush.memory.selections import SelectionArchive, selection_context
 from nerdush.telegram.paging import PendingReply

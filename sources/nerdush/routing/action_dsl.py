@@ -538,39 +538,6 @@ def _markdown_table(headers: list[str], rows: list[list[object]]) -> str:
     return "```text\n" + "\n".join(output) + "\n```"
 
 
-# Compact text.
-def _compact_text(value: object, *, limit: int) -> str:
-    text = " ".join(str(value or "").split())
-    return text if len(text) <= limit else text[: max(1, limit - 1)].rstrip() + "…"
-
-
-# Format the state age label from value.
-def _state_age_label(value: object) -> str:
-    try:
-        seconds = max(0, int(float(value)))
-    except (TypeError, ValueError):
-        return "n/a"
-    days, remainder = divmod(seconds, 86_400)
-    hours, remainder = divmod(remainder, 3_600)
-    minutes, _ = divmod(remainder, 60)
-    if days:
-        return f"{days}d {hours}h"
-    if hours:
-        return f"{hours}h {minutes}m"
-    return f"{minutes}m"
-
-
-# Produce critical alerts for deterministic request routing.
-def _critical_alerts(value: object) -> list[dict[str, Any]]:
-    if isinstance(value, dict):
-        value = value.get("result", value.get("services", value.get("items", [])))
-    return (
-        [dict(item) for item in value if isinstance(item, dict)]
-        if isinstance(value, list)
-        else []
-    )
-
-
 # Format the analysis text from value.
 def _analysis_text(value: object) -> str:
     if isinstance(value, dict):

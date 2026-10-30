@@ -214,8 +214,6 @@ def test_resilience_defaults_are_bounded_and_allow_listed() -> None:
     assert settings.deadlines.request_timeout_seconds == 900
     assert settings.retries.provider_max_attempts == 2
     assert "collect_evidence" in settings.retries.retryable_nodes
-    assert "get_host_context" in settings.retries.retryable_tools
-    assert "consult_model" not in settings.retries.retryable_tools
 
 
 # Regression case: runtime tool retry does not repeat completed evidence.
