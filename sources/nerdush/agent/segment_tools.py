@@ -70,14 +70,17 @@ def _deliver(encoded, settings):
     return encoded
 
 
-def _event_page(item, cursor, max_tokens, chars_per_token):
-    """Page semantic details independently of message-text pagination."""
-    bound = {
-        "kind": "events",
+def _cursor_bound(item, kind):
+    """Bind each history stream to its exact passport scope and revision."""
+    return {
+        "kind": kind,
         "identity": getattr(item, "chunk_id", item.session_id),
         "revision": item.revision,
         "hash": item.content_hash,
     }
+
+
+def _page_offset(item, cursor, kind, total):
     offset = 0
     if cursor:
         try:
@@ -86,11 +89,27 @@ def _event_page(item, cursor, max_tokens, chars_per_token):
                     cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True
                 )
             )
-            if any(decoded.get(k) != v for k, v in bound.items()):
-                raise ValueError("event_cursor_revision_or_scope_mismatch")
-            offset = int(decoded["offset"])
-        except (KeyError, TypeError, json.JSONDecodeError) as exc:
-            raise ValueError("invalid_event_cursor") from exc
+            if not isinstance(decoded, dict) or any(decoded.get(k) != v for k, v in _cursor_bound(item, kind).items()):
+                raise ValueError("history_cursor_revision_or_scope_mismatch")
+            offset = decoded["offset"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("invalid_history_cursor") from exc
+    if type(offset) is not int or not 0 <= offset <= total:
+        raise ValueError("invalid_history_page_position")
+    return offset
+
+
+def _next_cursor(item, kind, offset, total):
+    if offset >= total:
+        return None
+    return base64.urlsafe_b64encode(json.dumps(
+        {**_cursor_bound(item, kind), "offset": offset}, separators=(",", ":")
+    ).encode()).decode().rstrip("=")
+
+
+def _event_page(item, cursor, max_tokens, chars_per_token):
+    """Page semantic details independently of message-text pagination."""
+    offset = _page_offset(item, cursor, "events", len(item.events))
     if not 0 <= offset <= len(item.events) or max_tokens < 256:
         raise ValueError("invalid_event_page_position_or_budget")
     rows, used = [], 512
@@ -115,15 +134,7 @@ def _event_page(item, cursor, max_tokens, chars_per_token):
         rows.append(row)
         used += cost
         offset += 1
-    next_cursor = None
-    if offset < len(item.events):
-        next_cursor = (
-            base64.urlsafe_b64encode(
-                json.dumps({**bound, "offset": offset}, separators=(",", ":")).encode()
-            )
-            .decode()
-            .rstrip("=")
-        )
+    next_cursor = _next_cursor(item, "events", offset, len(item.events))
     return {
         "events": rows,
         "complete": next_cursor is None,
@@ -132,6 +143,44 @@ def _event_page(item, cursor, max_tokens, chars_per_token):
         "content_hash": item.content_hash,
         "derived_context": True,
     }
+
+
+async def _reference_page(response, item, topology, cursor, maximum_chars, *, passport):
+    """Page every retained reference, with explicit coverage even in previews."""
+    refs = item.topology_refs
+    start = _page_offset(item, cursor if passport else None, "topology_references", len(refs))
+    rows = []
+
+    def page():
+        offset = start + len(rows)
+        following = _next_cursor(item, "topology_references", offset, len(refs))
+        coverage = {"total": len(refs), "returned": len(rows), "offset": start,
+                    "complete": following is None, "view": "passport", "next_cursor": following}
+        return {**response, "topology_references": list(rows), "topology_reference_coverage": coverage,
+                **({"complete": following is None, "next_cursor": following,
+                    "revision": item.revision, "content_hash": item.content_hash} if passport else {})}
+
+    if len(json.dumps(page(), ensure_ascii=False)) > maximum_chars:
+        raise ValueError("history_page_budget_too_small")
+    for ref in refs[start:]:
+        resolution = (await topology.resolve_history_reference(ref.model_dump(mode="json")) if topology else
+                      {"status": "unavailable", "error": "topology_service_unavailable", "historical": True})
+        row = {**ref.model_dump(mode="json"), "resolution": resolution}
+        rows.append(row)
+        if len(json.dumps(page(), ensure_ascii=False)) <= maximum_chars:
+            continue
+        rows.pop()
+        if rows or not passport:
+            break
+        # A large candidate set must not make the exact archived reference
+        # inaccessible. Mark omitted resolution details; never trim its identity.
+        row["resolution"] = {key: resolution[key] for key in
+                             ("status", "generation", "historical", "error") if key in resolution}
+        row["resolution"].update(details_omitted=True, candidate_count=len(resolution.get("candidates", [])))
+        rows.append(row)
+        if len(json.dumps(page(), ensure_ascii=False)) > maximum_chars:
+            raise ValueError("history_reference_budget_too_small; increase max_tokens")
+    return page()
 
 
 def build_conversation_segment_tools(
@@ -255,6 +304,9 @@ def build_conversation_segment_tools(
 
         Follow next_cursor until complete. Large messages support continuation
         inside the message. Reading history never acquires infrastructure data.
+        topology_reference_coverage describes the reference preview separately.
+        Read view=passport and follow its cursor for all retained references;
+        a partial preview cannot establish that a particular entity is absent.
         """
         error = _reserve(
             "get_conversation_segment",
@@ -288,7 +340,7 @@ def build_conversation_segment_tools(
             )
         try:
             if view == "events":
-                response = _event_page(item, cursor, maximum, settings.chars_per_token)
+                response = _event_page(item, cursor, max(256, maximum - 384), settings.chars_per_token)
             elif view == "passport":
                 response = json.loads(item.compact_prompt())
             else:
@@ -303,7 +355,7 @@ def build_conversation_segment_tools(
                     from_seq=low,
                     to_seq=high,
                     cursor=cursor,
-                    max_tokens=max(256, maximum - 128),
+                    max_tokens=max(256, maximum - 384),
                     chars_per_token=settings.chars_per_token,
                     source_hash=item.content_hash,
                 )
@@ -313,16 +365,6 @@ def build_conversation_segment_tools(
                     response["complete"],
                     len(response["messages"]),
                 )
-            if topology and item.topology_refs:
-                response["topology_references"] = [
-                    {
-                        "reference": ref.reference,
-                        "resolution": await topology.resolve_history_reference(
-                            ref.model_dump(mode="json")
-                        ),
-                    }
-                    for ref in item.topology_refs[:3]
-                ]
             # Neighbor passports are navigation only; source pages retain their own cursors.
             if chunk_id and (context_before or context_after):
                 adjacent = await store.session_chunks(
@@ -341,15 +383,9 @@ def build_conversation_segment_tools(
                 "chunk_id": chunk_id,
                 "session_id": session_id,
             }
+            response = await _reference_page(response, item, topology, cursor,
+                maximum * settings.chars_per_token, passport=view == "passport")
             encoded = json.dumps(response, ensure_ascii=False)
-            if len(encoded) > maximum * settings.chars_per_token:
-                response.pop("topology_references", None)
-                response.pop("adjacent_chunk_ids", None)
-                encoded = json.dumps(response, ensure_ascii=False)
-            if len(encoded) > maximum * settings.chars_per_token:
-                raise ValueError(
-                    "history_page_budget_too_small; choose messages or events view"
-                )
             return _deliver(encoded, settings)
         except (ValueError, RuntimeError) as exc:
             return json.dumps({"error": str(exc), "derived_context": True})

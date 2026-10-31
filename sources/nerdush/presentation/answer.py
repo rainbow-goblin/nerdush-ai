@@ -21,7 +21,7 @@ from nerdush.infrastructure_query.declaration import InfrastructureDeclaration
 from nerdush.message_formats import MessageFormats
 from nerdush.presentation.delivery import NestedTable, RenderedAnswer, TablePolicy
 from nerdush.presentation.observations import observation_notes
-from nerdush.presentation.records import projected_semantics, record_view
+from nerdush.presentation.records import profile_record_view, projected_semantics, record_view
 from nerdush.presentation.overview import overview_projection
 from nerdush.presentation.selection import selected_row_references
 from nerdush.presentation.profiles import display_columns, field_policy, profile_columns, validate_profile_selections
@@ -921,12 +921,12 @@ def render_answer(
             view, _ = record_view(rows, result.get("column_semantics", {}))
             requested = presentation.result_columns.get(reference, presentation.columns)
             profile_selection = getattr(presentation, "result_profiles", {}).get(reference)
-            profile_view = (profile_selection is not None and view is not rows
-                            and set(profile_selection.bindings.values()) <= {key for row in view for key in row})
             automatic_record = not requested and any(
                 spec.get("record_fields") and not spec.get("record_kind")
                 for spec in result.get("column_semantics", {}).values())
-            if view is not rows and (profile_view or automatic_record or requested and all(
+            if profile_selection is not None:
+                rows, _, values.column_semantics = profile_record_view(result, profile_selection)
+            elif view is not rows and (automatic_record or requested and all(
                     any(column.key in row for row in view) for column in requested)):
                 rows = view
                 values.column_semantics = projected_semantics(result)
@@ -1028,14 +1028,13 @@ def render_answer(
                 if profile_selection.members is not None:
                     values.detail_members = True
                     source = details["source"]
-                    detail_source = record_view(source.get("rows", []), source.get("column_semantics", {}))[0]
-                    detail_keys = {key for row in detail_source for key in row} or set(source.get("columns", []))
+                    detail_source, detail_keys, detail_metadata = profile_record_view(source, profile_selection.members)
                     member_profile = profile_columns(profile_selection.members, settings.profile_catalog,
                         detail_source, detail_keys, purpose=presentation.purpose, language=language,
-                        column_type=values.column_type, metadata=projected_semantics(source))
+                        column_type=values.column_type, metadata=detail_metadata)
                     detail_columns = [*member_profile.primary, *member_profile.details]
                     metadata = values.column_semantics
-                    values.column_semantics = projected_semantics(source)
+                    values.column_semantics = detail_metadata
                     rendered_details = [tuple(values.cell(_visible(row.get(column.key), presentation.show_references, values.formats), column)
                                               for column in detail_columns) for row in detail_source]
                     values.column_semantics = metadata

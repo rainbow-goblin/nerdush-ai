@@ -1268,14 +1268,25 @@ class Executor:
                         raise QueryError(f"procedure_not_prepared: {name}")
                     next_frames = []
                     for frame in frames:
-                        for returned in materialized:
+                        reads = []
+                        if callable(materialized):
+                            values = []
+                            for argument in args:
+                                value, operands = self.measured(argument, frame)
+                                values.append(value)
+                                reads.extend(operands)
+                            returned_rows = materialized(values)
+                        else:
+                            returned_rows = materialized
+                        for returned in returned_rows:
+                            self.budget.check()
                             row = frame
                             for source, alias in yields or tuple((key, key) for key in returned):
                                 if source == "*":
                                     for key, value in returned.items():
-                                        row = row.bind(key, value)
+                                        row = row.bind(key, value, reads)
                                 else:
-                                    row = row.bind(alias, returned.get(source))
+                                    row = row.bind(alias, returned.get(source), reads)
                             next_frames.append(row)
                     frames = self.filter(next_frames, predicate)
                 elif clause.kind == "subquery":

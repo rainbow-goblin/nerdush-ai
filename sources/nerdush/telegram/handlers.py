@@ -1071,8 +1071,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 logger.exception(
                     "Agent request failed request_id=%s", request.request_id
                 )
-                await _send_reply_page(update, "I could not complete the request because all configured model "
-                    "paths failed. Check the service logs.", TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
+                await _send_reply_page(update, "I could not complete the request. Check the service logs.",
+                    TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
                 return
             request.state = "replying"
             if session_revision != runtime.session_revision(conversation_id):

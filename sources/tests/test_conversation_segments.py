@@ -1,4 +1,5 @@
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -9,6 +10,7 @@ from nerdush.agent.segment_tools import build_conversation_segment_tools
 from nerdush.memory.session_records import SessionMessageRecord
 from nerdush.memory.conversation_segments import (
     _schema_field_already_exists,
+    ConversationEvent,
     SegmentSummarizer,
     SegmentSummary,
     _session_key,
@@ -231,3 +233,36 @@ def test_get_tool_hides_cross_user_chunk_even_with_known_chunk_id() -> None:
 
     assert result == "Conversation segment not found."
     store.transcript.assert_not_awaited()
+
+
+def test_event_pages_keep_their_own_cursor_and_complete_source_references() -> None:
+    passport = build_passport(records=_records(),tenant_id='telegram',user_id='42',
+        session_id='s',thread_id='telegram:1:0:42:s',chunk_no=1,close_reason='explicit_end',
+        summary=SegmentSummary(title='Events',summary='Three source-backed events.'),
+        summary_origin='local_llm',archive_status='complete')
+    passport.events = [ConversationEvent(event_id=f'e{i}',kind='claim',text='large claim '*1000,
+        source='user',message_refs=[{'message_id':'m1','seq':81,'role':'user','content_hash':'source-hash'}])
+        for i in range(3)]
+    store = SimpleNamespace(get=AsyncMock(return_value=passport))
+    read = build_conversation_segment_tools(store)[1].coroutine
+    runtime = SimpleNamespace(context=AgentRuntimeContext('telegram','42','s','telegram:1:0:42:s'))
+
+    async def pages():
+        cursor,seen = None,[]
+        while True:
+            response=json.loads(await read(chunk_id=passport.chunk_id,view='events',cursor=cursor,
+                                            max_tokens=1000,runtime=runtime))
+            assert 'error' not in response,response
+            assert response['topology_reference_coverage']['complete'] is True
+            for event in response['events']:
+                assert event['message_refs'][0]['message_id']=='m1'
+                assert event['text_in_source_messages'] is True
+                seen.append(event['event_id'])
+            if response['complete']:
+                assert response['next_cursor'] is None
+                break
+            assert response['next_cursor'] and response['next_cursor']!=cursor
+            cursor=response['next_cursor']
+        return seen
+
+    assert asyncio.run(pages())==['e0','e1','e2']

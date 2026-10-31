@@ -231,6 +231,22 @@ runtime_messages:
     Choose suitable evidence using the question and conversation. Unselected ready queries do not impose target, metric
     or presentation requirements. Call a data tool only when needed evidence is missing.'
 query_guides:
+  entity_identity: |-
+    Entity references are opaque source values. Preserve them exactly, including every byte of scoped IDs;
+    never shorten, reconstruct or replace them with a similar name. Prefer composing the lookup in Cypher
+    so references do not need to be copied through model text. topology.resolveIdentity is a pure lookup
+    in the query's pinned graph generation and accepts row expressions. Other CALL acquisition arguments
+    remain constants or parameters; they cannot perform per-row source I/O.
+    Current nodes: MATCH (p:Port) WITH infra.entityRef(p) AS ref
+    CALL topology.resolveIdentity(ref) YIELD row
+    RETURN row.status AS status,row.entity_kind AS entity_kind,row.reference AS reference
+    Retained nodes: CALL topology.result($saved) YIELD row WITH infra.entityRef(row.port) AS ref
+    CALL topology.resolveIdentity(ref) YIELD row
+    RETURN row.status AS status,row.entity_kind AS entity_kind,row.reference AS reference
+    Use the actual node column declared by the saved selection. A retained identity may be absent from
+    the current generation; not_found must not be rebound to an equally named replacement. Resolution
+    does not grant a connection target. Project the declared scalar row_fields for a table; do not select
+    a complete record as a human profile cell or mix wrapper and inner fields in one display profile.
   component_states: |-
     Distinguish static component inventory from reported status and numeric measurements using YAML field meanings.
     Hardware.power_supplies and Hardware.fans are inventory description lists, not health measurements. Juniper

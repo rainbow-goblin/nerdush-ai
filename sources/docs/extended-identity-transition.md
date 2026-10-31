@@ -77,6 +77,29 @@ and original generations through retained selections. Default previews hide
 these technical anchors. Scalar cells carry an identity only where their reads
 identify a single candidate of that kind; explicit Node collections retain all.
 
+In 1.1.56 the pure resolver also accepts row expressions. Prefer server-side
+composition to copying opaque references through model text:
+
+```cypher
+MATCH (p:Port)
+WITH infra.entityRef(p) AS ref
+CALL topology.resolveIdentity(ref) YIELD row
+RETURN row.status AS status, row.entity_kind AS entity_kind, row.reference AS reference
+```
+
+The same composition works after `topology.result` restores a retained Node.
+Other procedure arguments remain constants or parameters. Resolver discovery
+declares optional `row_fields`; project scalar fields for a human display profile.
+Validation and final rendering use the same actual row view.
+
+Archived reference previews include `topology_reference_coverage`. An incomplete
+preview cannot establish that a Port or other entity is absent from the passport.
+Read `get_conversation_segment(view="passport")` and follow its `next_cursor`
+until `complete` to enumerate all retained identities. Message/event cursors
+remain independent. Reference pages include the stored identity even when
+current topology is unavailable. Omitted large resolution details are marked
+explicitly. This read contract does not change persisted passport format v3.
+
 Final selections stamp their source references into the canonical assistant
 message transaction. Host UUID/serial evidence is captured at query time, not
 looked up from today's same-named replacement during archival. Stored IDs can
