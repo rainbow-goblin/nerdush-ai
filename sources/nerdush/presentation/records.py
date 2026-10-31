@@ -76,10 +76,13 @@ def profile_record_view(result: dict, selection) -> tuple[list[dict], set[str], 
     # Select the surface structurally. Optional declared fields may be absent
     # from not_found/invalid records; that does not turn status into an outer
     # wrapper column. Unknown fields must report the inner contract for repair.
-    if view is not rows and not requested.intersection(keys):
+    if view is not rows:
         view_metadata = projected_semantics(result)
         view_keys = {key for row in view for key in row} | set(view_metadata)
-        return view, view_keys, view_metadata
+        # A name shared by the wrapper and an inner field is not evidence of
+        # mixed views. Only wrapper-exclusive keys require the outer surface.
+        if not requested.intersection(keys - view_keys):
+            return view, view_keys, view_metadata
     return rows, keys, metadata
 
 
