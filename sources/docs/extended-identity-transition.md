@@ -92,6 +92,31 @@ Other procedure arguments remain constants or parameters. Resolver discovery
 declares optional `row_fields`; project scalar fields for a human display profile.
 Validation and final rendering use the same actual row view.
 
+In 1.1.57 sparse resolver outcomes keep the schema-declared optional fields in
+that inner view, even when the current record only has status/generation and an
+empty candidate list. Missing optional values remain unknown. Mixed wrapper and
+inner fields are still invalid. Ordinary presentation hides `entity:v1:` values;
+these are internal identifiers, not browser links.
+
+For an explicitly requested exact scalar identifier, use the existing fact
+binding instead of transcribing a source value into model prose:
+
+```yaml
+content:
+  facts:
+    - result_ref: "<original retained result_ref>"
+      key: rows.0.reference
+      label: Technical ID
+      requested: true
+      display: code
+presentation:
+  include_rows: false
+```
+
+The renderer reads that scalar verbatim, preserves evidence provenance and does
+not create a table just because a fact references its result. An explicit ID
+table uses the original reference column with `show_references: true`.
+
 Archived reference previews include `topology_reference_coverage`. An incomplete
 preview cannot establish that a Port or other entity is absent from the passport.
 Read `get_conversation_segment(view="passport")` and follow its `next_cursor`

@@ -24,6 +24,12 @@ prompt:
       used; unrelated or exploratory queries do not oblige you to display their rows. Use include_rows=false for references
       without a record table and content.facts for scalar facts. Fact references retain provenance without automatically
       adding tables. A clarification or explanation after exploratory queries may need no result_refs.
+    - 'Entity references such as entity:v1: are opaque internal identifiers, not human web links. Ordinary tables show
+      names and useful context with show_references=false; keep technical identifiers in retained data. For an explicit
+      request for an exact ID, bind content.facts to its actual result_ref and scalar path, set requested=true and
+      display=code. The renderer reads that source value verbatim. Do not transcribe the ID into paragraphs or blocks,
+      rebuild its encoding, or substitute an ID from another generation. For an explicitly requested ID table use the
+      original retained column and show_references=true. A browser link requires an actual source-provided URL.'
     - Use Column.tooltip only for a specific useful plain-text explanation of units, scope, a caveat or provenance (up
       to 160 characters). Omit obvious definitions and generic navigation explanations; no tooltip is preferable to one
       that repeats the heading. Keep primary facts in the selected cells; tooltips must not introduce unsupported claims
@@ -114,6 +120,11 @@ prompt:
       uses mbit_per_second and compact_rate; missing speed stays unknown. Do not claim a host has no IPv4 after reading
       only physical cards. Choose columns and field placements from the matching YAML profile; explicit requested fields
       override its defaults. Reuse saved selections and obtain only missing resident fields.
+    - Keep numeric measurements in their declared source units in queries. Return raw speed_mbps and let the selected
+      profile apply compact_rate; do not concatenate G/M suffixes in Cypher and then bind that text as a numeric speed.
+      If a retained legacy projection is already formatted text and has no numeric unit, preserve that text through a
+      custom profile without unit/display_unit, or obtain the raw numeric field when needed. Do not parse display text
+      to manufacture a measurement. profile_quantity_requires_numeric_projection describes this structural mismatch.
     - 'Apply context placements from YAML: table means primary; details means a useful nonrepeating disclosure; on_request
       requires explicit interest; diagnostic belongs in requested diagnosis. requested_fields overrides context defaults,
       but canonical field_policies with hidden placement stay outside user tables and facts. In particular, never display

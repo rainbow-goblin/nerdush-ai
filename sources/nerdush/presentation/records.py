@@ -38,8 +38,9 @@ def record_view(rows: list[dict], metadata: dict | None = None) -> tuple[list[di
 def projected_keys(result: dict) -> set[str]:
     """Allow a display to select existing fields of a complete record projection."""
     rows = result.get("rows", [])
-    view, _ = record_view(rows, result.get("column_semantics", {}))
-    return set(result.get("columns", [])) | {key for row in [*rows, *view] for key in row}
+    view, path = record_view(rows, result.get("column_semantics", {}))
+    keys = set(result.get("columns", [])) | {key for row in [*rows, *view] for key in row}
+    return keys | set(projected_semantics(result)) if path else keys
 
 
 def projected_semantics(result: dict) -> dict:
@@ -62,7 +63,7 @@ def profile_record_view(result: dict, selection) -> tuple[list[dict], set[str], 
     """
     rows = result.get("rows", [])
     metadata = result.get("column_semantics", {})
-    keys = {key for row in rows for key in row} or set(result.get("columns", []))
+    keys = {key for row in rows for key in row} | set(result.get("columns", []))
     requested = (set(selection.bindings.values()) | set(selection.row_keys)
                  | {column.key for column in [*selection.columns, *selection.details]})
     if selection.owner is not None:
@@ -72,9 +73,13 @@ def profile_record_view(result: dict, selection) -> tuple[list[dict], set[str], 
     if requested and requested <= keys:
         return rows, keys, metadata
     view, _ = record_view(rows, metadata)
-    view_keys = {key for row in view for key in row}
-    if view is not rows and requested <= view_keys:
-        return view, view_keys, projected_semantics(result)
+    # Select the surface structurally. Optional declared fields may be absent
+    # from not_found/invalid records; that does not turn status into an outer
+    # wrapper column. Unknown fields must report the inner contract for repair.
+    if view is not rows and not requested.intersection(keys):
+        view_metadata = projected_semantics(result)
+        view_keys = {key for row in view for key in row} | set(view_metadata)
+        return view, view_keys, view_metadata
     return rows, keys, metadata
 
 

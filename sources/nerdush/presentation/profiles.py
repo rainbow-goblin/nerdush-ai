@@ -7,6 +7,7 @@ domain from aliases, acquires data or removes anything from a saved result.
 from __future__ import annotations
 
 import json
+from decimal import InvalidOperation
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from nerdush.presentation.records import profile_record_view
+from nerdush.presentation.units import compact_rate
 from nerdush.topology2.field_references import same_value
 from nerdush.topology2.query_common import QueryError
 
@@ -286,6 +288,19 @@ def profile_columns(selection, catalog, rows, keys, *, purpose, language, column
         if field.sources and origin.get("kind") and origin.get("field") and identity not in field.sources:
             raise QueryError("profile_field_source_mismatch:" + field_id + ":expected=" + ",".join(field.sources) + ":actual=" + identity)
         style = field.column
+        if style.get('display_unit') == 'compact_rate':
+            for row in rows:
+                value = row.get(key)
+                if value is None or value in origin.get('unknown_values', []):
+                    continue
+                try:
+                    compact_rate(value, style['unit'])
+                except (InvalidOperation, ValueError, TypeError, KeyError) as exc:
+                    raise QueryError('profile_quantity_requires_numeric_projection:' + json.dumps({
+                        'profile': selection.profile, 'field': field_id, 'column': key,
+                        'unit': style.get('unit'), 'actual_type': type(value).__name__,
+                        'recovery': 'Select the raw numeric capacity, or display this retained text with a custom column without unit/display_unit. Never parse or relabel formatted text as a numeric measurement.'
+                    }, ensure_ascii=False)) from exc
         if not style.get("format") and any(not _scalar_shape(row.get(key)) for row in rows):
             raise QueryError("profile_requires_scalar_projection:" + field_id + ":" + key)
         target.append(column_type(key=key, label=field.labels.get(language, field.labels["en"]), **style))

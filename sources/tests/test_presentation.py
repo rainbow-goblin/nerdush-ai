@@ -12,8 +12,11 @@ from answer_contract import (
     render_answer,
 )
 from nerdush.config import PresentationSettings
+from nerdush.topology2.identity import EntityReference
 
 REF = "graph/hosts/asset:sha256:" + "b" * 64 + "/hardware/disks/sdb"
+ENTITY_REF = EntityReference('Subnet', (('project','test-project'),), (('key','192.0.2.0/24'),),
+                             'test-generation').token
 
 
 class Results:
@@ -151,6 +154,20 @@ def test_reference_alias_and_json_recursive_edge_cannot_leak_metadata():
     assert REF not in answer and "path_alias" not in answer and "WD Blue" in answer
     assert '"partitions"' not in answer
     assert REF in render(service, show_references=True)
+
+
+def test_entity_references_are_opt_in_across_aliases_nested_values_keys_and_text():
+    service=Results([{'name':'NET8','technical_alias':ENTITY_REF,
+        'payload':{'reference':ENTITY_REF,'description':'Useful context'},
+        'note':'Internal ID: '+ENTITY_REF,
+        'mapping':{ENTITY_REF:{'description':'Preserved description'}}}])
+    before=deepcopy(service.payload)
+    hidden=render(service)
+    assert ENTITY_REF not in hidden and ENTITY_REF not in str(nested_tables(hidden))
+    assert 'technical_alias' not in hidden and 'Useful context' in hidden
+    explicit=render(service,show_references=True)
+    assert ENTITY_REF in explicit and ENTITY_REF in str(nested_tables(explicit))
+    assert service.payload==before
 
 
 def test_all_unknown_columns_stay_visible_and_empty_collection_does_not_mean_absent():

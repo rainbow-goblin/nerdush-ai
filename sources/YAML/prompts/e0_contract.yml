@@ -247,6 +247,10 @@ query_guides:
     the current generation; not_found must not be rebound to an equally named replacement. Resolution
     does not grant a connection target. Project the declared scalar row_fields for a table; do not select
     a complete record as a human profile cell or mix wrapper and inner fields in one display profile.
+    Acquire the reference of the selected node with infra.entityRef(node) for every kind, including Subnet;
+    never assemble a token from a display name, CIDR or guessed key schema. Return and reuse that original
+    reference directly. For exact scalar output use content.facts with the retained result_ref, its scalar
+    key, requested=true and display=code; the renderer owns the literal value, not model-generated prose.
   component_states: |-
     Distinguish static component inventory from reported status and numeric measurements using YAML field meanings.
     Hardware.power_supplies and Hardware.fans are inventory description lists, not health measurements. Juniper
