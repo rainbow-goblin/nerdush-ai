@@ -14,11 +14,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from nerdush.presentation.records import (
-    projected_keys,
-    projected_semantics,
-    record_view,
-)
+from nerdush.presentation.records import profile_record_view
 from nerdush.topology2.field_references import same_value
 from nerdush.topology2.query_common import QueryError
 
@@ -338,14 +334,14 @@ def validate_profile_selections(draft, reader, catalog, column_type, *, scope, r
         if (draft.presentation.result_columns.get(reference)) or draft.presentation.columns:
             raise QueryError("choose_profile_or_explicit_columns:" + reference)
         result = reader.result(reference, scope=scope)
-        rows, _ = record_view(result.get("rows", []), result.get("column_semantics", {}))
-        profile_columns(selection, catalog, rows, projected_keys(result), purpose=draft.presentation.purpose,
-                        language="en", column_type=column_type, metadata=projected_semantics(result))
+        rows, keys, metadata = profile_record_view(result, selection)
+        profile_columns(selection, catalog, rows, keys, purpose=draft.presentation.purpose,
+                        language="en", column_type=column_type, metadata=metadata)
         if selection.members is not None:
             source = result.get("group_details", {}).get("source")
             if source is None:
                 raise QueryError("profile_members_require_group_details")
-            member_rows, _ = record_view(source.get("rows", []), source.get("column_semantics", {}))
-            profile_columns(selection.members, catalog, member_rows, projected_keys(source),
+            member_rows, member_keys, metadata = profile_record_view(source, selection.members)
+            profile_columns(selection.members, catalog, member_rows, member_keys,
                             purpose=draft.presentation.purpose, language="en", column_type=column_type,
-                            metadata=projected_semantics(source))
+                            metadata=metadata)

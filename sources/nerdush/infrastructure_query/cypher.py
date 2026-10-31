@@ -7,6 +7,7 @@ their private adapter projections use the existing native transport compiler.
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from copy import deepcopy
 from dataclasses import fields, is_dataclass, replace
@@ -227,17 +228,6 @@ class CypherRequest:
             self.catalog_result = detail
             return {"rows": [{"catalog": detail}], "columns": ["catalog"], "query_complete": True,
                     "coverage": {"objects": "complete", "fields": "complete", "predicates": "complete"}}
-        if name == "topology.resolveIdentity":
-            options = options_map(args[1] if len(args) == 2 else {}, {"kind", "namespace", "scope"})
-            if self.resident is None:
-                resolution = {"status": "unavailable", "error": "topology2_unavailable"}
-            else:
-                resolution = await service.repository.resolve_entity_identity(args[0], kind=options.get("kind"),
-                    namespace=options.get("namespace", "name"), scope=options.get("scope"), resident=self.resident)
-            return {"rows": [resolution], "columns": list(resolution), "query_complete": self.resident is not None,
-                    "entity_references": {candidate["reference"]: self.resident.generation
-                        for candidate in resolution.get("candidates", [])} if self.resident else {},
-                    "generation": self.resident.generation if self.resident else None}
         if name == "topology.result":
             if not 1 <= len(args) <= 2 or not isinstance(args[0], str):
                 raise QueryError("topology.result_requires_reference")
@@ -442,7 +432,7 @@ class CypherRequest:
             root_columns = list(dict.fromkeys(field.split(".")[0] for field in columns))
         else:
             root_columns = columns
-        label = f"ProcedureRow{index}"
+        label = f"ProcedureRow{len(self.prepared)}"
         inferred = row_schema(rows, root_columns, self.budget, prefix=label)
         from nerdush.topology2.retained_values import bind_shape_types
         bind_shape_types(inferred.kinds, label, result.get("graph_value_schema", {}), self.schema.kinds)
@@ -475,6 +465,52 @@ class CypherRequest:
         # The validator uses per-clause descriptors, not the last invocation.
         self.descriptors[id(clause)] = outputs(label)
 
+    def prepare_identity(self, clause):
+        """Register a pure row procedure without executing it or acquiring sources."""
+        name = clause.data[0]
+        label = f"ProcedureRow{len(self.prepared)}"
+        fields = {key: {"type": declared, "column_semantics": {
+            "field": key, "source_backed": self.resident is not None}}
+            for key, declared in PROCEDURES[name]["row_fields"].items()}
+        self.schema.kinds[label] = {"fields": fields, "projection_record": True}
+        self.descriptors[name] = self.descriptors[id(clause)] = outputs(label)
+        cache = {}
+
+        def resolve(args):
+            """Evaluate against this request's generation, once per exact argument set."""
+            self.budget.check()
+            try:
+                key = json.dumps(args, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            except (TypeError, ValueError):
+                key = None
+            if key is not None and key in cache:
+                return cache[key]
+            options = options_map(args[1] if len(args) == 2 else {}, {"kind", "namespace", "scope"})
+            if self.resident is None:
+                resolution = {"status": "unavailable", "error": "topology2_unavailable"}
+            else:
+                resolution = self.service.repository.resolve_entity_identity_in(self.resident, args[0],
+                    kind=options.get("kind"), namespace=options.get("namespace", "name"), scope=options.get("scope"))
+            result = normalize_result({"rows": [resolution], "columns": list(resolution), "source": "topology",
+                "query_complete": self.resident is not None, "source_backed": self.resident is not None,
+                "source_attempts": ["resident"] if self.resident else [],
+                "coverage": {dimension: "complete" if self.resident else "unknown"
+                             for dimension in ("objects", "fields", "predicates")},
+                "entity_references": {candidate["reference"]: self.resident.generation
+                    for candidate in resolution.get("candidates", [])} if self.resident else {},
+                "generation": self.resident.generation if self.resident else None},
+                self.service.graph.observation_policy)
+            index = len(self.inputs)
+            self.inputs.append(result)
+            rows = [{ROW: self.view.node(label, resolution, ("procedure", index, 0),
+                                        0, "", None, (index, 0))}]
+            if key is not None:
+                cache[key] = rows
+            self.budget.check()
+            return rows
+
+        self.prepared[id(clause)] = resolve
+
     async def run(self):
         """Validate all resident expressions before source reads, then validate rows."""
         called = [clause for clause in clauses(self.query) if clause.kind == "call"]
@@ -482,11 +518,23 @@ class CypherRequest:
             raise QueryError("source_procedures_require_query_infrastructure")
         placeholder = {name: outputs() for name in PROCEDURES}
         Validator(self.schema, self.parameters, placeholder).validate(self.query)
+        arguments = {}
         for clause in called:
             name, expressions, _, _ = clause.data
-            if name not in PROCEDURES:
-                raise QueryError(f"unknown_procedure: {name}")
-            args = self.arguments(expressions)
+            signature = PROCEDURES[name]
+            if not signature["min_arguments"] <= len(expressions) <= signature["max_arguments"]:
+                raise QueryError(f"invalid_procedure_arity: {name}; arguments={signature['arguments']}")
+            if signature.get("row_arguments"):
+                if any(node.op == "aggregate" for expression in expressions for node in walk(expression)):
+                    raise QueryError("procedure_arguments_require_nonaggregate_expressions")
+            else:
+                arguments[id(clause)] = self.arguments(expressions)
+        for clause in called:
+            name = clause.data[0]
+            if PROCEDURES[name].get("row_arguments"):
+                self.prepare_identity(clause)
+                continue
+            args = arguments[id(clause)]
             self.stage = "acquire"
             source_filters = ()
             if (name == 'infrastructure.collection' and len(called) == 1 and not self.uses_resident

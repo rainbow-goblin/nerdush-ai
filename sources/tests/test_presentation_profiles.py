@@ -88,6 +88,54 @@ def test_unknown_custom_column_diagnostic_names_available_columns(runtime):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('columns,expected_headers', [
+    ([{'key':'status','label':'Status'},{'key':'entity_kind','label':'Kind'}], ('Status','Kind')),
+])
+async def test_record_profile_validation_and_delivery_select_the_same_rows(runtime, columns, expected_headers):
+    agent,_,_,graph=runtime
+    row={'status':'verified','entity_kind':'Subnet','canonical_name':'NET8'}
+    ref=graph.retain_report({'rows':[{'row':row}], 'columns':['row'],
+        'column_semantics':{'row':{'record_fields':{key:{'field':key} for key in row}}}},
+        scope='profiles')['result_ref']
+    before=deepcopy(graph.result(ref,scope='profiles'))
+    draft=agent.standard.answer_model.model_validate({'presentation':{'kind':'table','result_refs':[ref],
+        'result_profiles':{ref:{'profile':'custom','reason':'Exact resolver output','columns':columns}}}})
+    finalized=await agent.infrastructure_service.finalize_answer(draft,scope='profiles')
+    answer=render(agent,graph,finalized)
+    assert answer.tables[0].headers==expected_headers
+    assert 'verified' in answer
+    assert graph.result(ref,scope='profiles')==before
+
+
+@pytest.mark.asyncio
+async def test_record_wrapper_requires_scalar_projection_before_delivery(runtime):
+    agent,_,_,graph=runtime
+    ref=graph.retain_report({'rows':[{'row':{'status':'verified'}}], 'columns':['row'],
+        'column_semantics':{'row':{'record_fields':{'status':{'field':'status'}}}}},
+        scope='profiles')['result_ref']
+    draft=agent.standard.answer_model.model_validate({'presentation':{'result_refs':[ref],
+        'result_profiles':{ref:{'profile':'custom','reason':'Complete record','columns':[
+            {'key':'row','label':'Resolution'}]}}}})
+    with pytest.raises(QueryError,match='profile_requires_scalar_projection:row'):
+        render(agent,graph,draft)
+    with pytest.raises(QueryError,match='profile_requires_scalar_projection:row'):
+        await agent.infrastructure_service.finalize_answer(draft,scope='profiles')
+
+
+@pytest.mark.asyncio
+async def test_mixed_wrapper_and_record_profile_is_rejected_before_delivery(runtime):
+    agent,_,_,graph=runtime
+    ref=graph.retain_report({'rows':[{'row':{'status':'verified'}}], 'columns':['row'],
+        'column_semantics':{'row':{'record_fields':{'status':{'field':'status'}}}}},
+        scope='profiles')['result_ref']
+    draft=agent.standard.answer_model.model_validate({'presentation':{'result_refs':[ref],
+        'result_profiles':{ref:{'profile':'custom','reason':'Invalid mixed views','columns':[
+            {'key':'row','label':'Resolution'},{'key':'status','label':'Status'}]}}}})
+    with pytest.raises(QueryError,match='unknown_custom_profile_column'):
+        await agent.infrastructure_service.finalize_answer(draft,scope='profiles')
+
+
+@pytest.mark.asyncio
 async def test_profile_discovery_uses_real_query_boundary_without_source_io(runtime):
     agent,_,_,graph=runtime
     service=agent.infrastructure_service

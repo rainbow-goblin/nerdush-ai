@@ -162,6 +162,10 @@ class Topology2Repository:
             if not self.ready:
                 return {"status": "unavailable", "error": "topology2_unavailable"}
             resident = self.capture()
+        return self.resolve_entity_identity_in(resident, selector, kind=kind, namespace=namespace, scope=scope)
+
+    def resolve_entity_identity_in(self, resident, selector, *, kind=None, namespace="name", scope=None):
+        """Pure lookup in an explicitly pinned resident; never capture or acquire."""
         bundle = resident.snapshot.indexes
         if bundle is None or bundle.entities is None:
             return {"status": "unavailable", "error": "entity_index_unavailable", "generation": resident.generation}

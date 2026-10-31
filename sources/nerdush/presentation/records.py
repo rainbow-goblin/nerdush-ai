@@ -54,6 +54,30 @@ def projected_semantics(result: dict) -> dict:
     return metadata
 
 
+def profile_record_view(result: dict, selection) -> tuple[list[dict], set[str], dict]:
+    """Select one actual row surface for both profile validation and rendering.
+
+    A wrapper column and its record fields are alternative views, not columns
+    that can be mixed in one row. Explicit wrapper selections retain the wrapper.
+    """
+    rows = result.get("rows", [])
+    metadata = result.get("column_semantics", {})
+    keys = {key for row in rows for key in row} or set(result.get("columns", []))
+    requested = (set(selection.bindings.values()) | set(selection.row_keys)
+                 | {column.key for column in [*selection.columns, *selection.details]})
+    if selection.owner is not None:
+        requested.add(selection.owner)
+    if not selection.bindings:
+        requested.update(selection.requested_fields)
+    if requested and requested <= keys:
+        return rows, keys, metadata
+    view, _ = record_view(rows, metadata)
+    view_keys = {key for row in view for key in row}
+    if view is not rows and requested <= view_keys:
+        return view, view_keys, projected_semantics(result)
+    return rows, keys, metadata
+
+
 def record_result(result: dict) -> dict:
     """Expose sole record fields with their original evidence and unchanged rows.
 
