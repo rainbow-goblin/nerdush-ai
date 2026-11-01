@@ -100,8 +100,12 @@ class SnapshotOperations:
         return await request(self, reader, consumer, *args, **kwargs)
 
     def host_names(self) -> dict[str, str]:
-        """Return the current resident name-to-asset mapping."""
-        return {host.name: asset for asset, host in self.hosts.items() if host.name}
+        """Expose only unique names; a compatibility map cannot choose an owner."""
+        candidates = {}
+        for asset, host in self.hosts.items():
+            if host.name:
+                candidates.setdefault(host.name, set()).add(asset)
+        return {name: next(iter(assets)) for name, assets in candidates.items() if len(assets) == 1}
 
     @property
     def inventory_observations(self):

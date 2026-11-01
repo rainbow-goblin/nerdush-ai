@@ -9,7 +9,6 @@ label scans. Resolved LLDP edges require unique host AND port evidence.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, is_dataclass
-import ipaddress
 from copy import deepcopy
 from difflib import get_close_matches
 
@@ -29,6 +28,9 @@ class Node:
     origin: tuple | None = None
     projection: bool = False
     external_identity: tuple[str, str] | None = None
+    reference_path: tuple = ()
+    reference_bindings: dict | None = None
+    address: tuple | None = None
 
     def __hash__(self):
         """Distinct/grouping compares graph identities rather than mutable records."""
@@ -189,19 +191,23 @@ class GraphView:
         self.issues, self.metrics, self._lldp_ready = [], {"indexed_fields": [], "label_access": {}}, False
         self._reference_issues = {}
         self._reference_peers = {}
-        self.root = self.node("Snapshot", snapshot, (), None, "", None)
+        self.root = self.node("Snapshot", snapshot, (), None, "", None, address=())
 
-    def node(self, kind, value, uid, key=None, path="", host=None, origin=None, external_identity=None):
+    def node(self, kind, value, uid, key=None, path="", host=None, origin=None, external_identity=None,
+             reference_path=(), reference_bindings=None, address=None):
         """Reuse wrappers by location, never by possibly shared MAC/IP/name values."""
         if value is None:
             return None
-        if origin is None and host is not None:
-            uid = ("resident", id(host), path)
+        if origin is None and address is not None:
+            uid = ("resident", id(host) if host is not None else id(self.snapshot), kind, address)
+        elif origin is None and host is not None:
+            uid = ("resident", id(host), kind, path)
         elif origin is None:
             uid = ("resident", kind, id(value), key)
         if uid not in self.nodes:
             self.nodes[uid] = Node(uid, kind, value, key, path, host, origin,
-                                   bool(self.schema.kinds.get(kind, {}).get("projection_record")), external_identity)
+                                   bool(self.schema.kinds.get(kind, {}).get("projection_record")), external_identity,
+                                   reference_path, reference_bindings, address)
         return self.nodes[uid]
 
     def property(self, value, name):
@@ -235,11 +241,23 @@ class GraphView:
                     result.append(item)
                     continue
                 host = item if child_kind in {"Host", "MonitoringTarget"} else value.host
+                address = (*(value.address or ()), name, key) if collection else (*(value.address or ()), name)
+                if child_kind in {"Host", "MonitoringTarget"}:
+                    address = ()
                 path = ".".join(x for x in (value.path, name, str(key) if collection else "") if x)
                 if value.kind == "Snapshot" and child_kind in {"Host", "MonitoringTarget"}:
                     path = ""
+                bundle = getattr(self.snapshot, "indexes", None)
+                if value.origin is None and bundle is not None and bundle.semantic is not None:
+                    host = bundle.semantic.owners.get(path, host)
                 uid = (*value.uid, name, key) if collection else (*value.uid, name)
-                result.append(self.node(child_kind, item, uid, key, path, host, value.origin))
+                reference_path = (*value.reference_path, name, key) if collection else (*value.reference_path, name)
+                identity = None
+                if value.reference_bindings is not None:
+                    from .retained_values import validated_identity
+                    identity = validated_identity(child_kind, value.reference_bindings.get(reference_path))
+                result.append(self.node(child_kind, item, uid, key, path, host, value.origin,
+                                        identity, reference_path, value.reference_bindings, address))
             return result if collection else result[0] if result else None
         if isinstance(value, Relationship):
             return member(value.value, name)
@@ -258,7 +276,10 @@ class GraphView:
         if node.path in origins:
             return origins.get(node.path + "." + field, origins[node.path])
         path = ".".join(part for part in (node.path, field) if part)
-        return ((member(node.host, "name"), path),) if node.host is not None else ()
+        if node.host is None:
+            return ()
+        from .source_views import owner_key
+        return ((owner_key(self.snapshot, node.host), path),)
 
     def descendants(self, node, path):
         """Follow a declared shortcut while preserving individual child identities."""
@@ -322,15 +343,10 @@ class GraphView:
         if bundle is not None and label in SEMANTIC_LABEL_FIELDS and bundle.semantic is not None:
             field = SEMANTIC_LABEL_FIELDS[label]
             records = getattr(bundle.semantic.view, field)
-            def owner(record):
-                """Keep derived facts tied to their canonical host and target scope."""
-                name = next((getattr(record, key, "") for key in ("host", "local_host", "guest", "root")
-                             if getattr(record, key, "")), "")
-                assets = bundle.references.get("by_name", {}).get(name.casefold(), ())
-                return self.snapshot.hosts.get(next(iter(assets))) if len(assets) == 1 else None
             nodes = [self.node(label, record,
                                ("semantic", bundle.build_id, field, str(key)), key,
-                               f"semantic.{field}.{key}", host=owner(record))
+                               f"semantic.{field}.{key}", host=bundle.semantic.owners.get(f"semantic.{field}.{key}"),
+                               address=("semantic", field, key))
                      for key, record in records.items()]
             self.metrics["label_access"][label] = "semantic_index"
             self.labels[label] = nodes
@@ -349,7 +365,8 @@ class GraphView:
                     host = owner.host
                     location = bundle.context_paths.get(id(owner), path)
                     uid = ("resident", id(host), path, location, str(owner.key))
-                    nodes.append(self.node(label, record, uid, owner.key, location, host))
+                    nodes.append(self.node(label, record, uid, owner.key, location, host,
+                                           address=bundle.context_addresses.get(id(owner))))
             self.metrics["label_access"][key] = "scope_index"
         else:
             seen = set()
@@ -375,16 +392,10 @@ class GraphView:
             visit(self.root)
             self.metrics["label_access"][key] = "declared_traversal"
         if label == "Subnet":
+            from .subnets import interface_subnets
             known = {member(node.value, "cidr"): node for node in nodes}
             for interface in self.scan("Interface"):
-                for address, observation in (member(interface.value, "addresses") or {}).items():
-                    prefix = member(observation, "prefix")
-                    if prefix is None:
-                        continue
-                    try:
-                        cidr = str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
-                    except (ValueError, TypeError):
-                        continue
+                for _, _, cidr in interface_subnets(interface.value):
                     if cidr not in known:
                         known[cidr] = self.node("Subnet", {"cidr": cidr, "declaration": "discovered", "dns_servers": []},
                                                 ("observed_subnet", cidr), cidr)
@@ -420,18 +431,21 @@ class GraphView:
         self.outgoing[marker] = []
         if kind in {"CONFIGURED_FOR", "PROVIDES_CONFIG"}:
             hosts = {member(n.value, "asset"): n for n in self.scan("Host")}
-            providers = {member(n.value, "name"): n for n in hosts.values()}
+            providers = {id(n.value): n for n in hosts.values()}
             for relation in self.scan("ConfiguredRelation"):
                 if kind == "CONFIGURED_FOR":
                     for asset in member(relation.value, "target_assets") or ():
                         if asset in hosts:
                             self.edge(relation, hosts[asset], kind)
-                elif member(relation.value, "provider") in providers:
-                    self.edge(providers[member(relation.value, "provider")], relation, kind)
+                elif id(relation.host) in providers:
+                    self.edge(providers[id(relation.host)], relation, kind)
             return
         if kind == "IN_SUBNET":
+            from .subnets import interface_subnets
             subnets = {str(node.key): node for node in self.scan("Subnet")}
-            by_cidr = {member(node.value, "cidr"): node for node in subnets.values()}
+            by_cidr = {}
+            for subnet in subnets.values():
+                by_cidr.setdefault(member(subnet.value, "cidr"), []).append(subnet)
             for node in self.scan("Interface"):
                 attachments = {}
                 reference = member(node.value, "network_id")
@@ -439,20 +453,26 @@ class GraphView:
                     attachments[subnets[reference]] = {"observation_paths": ["network_id"], "addresses": []}
                 # Every explicitly observed address/prefix is an independent
                 # network attachment. A legacy single network_id cannot hide it.
-                addresses = member(node.value, "addresses") or {}
-                for address, observation in addresses.items():
-                    prefix = member(observation, "prefix")
-                    if prefix is None:
+                for address, prefix, cidr in interface_subnets(node.value):
+                    candidates = by_cidr.get(cidr, [])
+                    explicit = subnets.get(reference)
+                    if explicit in candidates:
+                        subnet = explicit
+                    elif len(candidates) == 1:
+                        subnet = candidates[0]
+                    elif candidates:
+                        issue = {"source": "topology", "code": "ambiguous_subnet", "stage": "resolve",
+                                 "message": "Observed prefix matches several declared networks without an exact network_id",
+                                 "cidr": cidr, "candidate_keys": [item.key for item in candidates]}
+                        self._reference_issues.setdefault((node.uid, kind, "out"), []).append(issue)
+                        for candidate in candidates:
+                            self._reference_issues.setdefault((candidate.uid, kind, "in"), []).append(issue)
                         continue
-                    try:
-                        cidr = str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
-                    except (ValueError, TypeError):
-                        continue
-                    subnet = by_cidr.get(cidr)
-                    if subnet is None:
+                    else:
                         value = {"cidr": cidr, "declaration": "discovered", "dns_servers": []}
                         subnet = self.node("Subnet", value, ("observed_subnet", cidr), cidr)
                         subnets[cidr] = subnet
+                        by_cidr[cidr] = [subnet]
                     evidence = attachments.setdefault(subnet, {"observation_paths": [], "addresses": []})
                     evidence["observation_paths"].append(f"addresses.{address}.prefix")
                     evidence["addresses"].append({"address": address, "prefix": prefix})
@@ -596,6 +616,12 @@ class GraphView:
                             candidates = possible if side == "out" else {local}
                             if peer_hosts is not None and candidates and not candidates.intersection(peer_hosts):
                                 continue
+                            if issue not in self.issues:
+                                self.issues.append(issue)
+            elif kind == "IN_SUBNET":
+                for side in ("out", "in"):
+                    if direction != ("in" if side == "out" else "out"):
+                        for issue in self._reference_issues.get((node.uid, kind, side), ()):
                             if issue not in self.issues:
                                 self.issues.append(issue)
             if direction != "in":

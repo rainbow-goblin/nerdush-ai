@@ -25,18 +25,20 @@ if TYPE_CHECKING:
 def as_tree(snapshot: Snapshot, declaration: Declaration | None = None, *, compact: bool = False) -> dict[str, Any]:
     """Serialize observed branches without omitting required empty collections."""
 
+    from .query_schema import collection_type
+    declaration = declaration or default_declaration()
+    roots = {}
+    for name, spec in declaration.kinds["Snapshot"]["fields"].items():
+        declared = spec["type"].removesuffix("?")
+        collection = collection_type(declared)
+        kind = collection[1] if collection else declared
+        # Diagnostics already live in runs.json; reverse postings are rebuilt.
+        if kind in declaration.kinds and kind not in {"Run", "ComponentReport", "AssetSet"}:
+            roots[name] = to_mapping(getattr(snapshot, name), declaration, compact=compact)
     semantic = getattr(snapshot, "semantic", None)
     return {
         "derived": {"configured_relations": {key: asdict(value) for key, value in semantic.configured_relations.items()}} if semantic else {},
-        "root": {
-            "hosts": {asset: to_mapping(host, declaration, compact=compact) for asset, host in snapshot.hosts.items()},
-            "monitoring_targets": {
-                name: to_mapping(target, declaration) for name, target in snapshot.monitoring_targets.items()
-            },
-            "subnets": {name: to_mapping(net, declaration) for name, net in snapshot.subnets.items()},
-            "dns_lookups": {key: to_mapping(value, declaration) for key, value in snapshot.dns_lookups.items()},
-            "dns_resolutions": {key: to_mapping(value, declaration) for key, value in snapshot.dns_resolutions.items()},
-        }
+        "root": roots,
     }
 
 
@@ -52,6 +54,7 @@ def runs_report(snapshot: Snapshot, declaration: Declaration | None = None) -> d
         by_state[run.state] += 1
         if run.state in groups:
             groups[run.state].append(asdict(run))
+    unique_names = snapshot.host_names()
     return {
         "by_state": dict(by_state), "failures": groups["failed"],
         "partials": groups["partial"], "absent": groups["absent"],
@@ -71,7 +74,7 @@ def runs_report(snapshot: Snapshot, declaration: Declaration | None = None) -> d
             "source_issues": _source_issues(snapshot),
         },
         "unfilled_branches": {
-            host.name: [path for path in factory_for(declaration).branch_types
+            (host.name if unique_names.get(host.name) == asset else asset): [path for path in factory_for(declaration).branch_types
                         if path.split(".")[0] not in {"sources", "resolution"} and path not in {"hardware", "storage", "network"}
                         and declaration.path_applies(path, host.platform)
                         and to_mapping(read_path(snapshot, asset, path), declaration) in (None, {}, [])]
