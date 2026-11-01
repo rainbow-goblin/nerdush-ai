@@ -151,6 +151,7 @@ class _Values:
         self.table_title = ""
         self.detail_members = False
         self.profile_owner = None
+        self.profile_owner_heading = False
 
     def compact(self, value: object, *, summarize: bool = False) -> str:
         """Inline a projection; group repeated structures outside explicit details."""
@@ -618,7 +619,8 @@ def _render_rows(
                                                       and values.column_semantics.get(c.key, {}).get("field") in {None, "name", "host"}
                                                       and not values.column_semantics.get(c.key, {}).get("derived")
                                                       and values.formats.column_role(c.key) == "host"), -1)),
-                                                values.detail_members, tuple(nested_tables)))
+                                                values.detail_members, tuple(nested_tables),
+                                                owner_heading=values.profile_owner_heading))
         lines = [
             values.formats.render(
                 "answers.table_row",
@@ -947,12 +949,14 @@ def render_answer(
             defaults = _default_columns(selected_keys, values.settings, language, values.column_type)
             resolved_profile = None
             values.profile_owner = None
+            values.profile_owner_heading = False
             if profile_selection is not None:
                 resolved_profile = profile_columns(profile_selection, settings.profile_catalog, rows,
                     set(keys) or set(result.get("columns", [])), purpose=presentation.purpose,
                     language=language, column_type=values.column_type, metadata=values.column_semantics)
                 columns = list(resolved_profile.primary)
                 values.profile_owner = resolved_profile.owner_key or False
+                values.profile_owner_heading = resolved_profile.owner_heading
             elif reference in presentation.result_columns:
                 columns = presentation.result_columns[reference] or defaults
             elif presentation.columns:
@@ -1116,6 +1120,7 @@ def render_answer(
             values.table_title = ""
             values.detail_members = False
             values.profile_owner = None
+            values.profile_owner_heading = False
         for name, summary in result.get("summaries", {}).items():
             values.detail_headers, values.detail_rows = (), ()
             if not summary:

@@ -7363,59 +7363,79 @@ profiles:
           compact: true
   nfs_mounts:
     labels:
-      ru: NFS mounts — первая страница
-      en: nfs mounts
+      ru: Монтирования NFS
+      en: NFS mounts
     section: Хранилища
-    example_context: NFS mounts — первая страница
+    example_context: One observed NFS mount per row, grouped by client host. Keep reported server, remote path and local mount path separate and complete; never collect local paths into a cell.
     source_table: Q058-G01
+    preserve_columns: true
+    owner_heading: true
+    row_keys: [F0479, F0481, F0482, F0480]
     fields:
       F0479:
+        binding_keys: [client, client_host, host, owner]
+        scalar_only: true
         labels:
           ru: Хост-клиент
           en: Client
         observed_label: Хост-клиент
         importance: high
-        priority: 2
+        priority: 1
         placement: table
         assessment: approved_prediction
-        note: Один хост — заголовок; несколько — группы.
+        note: Client is always a group heading, including a group containing one mount. Unknown clients remain visible as unknown cells.
         column:
           compact: true
         role: owner
       F0480:
+        binding_keys: [local_mount, local_mount_path, mount, mount_point]
+        scalar_only: true
         labels:
-          ru: Точка монтирования
-          en: Mount
+          ru: Локальная точка
+          en: Local mount
+          he: נקודת עיגון מקומית
+          es: Montaje local
+          pt: Montagem local
         observed_label: Точка монтирования
         importance: high
-        priority: 1
+        priority: 4
         placement: table
         assessment: approved_prediction
-        note: Читаемый локальный/удалённый путь.
+        note: One complete local client mount path, never an array of mount paths. Repeated remote exports with different local mounts remain separate rows.
         column:
           compact: true
       F0481:
+        binding_keys: [server, reported_server, authority]
+        scalar_only: true
         labels:
-          ru: NFS-сервер
-          en: NFS server
+          ru: Сервер
+          en: Server
+          he: שרת
+          es: Servidor
+          pt: Servidor
         observed_label: NFS-сервер
         importance: high
         priority: 2
         placement: table
         assessment: approved_prediction
-        note: Имя NFS-сервера; не весь объект подключения.
+        note: Reported server name or IP as a scalar; preserve it even when canonical server identity is unresolved.
         column:
           compact: true
       F0482:
+        binding_keys: [remote_path, source_path, export]
+        scalar_only: true
         labels:
-          ru: Удалённый экспорт
-          en: Export
+          ru: Удалённый путь
+          en: Remote path
+          he: נתיב מרוחק
+          es: Ruta remota
+          pt: Caminho remoto
         observed_label: Удалённый экспорт
         importance: high
-        priority: 1
+        priority: 3
         placement: table
         assessment: approved_prediction
-        note: Читаемый локальный/удалённый путь.
+        note: One complete path on the remote server. Keep it separate from the reported server and local mount; do not shorten paths or insert display line breaks.
         column:
           compact: true
   q058_g02:

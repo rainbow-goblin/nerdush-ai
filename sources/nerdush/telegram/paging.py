@@ -545,8 +545,10 @@ class PendingReply:
             missing_values = {"", formats.unknown_value, *formats.labels["answers.not_reported"].values()}
             preserve = bool(policy and policy.preserve_columns)
             declared_owner = policy is not None and policy.owner_column is not None and policy.owner_column >= 0
-            group_owner = (host_index is not None and len(headers) > 1 and (not monitoring or declared_owner)
-                           and not preserve and formats.table_rendering.contextual_constants)
+            owner_heading = bool(policy and policy.owner_heading and declared_owner)
+            group_owner = (host_index is not None and len(headers) > 1 and
+                           (owner_heading or (not monitoring or declared_owner)
+                            and not preserve and formats.table_rendering.contextual_constants))
             host_counts = Counter(row[host_index] for row in rows) if host_index is not None else {}
             identity_index = next((i for i, role in enumerate(roles) if role == "identity"),
                                   next((i for i in range(len(headers)) if i != host_index), 0))
@@ -574,13 +576,14 @@ class PendingReply:
                 # by another column. Keep original row indices for disclosures.
                 groups = {}
                 for i, row in enumerate(rows):
-                    key = ("owner", row[host_index]) if row[host_index] not in missing_values and host_counts[row[host_index]] > 1 else ("row", i)
+                    key = (("owner", row[host_index]) if row[host_index] not in missing_values
+                           and (owner_heading or host_counts[row[host_index]] > 1) else ("row", i))
                     groups.setdefault(key, []).append(i)
                 indices = [i for group in groups.values() for i in group]
             for i in indices:
                 row = rows[i]
                 owner = (row[host_index] if group_owner and row[host_index] not in missing_values
-                         and (host_counts[row[host_index]] > 1 or len(rows) == 1) else None)
+                         and (owner_heading or host_counts[row[host_index]] > 1 or len(rows) == 1) else None)
                 context_columns = tuple([*(index for index, _ in shared_fields), *([host_index] if owner else [])])
                 available = tuple(index for index in range(len(headers)) if index not in context_columns)
                 view_columns = available

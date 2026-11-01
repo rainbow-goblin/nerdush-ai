@@ -34,6 +34,7 @@ class FieldPreference(BaseModel):
     column: dict[str, Any] = Field(default_factory=dict)
     sources: list[str] = Field(default_factory=list)
     binding_keys: list[str] = Field(default_factory=list)
+    scalar_only: bool = False
 
 
 class DisplayProfile(BaseModel):
@@ -45,6 +46,7 @@ class DisplayProfile(BaseModel):
     fields: dict[str, FieldPreference]
     preserve_columns: bool | None = None
     row_keys: list[str] = Field(default_factory=list)
+    owner_heading: bool = False
 
 
 class SelectionPolicy(BaseModel):
@@ -148,6 +150,7 @@ class ProfileColumns:
     details: tuple
     owner_key: str | None
     preserve_columns: bool = False
+    owner_heading: bool = False
 
 
 def field_policy(catalog, metadata):
@@ -301,7 +304,7 @@ def profile_columns(selection, catalog, rows, keys, *, purpose, language, column
                         'unit': style.get('unit'), 'actual_type': type(value).__name__,
                         'recovery': 'Select the raw numeric capacity, or display this retained text with a custom column without unit/display_unit. Never parse or relabel formatted text as a numeric measurement.'
                     }, ensure_ascii=False)) from exc
-        if not style.get("format") and any(not _scalar_shape(row.get(key)) for row in rows):
+        if not style.get("format") and any(not _scalar_shape(row.get(key), sequences=not field.scalar_only) for row in rows):
             raise QueryError("profile_requires_scalar_projection:" + field_id + ":" + key)
         target.append(column_type(key=key, label=field.labels.get(language, field.labels["en"]), **style))
         if target is selected and field.role == catalog.selection.owner_role:
@@ -333,7 +336,8 @@ def profile_columns(selection, catalog, rows, keys, *, purpose, language, column
         raise QueryError("profile_has_no_primary_bindings:" + selection.profile)
     preserve = profile.preserve_columns if profile is not None else None
     return ProfileColumns(selected, details, owner,
-        catalog.selection.preserve_columns if preserve is None else preserve)
+        catalog.selection.preserve_columns if preserve is None else preserve,
+        bool(profile and profile.owner_heading))
 
 
 def validate_profile_selections(draft, reader, catalog, column_type, *, scope, require_layout=False):
