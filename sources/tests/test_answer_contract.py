@@ -10,6 +10,8 @@ from langchain_openai import ChatOpenAI
 from unittest.mock import AsyncMock
 
 from nerdush.agent.answer_contract import validate_answer
+from nerdush.presentation.answer import render_answer
+from nerdush.topology2.identity import EntityReference
 from test_agent_service import runtime as runtime  # noqa: PLC0414
 
 
@@ -94,6 +96,44 @@ async def test_unknown_columns_and_fact_paths_are_checked_before_rendering(runti
     draft.content.facts[0].key = "rows.0.ram"
     assert validate_answer(draft, service, scope="contract") == []
     service.release("contract")
+
+
+@pytest.mark.parametrize('value', [
+    EntityReference('Host',(),(('asset','asset:sha256:'+'a'*64),),'current-generation').token,
+    EntityReference('Subnet',(('project','prod'),),(('key','192.0.2.0/24'),),'other-generation').token,
+    'opaque | identifier\nwith ``` delimiters and עברית',
+])
+async def test_exact_code_fact_uses_retained_scalar_without_model_transcription(runtime,value):
+    agent,_,_,service=runtime
+    ref=service.retain_report({'rows':[{'identifier':value},{'identifier':'another row'}],
+        'columns':['identifier'],'query_complete':True},scope='exact-code')['result_ref']
+    before=deepcopy(service.result(ref,scope='exact-code'))
+    draft=agent.standard.answer_model.model_validate({'content':{'facts':[{
+        'result_ref':ref,'key':'rows.0.identifier','label':'Technical ID','requested':True,'display':'code'}]},
+        'presentation':{'include_rows':False}})
+    wire=agent.standard.encode_answer_transport(draft.model_dump())
+    draft=agent.standard.decode_answer_transport(wire)
+    draft=await agent.infrastructure_service.finalize_answer(draft,scope='exact-code')
+    assert validate_answer(draft,service,scope='exact-code')==[]
+    answer=render_answer(draft,service,scope='exact-code',settings=agent.settings.e0.presentation,
+                         declaration=agent.settings.e0_declaration)
+    assert value in answer and 'another row' not in answer
+    assert not answer.tables and answer.result_refs==(ref,)
+    assert ('````' in answer) if '```' in value else ('```' in answer)
+    assert service.result(ref,scope='exact-code')==before
+
+
+@pytest.mark.parametrize('requested,show_references,visible',[(False,False,False),(True,False,True),(False,True,True)])
+async def test_internal_id_fact_needs_an_explicit_technical_display(runtime,requested,show_references,visible):
+    agent,_,_,service=runtime
+    value=EntityReference('Host',(),(('asset','asset:sha256:'+'b'*64),),'generation').token
+    ref=service.retain_report({'rows':[{'identifier':value}],'columns':['identifier']},scope='id-fact')['result_ref']
+    draft=agent.standard.answer_model.model_validate({'content':{'facts':[{
+        'result_ref':ref,'key':'identifier','label':'ID','requested':requested}]},
+        'presentation':{'include_rows':False,'show_references':show_references}})
+    answer=render_answer(draft,service,scope='id-fact',settings=agent.settings.e0.presentation,
+                         declaration=agent.settings.e0_declaration)
+    assert (value in answer)==visible
 
 
 async def test_real_openai_binding_sends_and_consumes_the_shared_terminal_schema(runtime):

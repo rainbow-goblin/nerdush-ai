@@ -108,6 +108,102 @@ async def test_record_profile_validation_and_delivery_select_the_same_rows(runti
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('status', ['verified','ambiguous','not_found','invalid'])
+async def test_sparse_resolver_record_keeps_declared_optional_fields_in_the_inner_view(runtime,status):
+    agent,_,_,graph=runtime
+    row={'status':status,'generation':'test-generation','candidates':[]}
+    fields={key:{'field':key} for key in [*row,'entity_kind','canonical_name','record_key']}
+    ref=graph.retain_report({'rows':[{'row':row}],'columns':['row'],
+        'column_semantics':{'row':{'record_fields':fields}}},scope='profiles')['result_ref']
+    before=deepcopy(graph.result(ref,scope='profiles'))
+    draft=agent.standard.answer_model.model_validate({'presentation':{'kind':'table','result_refs':[ref],
+        'result_profiles':{ref:{'profile':'custom','reason':'Resolver outcomes have optional candidate fields',
+        'columns':[{'key':key,'label':key} for key in ['status','entity_kind','canonical_name','record_key']]}}}})
+    finalized=await agent.infrastructure_service.finalize_answer(draft,scope='profiles')
+    answer=render(agent,graph,finalized)
+    assert answer.tables[0].headers==('status','entity_kind','canonical_name','record_key')
+    assert answer.tables[0].rows==1 and status in answer and answer.count('—')>=3
+    assert graph.result(ref,scope='profiles')==before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('alias', ['name','platform'])
+async def test_record_alias_can_match_an_inner_field_without_mixing_views(runtime,alias):
+    agent,_,_,graph=runtime
+    row={'label':'Host','key':'alpha','properties':{'name':'alpha','platform':'Debian'}}
+    ref=graph.retain_report({'rows':[{alias:row}],'columns':[alias],
+        'column_semantics':{alias:{'record_fields':{
+            'name':{'field':'name'},'platform':{'field':'platform'}}}}},scope='profiles')['result_ref']
+    before=deepcopy(graph.result(ref,scope='profiles'))
+    draft=agent.standard.answer_model.model_validate({'presentation':{'result_refs':[ref],
+        'result_profiles':{ref:{'profile':'custom','reason':'Select inner scalar fields',
+        'columns':[{'key':'name','label':'Name'},{'key':'platform','label':'Platform'}]}}}})
+    finalized=await agent.infrastructure_service.finalize_answer(draft,scope='profiles')
+    answer=render(agent,graph,finalized)
+    assert answer.tables[0].headers==('Name','Platform')
+    assert answer.tables[0].rows==1 and 'alpha' in answer and 'Debian' in answer
+    assert graph.result(ref,scope='profiles')==before
+
+
+@pytest.mark.asyncio
+async def test_shared_record_alias_keeps_optional_inner_fields_and_their_diagnostics(runtime):
+    agent,_,_,graph=runtime
+    ref=graph.retain_report({'rows':[{'status':{'status':'not_found'}}],'columns':['status'],
+        'column_semantics':{'status':{'record_fields':{
+            'status':{'field':'status'},'canonical_name':{'field':'canonical_name'}}}}},
+        scope='profiles')['result_ref']
+    draft=agent.standard.answer_model.model_validate({'presentation':{'result_refs':[ref],
+        'result_profiles':{ref:{'profile':'custom','reason':'Optional inner fields share an alias',
+        'columns':[{'key':'status','label':'Status'},{'key':'canonical_name','label':'Name'}]}}}})
+    finalized=await agent.infrastructure_service.finalize_answer(draft,scope='profiles')
+    answer=render(agent,graph,finalized)
+    assert answer.tables[0].headers==('Status','Name')
+    assert 'not_found' in answer and '—' in answer
+    draft.presentation.result_profiles[ref].columns.append(
+        type(draft.presentation.result_profiles[ref].columns[0])(key='invented',label='Wrong'))
+    with pytest.raises(QueryError,match='unknown_custom_profile_column') as error:
+        await agent.infrastructure_service.finalize_answer(draft,scope='profiles')
+    import json
+    assert json.loads(str(error.value).split(':',1)[1])=={
+        'unknown':['invented'],'available_columns':['canonical_name','status']}
+
+
+@pytest.mark.asyncio
+async def test_invalid_inner_column_reports_inner_contract_even_when_one_field_is_missing(runtime):
+    agent,_,_,graph=runtime
+    ref=graph.retain_report({'rows':[{'row':{'status':'not_found'}}],'columns':['row'],
+        'column_semantics':{'row':{'record_fields':{'status':{'field':'status'},'canonical_name':{'field':'canonical_name'}}}}},
+        scope='profiles')['result_ref']
+    draft=agent.standard.answer_model.model_validate({'presentation':{'result_refs':[ref],
+        'result_profiles':{ref:{'profile':'custom','reason':'Show structural repair information','columns':[
+            {'key':'status','label':'Status'},{'key':'invented','label':'Wrong'}]}}}})
+    with pytest.raises(QueryError,match='unknown_custom_profile_column') as error:
+        await agent.infrastructure_service.finalize_answer(draft,scope='profiles')
+    import json
+    diagnostic=json.loads(str(error.value).split(':',1)[1])
+    assert diagnostic=={'unknown':['invented'],'available_columns':['canonical_name','status']}
+
+
+@pytest.mark.asyncio
+async def test_preformatted_saved_speed_is_repaired_as_text_without_reinterpreting_units(runtime):
+    agent,_,_,graph=runtime
+    rows=[{'nic':'eno1','capacity':'10G'},{'nic':'eno2','capacity':None}]
+    draft,ref=draft_for(agent,graph,rows,'adapter_comparison',{'interface':'nic','speed':'capacity'},
+        column_semantics={'capacity':{'source_backed':True,'derived':True}})
+    before=deepcopy(graph.result(ref,scope='profiles'))
+    with pytest.raises(QueryError,match='profile_quantity_requires_numeric_projection') as error:
+        await agent.infrastructure_service.finalize_answer(draft,scope='profiles')
+    assert 'capacity' in str(error.value) and 'actual_type' in str(error.value)
+    repaired=agent.standard.answer_model.model_validate({'presentation':{'kind':'table','result_refs':[ref],
+        'result_profiles':{ref:{'profile':'custom','reason':'Retained quantity is already display text',
+        'columns':[{'key':'nic','label':'Interface'},{'key':'capacity','label':'Speed'}]}}}})
+    repaired=await agent.infrastructure_service.finalize_answer(repaired,scope='profiles')
+    answer=render(agent,graph,repaired)
+    assert '10G' in answer and '—' in answer and 'could not' not in answer
+    assert 'unit' not in answer and graph.result(ref,scope='profiles')==before
+
+
+@pytest.mark.asyncio
 async def test_record_wrapper_requires_scalar_projection_before_delivery(runtime):
     agent,_,_,graph=runtime
     ref=graph.retain_report({'rows':[{'row':{'status':'verified'}}], 'columns':['row'],

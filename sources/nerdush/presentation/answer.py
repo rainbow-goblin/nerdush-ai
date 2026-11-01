@@ -61,7 +61,7 @@ def _structured(value: object) -> object:
 
 
 def _reference(value: object) -> bool:
-    return isinstance(value, str) and value.startswith(("graph/", "asset:sha256:"))
+    return isinstance(value, str) and value.startswith(("graph/", "asset:sha256:", "entity:v1:"))
 
 
 def _visible(
@@ -101,7 +101,7 @@ def _visible(
         return None
     if isinstance(value, str):
         return re.sub(
-            r"(?:graph/|asset:sha256:)[^\s,;\)\]\}\"]+",
+            r"(?:graph/|asset:sha256:|entity:v1:)[^\s,;\)\]\}\"]+",
             lambda _: formats.render("answers.reference_hidden"),
             value,
         )
@@ -115,6 +115,11 @@ def _scalar(value: object, formats: MessageFormats) -> str:
         return str(value["decimal"])
     text = str(value)
     return text.replace("|", "\\|").replace("\n", " ")
+
+
+def _code(text: str, language: str, formats: MessageFormats) -> str:
+    fence = "`" * max(3, 1 + max((len(m.group()) for m in re.finditer(r"`+", text)), default=0))
+    return formats.render("answers.code", fence=fence, language=language, text=text)
 
 
 def _complex(value: object) -> bool:
@@ -809,21 +814,8 @@ def render_answer(
     for block in draft.content.blocks:
         kind = declaration.forms.blocks.renderer_capabilities[block.kind]
         if kind == "code":
-            fence = "`" * max(
-                3,
-                1
-                + max(
-                    (len(m.group()) for m in re.finditer(r"`+", block.text)), default=0
-                ),
-            )
-            blocks.append(
-                values.formats.render(
-                    "answers.code",
-                    fence=fence,
-                    language=block.language,
-                    text=block.text or values.formats.separators["line"].join(block.items),
-                )
-            )
+            blocks.append(_code(block.text or values.formats.separators["line"].join(block.items),
+                                block.language, values.formats))
             if block.text:
                 blocks.extend(block.items)
         elif kind == "steps":
@@ -849,6 +841,8 @@ def render_answer(
             metadata = result.get("column_semantics", {}).get(key, {})
             policy = field_policy(settings.profile_catalog, metadata)
             requested_fact = getattr(fact, "requested", False)
+            if _reference(value) and not (presentation.show_references or requested_fact):
+                continue
             if (policy.get("placement") == "hidden"
                     or policy.get("placement") == "on_request" and not requested_fact
                     or policy.get("placement") == "diagnostic" and not requested_fact and presentation.purpose != "diagnosis"):
@@ -862,6 +856,14 @@ def render_answer(
                 continue
             seen_facts.add(token)
             labels = policy.get("labels", {})
+            if getattr(fact, "display", None) == "code":
+                # A code fact is source-bound: preserve the original scalar,
+                # including delimiters and newlines, rather than table escaping.
+                text = value if isinstance(value, str) else values.cell(value, fact)
+                fact_lines.append(values.formats.render("answers.fact",
+                    label=labels.get(language, labels.get("en", fact.label)),
+                    value=values.formats.separators["block"] + _code(text, "", values.formats)))
+                continue
             fact_lines.append(values.formats.render("answers.fact", label=labels.get(language, labels.get("en", fact.label)),
                                                    value=values.cell(value, fact)))
         except (QueryError, KeyError, IndexError, TypeError, ValueError):
@@ -924,13 +926,15 @@ def render_answer(
             automatic_record = not requested and any(
                 spec.get("record_fields") and not spec.get("record_kind")
                 for spec in result.get("column_semantics", {}).values())
+            profile_keys = set()
             if profile_selection is not None:
-                rows, _, values.column_semantics = profile_record_view(result, profile_selection)
+                rows, profile_keys, values.column_semantics = profile_record_view(result, profile_selection)
             elif view is not rows and (automatic_record or requested and all(
                     any(column.key in row for row in view) for column in requested)):
                 rows = view
                 values.column_semantics = projected_semantics(result)
             keys = list(dict.fromkeys(key for row in rows for key in row))
+            keys.extend(sorted(profile_keys - set(keys)))
             selected_keys = result.get("display_columns") or keys
             defaults = _default_columns(selected_keys, values.settings, language, values.column_type)
             resolved_profile = None

@@ -83,6 +83,9 @@ enums:
   - text
   - code
   - steps
+  fact_display:
+  - text
+  - code
   source_unit:
   - bytes
   - bit_per_second
@@ -511,6 +514,11 @@ schemas:
   AnswerFact:
     extends: Column
     fields:
+      display:
+        type: string
+        enum: fact_display
+        nullable: true
+        description: Use code for an explicitly requested exact technical value. The renderer reads the scalar from result_ref/key and emits it without model transcription. Null or text uses ordinary fact formatting.
       requested:
         type: boolean
         nullable: true
