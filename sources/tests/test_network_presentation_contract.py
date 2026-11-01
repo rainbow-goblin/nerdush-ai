@@ -40,6 +40,24 @@ def test_explicit_address_format_keeps_masks_and_source_and_excludes_ipv6(settin
     assert [table.rows for table in answer.tables] == [2] and rows == original
 
 
+def test_nested_address_collection_and_canonical_map_keep_every_ipv4_cidr(settings):
+    addresses = [{"label": "Address", "key": f"192.0.2.{number}",
+                  "properties": {"prefix": 22, "dns_names": []}}
+                 for number in (8, 9, 10)]
+    rows = [{"port": "one", "addresses": [addresses]},
+            {"port": "two", "addresses": {"198.51.100.7": {"prefix": 24, "dns_names": []},
+                                            "2001:db8::1": {"prefix": 64}}},
+            {"port": "three", "addresses": [[]]}]
+    original = deepcopy(rows)
+    answer = render(settings, rows, columns=[{"key": "port", "label": "Port"},
+        {"key": "addresses", "label": "IPv4/CIDR", "format": "ipv4_cidr"}])
+    for address in ("192.0.2.8/22", "192.0.2.9/22", "192.0.2.10/22", "198.51.100.7/24"):
+        assert address in answer
+    assert "2001:db8" not in answer
+    assert "could not be converted" not in answer
+    assert [table.rows for table in answer.tables] == [3] and rows == original
+
+
 def test_dns_rows_are_tables_with_normal_pagination(settings):
     rows = [{"name": f"record-{i}.example", "address": f"192.0.2.{i}"} for i in range(1, 18)]
     answer = render(settings, rows, delivery="page")
