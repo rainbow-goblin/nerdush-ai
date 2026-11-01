@@ -1,7 +1,10 @@
 """Resolve complete typed record views without guessing aliases or discarding fields."""
 from __future__ import annotations
 
+import json
+
 from nerdush.observations.lineage import inherited_evidence
+from nerdush.topology2.query_common import QueryError
 
 
 def record_view(rows: list[dict], metadata: dict | None = None) -> tuple[list[dict], str]:
@@ -72,13 +75,17 @@ def profile_record_view(result: dict, selection) -> tuple[list[dict], set[str], 
         requested.update(selection.requested_fields)
     if requested and requested <= keys:
         return rows, keys, metadata
-    view, _ = record_view(rows, metadata)
+    view, path = record_view(rows, metadata)
     # Select the surface structurally. Optional declared fields may be absent
     # from not_found/invalid records; that does not turn status into an outer
     # wrapper column. Unknown fields must report the inner contract for repair.
     if view is not rows:
         view_metadata = projected_semantics(result)
         view_keys = {key for row in view for key in row} | set(view_metadata)
+        if requested.intersection(keys - view_keys) and requested.intersection(view_keys - keys):
+            raise QueryError("profile_mixed_record_views:" + json.dumps({
+                "wrapper_columns": sorted(keys), "record_path": path,
+                "record_columns": sorted(view_keys), "requested": sorted(requested)}, ensure_ascii=False))
         # A name shared by the wrapper and an inner field is not evidence of
         # mixed views. Only wrapper-exclusive keys require the outer surface.
         if not requested.intersection(keys - view_keys):

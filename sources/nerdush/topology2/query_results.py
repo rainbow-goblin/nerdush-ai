@@ -26,16 +26,17 @@ def restore(value, budget, depth=0):
     return value
 
 
-def row_schema(rows, columns, budget, *, prefix="ResultRow"):
+def row_schema(rows, columns, budget, *, prefix="ResultRow", column_semantics=None):
     """Build typed paths from full retained rows, preserving numeric-looking string values."""
     kinds = {}
 
-    def declare(records, name, declared_columns=(), depth=0):
+    def declare(records, name, declared_columns=(), metadata=None, depth=0):
         """Merge observed field types, including fields absent from some rows."""
         budget.check()
         if depth > budget.limits.max_depth:
             raise QueryError("result_depth_limit")
-        fields = {column: {"type": "unknown"} for column in declared_columns}
+        metadata = metadata or {}
+        fields = {column: {"type": "unknown"} for column in [*declared_columns, *metadata]}
         names = set(fields)
         for record in records:
             budget.check()
@@ -43,37 +44,47 @@ def row_schema(rows, columns, budget, *, prefix="ResultRow"):
                 raise QueryError("retained_rows_require_records")
             names.update(record)
         for index, field in enumerate(sorted(names)):
+            semantics = metadata.get(field, {})
+            record_fields = semantics.get("record_fields", {})
             values = []
             for record in records:
                 budget.check()
                 if record.get(field) is not None:
                     values.append(record[field])
             budget.check()
-            if not values:
+            if not values and record_fields:
+                declared = f"{name}_Field{index}"
+                declare([], declared, metadata=record_fields, depth=depth + 1)
+            elif not values:
                 declared = "unknown"
             elif all(isinstance(v, Node) for v in values):
                 declared = values[0].kind if len({v.kind for v in values}) == 1 else "unknown"
             elif all(isinstance(v, dict) for v in values):
                 declared = f"{name}_Field{index}"
-                declare(values, declared, depth=depth + 1)
+                declare(values, declared, metadata=record_fields, depth=depth + 1)
             elif all(isinstance(v, (list, tuple)) for v in values):
                 children = [child for value in values for child in value if child is not None]
                 if children and all(isinstance(v, Node) for v in children):
                     child_kind = children[0].kind if len({v.kind for v in children}) == 1 else "unknown"
                 elif children and all(isinstance(v, dict) for v in children):
                     child_kind = f"{name}_Field{index}"
-                    declare(children, child_kind, depth=depth + 1)
+                    declare(children, child_kind, metadata=record_fields, depth=depth + 1)
+                elif not children and record_fields:
+                    child_kind = f"{name}_Field{index}"
+                    declare([], child_kind, metadata=record_fields, depth=depth + 1)
                 else:
                     child_kind = scalar_type(children)
                 declared = f"list[{child_kind}]"
             else:
                 declared = scalar_type(values)
-            fields[field] = {"type": declared}
+            fields[field] = {"type": declared,
+                             **({"column_semantics": deepcopy(semantics),
+                                 "unknown_values": semantics.get("unknown_values", [])} if semantics else {})}
         kinds[name] = {"fields": fields, "projection_record": True}
         return name
 
     from .cypher_graph import Node
-    declare(rows, prefix, columns)
+    declare(rows, prefix, columns, column_semantics)
     kinds["Snapshot"] = {"fields": {"result": {"type": f"list[{prefix}]"}}}
     return QuerySchema(SimpleNamespace(declaration=SimpleNamespace(kinds=kinds)))
 
@@ -198,14 +209,16 @@ def execute_result(request, inputs, limits):
     left = inputs[0]
     rows = restore(left["rows"], budget)
     lineage = {id(row): [(0, index)] for index, row in enumerate(rows)}
-    schema = row_schema(rows, left.get("columns") or [], budget)
+    schema = row_schema(rows, left.get("columns") or [], budget,
+                        column_semantics=left.get("column_semantics"))
     combine = request.get("combine")
     join_coverage = None
     if combine:
         right = inputs[1]
         right_rows = restore(right["rows"], budget)
         lineage.update({id(row): [(1, index)] for index, row in enumerate(right_rows)})
-        right_schema = row_schema(right_rows, right.get("columns") or [], budget)
+        right_schema = row_schema(right_rows, right.get("columns") or [], budget,
+                                  column_semantics=right.get("column_semantics"))
         rows, schema, join_coverage = join_rows(rows, right_rows, schema, right_schema, combine, budget, lineage)
     candidates = [(row, OwnerContext(None, index, record=row)) for index, row in enumerate(rows)]
     result = select_rows(candidates, text[1:], schema, "ResultRow", budget, include_lineage=True)

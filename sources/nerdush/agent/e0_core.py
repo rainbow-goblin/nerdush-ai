@@ -27,7 +27,7 @@ from nerdush.observability.llm_logging import prompt_component_context
 from nerdush.presentation.answer import render_answer
 from nerdush.prompts import prompt_component
 
-from .answer_contract import selection_catalog, validate_answer
+from .answer_contract import fact_errors_only, selection_catalog, validate_answer
 from .budget_middleware import ModelInputBudgetExceeded
 from .context import ConversationContext
 from .model_pipeline import AnswerStructureError, selected_model_candidate
@@ -393,6 +393,7 @@ class E0Nodes:
         )
         standard = self.settings.e0_declaration.standard
         draft, selected, completion_status = None, None, "failed"
+        partial_draft, partial_errors = None, []
         # LangChain middleware adds graph nodes around each model/tool turn.
         # Search is bounded by the middleware's semantic-free round budget;
         # the graph guard must also leave room for terminal schema processing.
@@ -425,16 +426,12 @@ class E0Nodes:
                     draft = await self.infrastructure_service.finalize_answer(draft, scope=graph_scope())
                     errors = validate_answer(draft, self.query_service, scope=graph_scope())
                     if errors:
-                        if (repair == self.settings.e0.max_draft_repairs
-                                and draft.presentation.include_rows and draft.presentation.result_refs
-                                and all(error.startswith("invalid_fact_path:") for error in errors)):
-                            # Keep the model's already validated table selection.
-                            # The renderer marks unreadable facts as unavailable;
-                            # it never substitutes a value or another selection.
-                            logger.warning("E0_PARTIAL_ANSWER request_id=%s errors=%s",
-                                           current_request_id(), ";".join(errors))
-                            completion_status = "partial"
-                            break
+                        if fact_errors_only(draft, errors):
+                            # Preserve this explicit, profile-validated selection
+                            # across later repair attempts. Never guess a ref or
+                            # substitute an unrelated ready query on exhaustion.
+                            partial_draft = draft.model_copy(deep=True)
+                            partial_errors = errors
                         raise ValueError(";".join(errors))
                 completion_status = "repaired" if repair else "valid"
                 break
@@ -454,6 +451,11 @@ class E0Nodes:
                     current_request_id(), repair + 1, type(exc).__name__, error,
                 )
                 if repair == self.settings.e0.max_draft_repairs or isinstance(exc, ModelInputBudgetExceeded):
+                    if partial_draft is not None:
+                        draft, completion_status = partial_draft, "partial"
+                        logger.warning("E0_PARTIAL_ANSWER request_id=%s errors=%s",
+                                       current_request_id(), ";".join(partial_errors))
+                        break
                     # A technical failure cannot choose the meaning or evidence
                     # of a substitute answer. Preserve an explicit failure notice
                     # instead of attaching the most recent query arbitrarily.

@@ -8,6 +8,7 @@ import logging
 import re
 import time
 from collections import OrderedDict
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
@@ -44,15 +45,17 @@ class GraphQueryService:
         self.pending_results: dict[str, int] = {}
         self.inherited_results: dict[str, dict[str, dict]] = {}
         self.inherited_primary: dict[str, list[str]] = {}
+        self.inherited_presentation: dict[str, dict] = {}
 
     def begin_scope(self, scope: str, *, inherited: dict | None = None,
-                    primary_refs: list[str] | None = None) -> None:
+                    primary_refs: list[str] | None = None, presentation: dict | None = None) -> None:
         """Retain this bounded turn's results through slow model calls."""
         self.active_scopes.add(scope)
         if inherited:
             self.inherited_results[scope] = {ref: {**result, "selection_reuse": {"kind": "session"}}
                                               for ref, result in inherited.items()}
             self.inherited_primary[scope] = primary_refs or list(inherited)
+            self.inherited_presentation[scope] = deepcopy(presentation or {})
 
     def result(self, reference: str, *, scope: str) -> dict:
         """Read a materialized selection for presentation, never recollect Live."""
@@ -75,7 +78,8 @@ class GraphQueryService:
         """Describe only the final results inherited by this session's active turn."""
         from nerdush.memory.selections import selection_context
         return selection_context({"results": self.inherited_results.get(scope, {}),
-                                  "primary_refs": self.inherited_primary.get(scope, [])})
+                                  "primary_refs": self.inherited_primary.get(scope, []),
+                                  "presentation": self.inherited_presentation.get(scope, {})})
 
     async def final_view(self, references: list[str], *, scope: str, query: str | None = None,
                          merge: bool = False, protected_refs: tuple[str, ...] = ()) -> str | None:
@@ -143,6 +147,7 @@ class GraphQueryService:
         self.active_scopes.discard(scope)
         self.inherited_results.pop(scope, None)
         self.inherited_primary.pop(scope, None)
+        self.inherited_presentation.pop(scope, None)
         for registry in (self.results, self.cursors):
             for key, entry in list(registry.items()):
                 if entry[1] == scope:

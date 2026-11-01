@@ -205,6 +205,11 @@ runtime_messages:
     This selection is available for related follow-ups only. It does not restrict a self-contained current
     question to the previous entities or require a cross-check with them. When the current question is answerable
     directly, answer it; do not ask which previous set the user meant unless the current wording requires that set.
+    A request to repeat the same view inherits every primary result and its saved presentation, including all
+    result_profiles, titles, grouping, requested fields and units. A view made from several results remains that
+    complete set: one result missing a field does not prove the field absent from the other saved results.
+    Reuse those exact refs and bindings without querying again solely for display. Compute a new projection only
+    when the requested follow-up changes data, and preserve the unchanged requested fields in that projection.
   previous_execution_provenance: |-
     PREVIOUS EXECUTION PROVENANCE (runtime metadata; not infrastructure evidence)
     {data}
@@ -227,6 +232,16 @@ runtime_messages:
     data queries to repair an ID. requested_fields
     names a bound ID, its explicit YAML binding key or its uniquely bound query column. For scalar facts use the catalogue
     scalar_keys (singleton aliases) or explicit scalar paths; do not bind a multirow column as a scalar.
+
+    Copy the entire result_ref literally from the catalogue. A bad fact reference does not invalidate a separately
+    selected table: retain its valid profile and scalar columns while repairing that fact. For a record_surface,
+    columns are its inner scalar fields; its wrapper path is not a scalar column. Do not replace a working inner
+    profile with a whole-record cell. Missing optional fields remain unknown and do not require a different object.
+    profile_mixed_record_views means columns, requested_fields, owner or row_keys combine a record wrapper with
+    inner fields. Use the reported record_columns consistently for all those settings; the wrapper is a path,
+    not a scalar row key or column. To display all candidate records, select candidates with format=records in a
+    custom column; it preserves every member through nested table delivery. Do not pick one candidate or format
+    records as a numeric value. Ordinary record summaries still select scalar fields rather than the wrapper.
 
     Choose suitable evidence using the question and conversation. Unselected ready queries do not impose target, metric
     or presentation requirements. Call a data tool only when needed evidence is missing.'

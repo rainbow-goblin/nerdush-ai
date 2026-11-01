@@ -1055,7 +1055,8 @@ class AgentService(E0Nodes):
                 result_scope = graph_scope()
                 archive = await self.selection_archive.load(thread_id)
                 self.query_service.begin_scope(result_scope, inherited=archive.get("results", {}),
-                                               primary_refs=archive.get("primary_refs"))
+                                               primary_refs=archive.get("primary_refs"),
+                                               presentation=archive.get("presentation"))
                 try:
                     graph_inputs = {
                         "request_id": request_id,

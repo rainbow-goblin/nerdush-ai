@@ -6,11 +6,12 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from pydantic import PrivateAttr
 from redis.exceptions import ConnectionError
 from test_agent_service import ScriptedModel
+from test_agent_service import profile_runtime
 from test_agent_service import runtime as runtime  # noqa: PLC0414
 from test_topology2_query import environment as environment  # noqa: PLC0414
 
@@ -55,7 +56,7 @@ class PlanModel(ScriptedModel):
                 assert "result_ref" in payload, payload
                 return payload["result_ref"]
             if isinstance(value, dict):
-                return {key: resolve(item) for key, item in value.items()}
+                return {resolve(key): resolve(item) for key, item in value.items()}
             if isinstance(value, list):
                 return [resolve(item) for item in value]
             return value
@@ -124,6 +125,58 @@ async def test_followup_restores_full_previous_selection_across_worker_restart(r
     service.release("foreign")
     await agent.clear_thread("telegram:1:2:selection")
     assert await agent.selection_archive.load("telegram:1:2:selection") == {}
+
+
+async def test_multiresult_network_repeat_restores_the_complete_saved_presentation(monkeypatch):
+    agent, _, _, graph = profile_runtime.__wrapped__(monkeypatch)
+    scope, thread = 'seed-view', 'telegram:1:2:network-view'
+    graph.begin_scope(scope)
+    adapters = [{'host': 'node1', 'interface': f'eno{i}', 'speed': 10000 if i < 3 else None}
+                for i in range(6)]
+    addresses = [{'host': 'node1', 'interface': f'eno{i}', 'ipv4_cidr': f'192.0.{i}.{j + 1}/24'}
+                 for i in range(3) for j in range(3)]
+    selected, profiles = {}, {}
+    for rows, columns in [(adapters, ['interface', 'speed']), (addresses, ['interface', 'ipv4_cidr'])]:
+        ref = graph.retain_report({'rows': rows, 'columns': list(rows[0]), 'query_complete': True},
+                                  scope=scope)['result_ref']
+        selected[ref] = graph.result(ref, scope=scope)
+        profiles[ref] = {'profile': 'custom', 'reason': 'Saved requested network view.', 'owner': 'host',
+                         'columns': [{'key': key, 'label': key} for key in columns],
+                         'row_keys': columns if 'ipv4_cidr' in columns else ['interface']}
+    presentation = agent.standard.answer_model.model_validate({'presentation': {
+        'kind': 'table', 'result_refs': list(selected), 'result_profiles': profiles,
+        'result_titles': dict(zip(selected, ['Adapters node1', 'Addresses node1'])),
+        'delivery': 'all', 'language': 'en'}}).presentation.model_dump()
+    redis = SharedRedis()
+    archive = SelectionArchive(graph.limits, redis)
+    assert await archive.save(thread, selected, presentation)
+    graph.release(scope)
+    agent.selection_archive = SelectionArchive(graph.limits, redis)
+    graph.repository._resident = None
+
+    class RepeatModel(ScriptedModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            self._seen.append(list(messages))
+            context = next(m.content for m in messages if isinstance(m, SystemMessage)
+                           and 'PREVIOUS FINAL SELECTION' in m.content)
+            raw = context.split('PREVIOUS FINAL SELECTION (historical observations; not a fresh check)\n', 1)[1]
+            previous, _ = json.JSONDecoder().raw_decode(raw)
+            assert previous['presentation'] == presentation
+            assert {r['result_ref'] for r in previous['results']} == set(selected)
+            return ChatResult(generations=[ChatGeneration(message=self._final_message({
+                'content': {}, 'presentation': previous['presentation']}))])
+
+    model = RepeatModel()
+    agent.models.instance = model
+    agent._agents.clear()
+    answer = await agent.respond(thread, 'Repeat the same saved selection without collection',
+                                 request_id='repeat-network')
+    assert set(answer.result_refs) == set(selected)
+    assert sum(t.rows for t in answer.tables) == 15
+    assert all(row['ipv4_cidr'] in answer for row in addresses)
+    assert all(row['interface'] in answer for row in adapters)
+    assert len(model._seen) == 1 and not graph.inherited_presentation
+    assert (await agent.selection_archive.load(thread))['presentation'] == presentation
 
 
 async def test_only_explicit_final_result_is_archived(runtime):

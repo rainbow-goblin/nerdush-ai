@@ -438,10 +438,11 @@ class Frame:
 class Executor:
     """Run validated pipelines, preserving exact results and per-cell evidence."""
 
-    def __init__(self, graph, parameters=None, procedures=None):
+    def __init__(self, graph, parameters=None, procedures=None, *, reference_sources=()):
         """Bind procedure materializations and parameters to one pinned graph view."""
         self.graph, self.budget = graph, graph.budget
         self.parameters, self.procedures = parameters or {}, procedures or {}
+        self.reference_sources = reference_sources
         self.current_reads, self.unknown_filters, self.limited, self.matched = [], 0, False, 0
         self.unknown_operands = 0
         self.aggregate_coverage = {}
@@ -1325,7 +1326,7 @@ class Executor:
         graph_entity_references = {}
         for index, frame in enumerate(frames):
             merge_shape(graph_value_schema, value_shape(frame.values, self.budget))
-            anchors = list(value_references(frame.values, self.graph))
+            anchors = list(value_references(frame.values, self.graph, reference_sources=self.reference_sources))
             if anchors:
                 graph_entity_references[str(index)] = anchors
                 entity_references.update((entry["reference"], entry["generation"]) for entry in anchors)

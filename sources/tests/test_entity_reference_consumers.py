@@ -147,6 +147,81 @@ async def test_composed_subnet_ref_resolves_without_a_host(settings):
     assert EntityReference.parse(row['ref']).scope==()
 
 
+@pytest.mark.parametrize('selector,status', [
+    ({'name': 'absent'}, 'not_found'),
+    ('entity:v1:not-a-valid-token', 'invalid'),
+    ('worker', 'ambiguous'),
+])
+async def test_sparse_identity_record_keeps_nullable_paths_through_saved_queries(settings, selector, status):
+    snapshot, declaration = graph({
+        'a': {'cluster': 'one', 'uid': 'A', 'name': 'worker'},
+        'b': {'cluster': 'two', 'uid': 'B', 'name': 'worker'},
+    })
+    infra = service(settings, snapshot, declaration)
+    first = await infra.query('CALL topology.resolveIdentity($selector,{kind:"FixtureObject"}) '
+        'YIELD row RETURN row', parameters={'selector': selector}, scope='first')
+    assert first['rows'][0]['row']['status'] == status
+    full = infra.result(first['result_ref'], scope='first')
+    assert 'canonical_name' in full['column_semantics']['row']['record_fields']
+    archive = SelectionArchive(Topology2QuerySettings(), FakeRedis())
+    assert await archive.save('thread', {first['result_ref']: full}, {})
+    restored = await archive.load('thread')
+    fresh = service(settings, snapshot, declaration)
+    fresh.graph.begin_scope('second', inherited=restored['results'])
+    second = await fresh.query('CALL topology.result($ref) YIELD row RETURN row',
+        parameters={'ref': first['result_ref']}, scope='second')
+    projected = await fresh.query('CALL topology.result($ref) YIELD row '
+        'RETURN row.row.row.status AS status,row.row.row.canonical_name AS name,'
+        'row.row.row.entity_kind AS kind,row.row.row.error AS error',
+        parameters={'ref': second['result_ref']}, scope='second')
+    assert projected['execution_status'] != 'failed', projected.get('issues')
+    assert projected['rows'][0]['status'] == status
+    assert projected['rows'][0]['name'] is None and projected['rows'][0]['kind'] is None
+    assert fresh.result(first['result_ref'], scope='second')['rows'] == full['rows']
+
+
+async def test_nested_scalar_refs_survive_real_query_selection_and_archive(settings):
+    snapshot = host_graph('serial', generation='g1')
+    host = next(iter(snapshot.hosts.values()))
+    host.hardware.ports = {f'eno{i}': Port(name=f'eno{i}') for i in range(6)}
+    snapshot.subnets = from_mapping(Snapshot, {'subnets': {
+        'fixture': {'network_id': 'fixture', 'name': 'fixture', 'cidr': '192.0.2.0/24',
+                    'declaration': 'configured'}}}).subnets
+    reindex(snapshot, generation='g1')
+    infra = service(settings, snapshot, default_declaration())
+    first = await infra.query('MATCH (h:Host)-[:HAS_PORT]->(p:Port) '
+        'WITH h,collect(p) AS ports MATCH (s:Subnet) RETURN h.name AS host,'
+        'infra.entityRef(h) AS host_ref,[p IN ports | {name:p.name,ref:infra.entityRef(p)}] AS ports,'
+        's.cidr AS subnet,infra.entityRef(s) AS subnet_ref', scope='turn')
+    full = infra.result(first['result_ref'], scope='turn')
+    exact = {r.token: 'g1' for r in snapshot.indexes.entities.by_address.values()
+             if r.kind in {'Host', 'Port', 'Subnet'}}
+    assert full['entity_references'] == exact
+    assert len(full['rows'][0]['ports']) == 6 and len(exact) == 8
+    archive = SelectionArchive(Topology2QuerySettings(), FakeRedis())
+    assert await archive.save('thread', {first['result_ref']: full}, {})
+    restored = await archive.load('thread')
+    replacement = host_graph('replacement', generation='g2', asset_digit='2')
+    fresh = service(settings, replacement, default_declaration())
+    fresh.graph.begin_scope('replay', inherited=restored['results'])
+    replay = await fresh.query('CALL topology.result($ref) YIELD row RETURN row.ports AS ports',
+        parameters={'ref': first['result_ref']}, scope='replay')
+    replay_full = fresh.result(replay['result_ref'], scope='replay')
+    port_refs = {p['ref']: 'g1' for p in full['rows'][0]['ports']}
+    assert port_refs.items() <= replay_full['entity_references'].items()
+    assert replay_full['rows'] == [{'ports': full['rows'][0]['ports']}]
+    assert (await fresh.repository.resolve_entity_identity(next(iter(port_refs))))['status'] == 'not_found'
+    s = await system()
+    s.manager.topology = infra.repository
+    await s.sessions.persist_turn(s.thread, 'Remember selected objects', 'Host, six ports and subnet.',
+        context_state={}, entity_references=full['entity_references'], entity_locators=full['entity_locators'])
+    job = await freeze(s)
+    await s.manager.process_segment_archive(job)
+    passport = await s.store.get(job['chunk_id'])
+    assert {r.reference for r in passport.topology_refs} == set(exact)
+    assert sum(r.entity_kind == 'Port' for r in passport.topology_refs) == 6
+
+
 @pytest.mark.asyncio
 async def test_row_lookup_is_lazy_and_memoized_without_coercing_selector_types(settings):
     snapshot, declaration = graph({})

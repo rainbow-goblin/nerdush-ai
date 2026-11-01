@@ -200,6 +200,10 @@ class _Values:
         if value is not None and value in semantic.get("unknown_values", []):
             self.unknown = True
             return self.formats.unknown_value
+        if getattr(column, "format", None) == "records":
+            # Explicit structured display uses the existing complete child-table
+            # delivery, without choosing a candidate or summarizing members.
+            return self.compact(value, summarize=False)
         if getattr(column, "format", None) == "ipv4_cidr":
             from nerdush.presentation.addresses import ipv4_cidr
             try:
@@ -578,7 +582,7 @@ def _render_rows(
             """Keep scalar collections legible without wrapping a CIDR between its parts."""
             value = row.get(column.key)
             primary_unknown = values.unknown
-            if getattr(column, "format", None):
+            if getattr(column, "format", None) and column.format != "records":
                 return values.cell(value, column)
             if isinstance(value, (list, tuple)) and value and not any(_complex(item) for item in value):
                 return "<br>".join(values.cell(item, column) for item in value)
@@ -881,6 +885,10 @@ def render_answer(
         try:
             result = service.result(reference, scope=scope)
         except (QueryError, KeyError, ValueError, TypeError):
+            if reference not in presentation.result_refs:
+                # The fact already has its own unavailable notice above.
+                # A broken scalar ref must not add a duplicate raw ID warning.
+                continue
             blocks.append(
                 values.formats.label("observations.result_reference_unavailable", language).format(
                     reference=reference
