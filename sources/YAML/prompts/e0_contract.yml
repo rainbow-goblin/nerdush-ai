@@ -89,8 +89,8 @@ tools:
       uncovered shape with an internal reason and explicit columns/details/owner/row_keys. Discover presentation.<id>
       before binding. Unselected evidence never becomes automatic Details. Canonical field visibility applies to all
       layouts. Servers, switches and filesystem mounts have different profiles. Format chosen MTU as integer bytes and
-      capacity compactly; the profile decides placement. Read filesystem_query_patterns, disk_query_patterns, lacp_query_patterns
-      and dns_presentation for the reviewed shapes.
+      capacity compactly; the profile decides placement. Read filesystem_query_patterns, disk_query_patterns, lacp_query_patterns,
+      nfs_mount_query_patterns and dns_presentation for the reviewed shapes.
 
       QUERY SHAPES: A table column should contain selected scalars or a short scalar list. RETURN i.lldp_neighbors, a.lacp_observations,
       h.network.interfaces or h.services selects complete nested records, not their display names. UNWIND the collection
@@ -740,6 +740,21 @@ query_guides:
     For VLANs without observations add a separate UNION ALL branch with WHERE size(coalesce(v.observations,[]))=0 and
     return v.members/v.active_members. Use switch_vlans with scalar member lists. Empty top-level members do not prove
     empty observation members.
+
+  nfs_mount_query_patterns: |-
+    MATCH (m:SemanticNfsMount)
+    RETURN m.client_host AS client,m.reported_server AS server,m.remote_path AS remote_path,m.local_mount_path AS local_mount
+    ORDER BY client,server,remote_path,local_mount
+
+    Add the requested client/server/export predicates before RETURN. Filter exact reported_server or, when available,
+    resolved_server_host for the requested server; always display the reported server name/IP. Bind nfs_mounts with
+    client, server, remote_path and local_mount. Every observed local mount is a separate row, including several local
+    mounts of the same server/export. Do not collect local paths into one cell or group this per-mount view by server/export.
+    The YAML profile places each client above its table, including one-row client groups, and preserves Server / Remote path /
+    Local mount as columns. Keep complete paths and reported names; do not insert display line breaks, truncate values or
+    substitute an export path for a local mount. Retain every selected mount, including Kubernetes paths unless the user
+    explicitly excludes them. Use normal first-page/Next delivery over the complete saved selection; no LIMIT merely to
+    show the first page. Server-side export ACLs and summaries of client counts are separate requested views.
 
   nfs_export_query_patterns: MATCH (e:SemanticNfsExport) WHERE e.host=$host RETURN e.host AS owner,e.path AS export,e.allowed_clients
     AS clients ORDER BY export. Bind nfs_exports with Export and Clients. Client selectors come from server exportfs

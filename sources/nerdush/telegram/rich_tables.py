@@ -116,7 +116,11 @@ def table_pages(headers: list[str], rows: list[list[str]], *, chunk_size: int, h
             pending, size = [], 0
 
         for row in selected:
-            for fragment in zip_longest(*(chunks(value) for value in row), fillvalue=""):
+            # A long cell need not use the same quota as short neighboring
+            # cells. Keep a complete logical row whenever the message allows it.
+            row_size = sum(len(value.replace("\n", "<br>")) for value in row) + len(row) * 3 + 1
+            fragments = (row,) if row_size <= budget else zip_longest(*(chunks(value) for value in row), fillvalue="")
+            for fragment in fragments:
                 length = sum(len(value.replace("\n", "<br>")) for value in fragment) + len(fragment) * 3 + 1
                 if size + length > budget or len(pending) >= 50:
                     flush()

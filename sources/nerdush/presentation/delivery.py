@@ -51,6 +51,7 @@ class TablePolicy:
     # None delegates legacy caption lookup; -1 explicitly disables it.
     detail_members: bool = False
     nested_tables: tuple[tuple[NestedTable, ...], ...] = ()
+    owner_heading: bool = False
 
 
 class RenderedAnswer(str):
