@@ -213,3 +213,47 @@ def test_dense_graph_result_is_compacted_before_model_context_overflow(settings)
         assert envelope["execution_status"] == "complete"
         assert envelope["coverage"]["objects"] == "complete"
         settings.interface_standard.query_result_model.model_validate(envelope)
+
+
+def test_large_retained_result_from_an_earlier_tool_turn_is_reduced_before_provider(settings):
+    """Later tool turns must not resend a megabyte-scale result in the model history."""
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from nerdush.agent.model_pipeline import _fit_tool_messages
+    from nerdush.agent.budget_middleware import ModelInputBudgetMiddleware
+
+    old = json.dumps(settings.interface_standard.normalize_result({
+        "result_ref": "large-previous", "columns": ["host", "detail"],
+        "rows": [{"host": "node1", "detail": "x" * 1_500_000}],
+        "execution_status": "complete", "availability": "present",
+        "coverage": {"objects": "complete", "fields": "complete", "predicates": "complete"},
+    }))
+    recent = json.dumps(settings.interface_standard.normalize_result({
+        "result_ref": "small-latest", "columns": ["host"],
+        "rows": [{"host": "node2"}],
+        "execution_status": "complete", "availability": "present",
+        "coverage": {"objects": "complete", "fields": "complete", "predicates": "complete"},
+    }))
+    old_query, recent_query = {"query": "GET old"}, {"query": "GET recent"}
+    with tool_request_scope("history-compaction", interface_standard=settings.interface_standard,
+                            chars_per_token=3.0):
+        entry = remember_entry(name="query_infrastructure",
+            arguments=settings.interface_standard.resolve_call("query_infrastructure", old_query),
+            payload=old, payload_chars=len(old), baseline_chars=len(old),
+            encoding="json", visible_to_model=True)
+        messages = [HumanMessage(content="Inspect both results"),
+            AIMessage(content="", tool_calls=[{"id": "old", "name": "query_infrastructure", "args": old_query}]),
+            ToolMessage(content=old, tool_call_id="old", name="query_infrastructure"),
+            AIMessage(content="", tool_calls=[{"id": "new", "name": "query_infrastructure", "args": recent_query}]),
+            ToolMessage(content=recent, tool_call_id="new", name="query_infrastructure")]
+        policy = settings.conversation_segments.model_copy(update={
+            "context_length": 1_000_000, "chars_per_token": 3.0, "max_output_tokens": 4096})
+        budget = ModelInputBudgetMiddleware(policy, [])
+        assert budget.remaining_tokens(messages) >= policy.tool_result_reserve_tokens
+        compacted = _fit_tool_messages(messages, budget)
+        assert compacted[-1].content == recent
+        assert len(compacted[2].content) < len(old) // 10
+        reduced = json.loads(compacted[2].content)
+        assert reduced["result_ref"] == "large-previous"
+        assert reduced["coverage"]["objects"] == "complete"
+        assert entry.payload == old
+        settings.interface_standard.query_result_model.model_validate(reduced)
