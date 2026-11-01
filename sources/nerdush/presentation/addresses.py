@@ -4,14 +4,26 @@ from ipaddress import ip_address, ip_interface
 
 
 def ipv4_cidr(value):
-    """Render declared string/{ip,prefix}/Address values without inventing masks."""
-    items = value if isinstance(value, (list, tuple)) else [value]
+    """Render address records, nested query collections and keyed address maps."""
+    items = [value]
     result = []
-    for item in items:
+    while items:
+        item = items.pop()
         if item is None:
+            continue
+        if isinstance(item, (list, tuple)):
+            items.extend(reversed(item))
             continue
         prefix = None
         if isinstance(item, dict):
+            if not any(key in item for key in ("ip", "address", "key")):
+                # Canonical Interface.addresses is keyed by IP; query
+                # projections may instead return nested Address records.
+                for address, properties in reversed(list(item.items())):
+                    if not isinstance(properties, dict):
+                        raise ValueError("address map entries require records")
+                    items.append({"ip": address, "prefix": properties.get("prefix")})
+                continue
             if isinstance(item.get("properties"), dict) and item.get("label") == "Address":
                 prefix, item = item["properties"].get("prefix"), item.get("key")
             else:
