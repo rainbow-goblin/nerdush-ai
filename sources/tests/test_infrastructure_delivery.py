@@ -174,3 +174,42 @@ def test_older_already_reduced_tool_message_keeps_independent_axes(settings, fai
         assert "evidence-window-reference" not in compacted[2].content
         assert budget.remaining_tokens(compacted) >= 512
         settings.interface_standard.query_result_model.model_validate(envelope)
+
+
+def test_dense_graph_result_is_compacted_before_model_context_overflow(settings):
+    """A large escaped tool payload must not pass on a prose token estimate."""
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from nerdush.agent.model_pipeline import _fit_tool_messages
+    from nerdush.agent.budget_middleware import ModelInputBudgetMiddleware
+
+    result = settings.interface_standard.normalize_result({
+        "result_ref": "dense-result", "columns": ["host", "detail"],
+        "rows": [{"host": "node1", "detail": "x" * 2_100_000}],
+        "execution_status": "complete", "availability": "present",
+        "coverage": {"objects": "complete", "fields": "complete", "predicates": "complete"},
+    })
+    payload = json.dumps(result)
+    query = {"query": "GET hosts"}
+    with tool_request_scope("dense-result", interface_standard=settings.interface_standard,
+                            chars_per_token=1.5):
+        remember_entry(name="query_infrastructure",
+            arguments=settings.interface_standard.resolve_call("query_infrastructure", query),
+            payload=payload, payload_chars=len(payload), baseline_chars=len(payload),
+            encoding="json", visible_to_model=True)
+        messages = [HumanMessage(content="s" * 420_000),
+            AIMessage(content="", tool_calls=[{"id": "dense", "name": "query_infrastructure", "args": query}]),
+            ToolMessage(content=payload, tool_call_id="dense", name="query_infrastructure")]
+        policy = settings.conversation_segments.model_copy(update={
+            "context_length": 1_000_000, "max_output_tokens": 4096,
+            "tool_result_reserve_tokens": 4096, "safety_margin_tokens": 2048,
+            "chars_per_token": 1.5, "per_message_overhead_tokens": 8})
+        budget = ModelInputBudgetMiddleware(policy, [])
+        assert ModelInputBudgetMiddleware(policy.model_copy(update={"chars_per_token": 3}), []).remaining_tokens(messages) > 4096
+        assert budget.remaining_tokens(messages) < 4096
+        compacted = _fit_tool_messages(messages, budget)
+        assert budget.remaining_tokens(compacted) >= 4096
+        envelope = json.loads(compacted[-1].content)
+        assert envelope["result_ref"] == "dense-result"
+        assert envelope["execution_status"] == "complete"
+        assert envelope["coverage"]["objects"] == "complete"
+        settings.interface_standard.query_result_model.model_validate(envelope)
