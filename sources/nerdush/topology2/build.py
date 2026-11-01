@@ -453,15 +453,11 @@ def _monitoring_target(
 def _subnets(snapshot: Snapshot, asset: str, declaration: Declaration) -> None:
     """Derive canonical subnets from observed prefixes, without guessing NET labels."""
 
+    from .subnets import interface_subnets
     host = snapshot.hosts[asset]
     for name, interface in list(host.network.interfaces.items()):
-        networks = {
-            str(ipaddress.ip_network(f"{address}/{record.prefix}", strict=False))
-            for address, record in interface.addresses.items()
-        }
-        for cidr in networks:
-            snapshot.subnets.setdefault(cidr, factory_for(declaration).classes["Subnet"](cidr=cidr, declaration="discovered"))
-        if len(networks) == 1:
+        networks = {cidr for _, _, cidr in interface_subnets(interface)}
+        if len(networks) == 1 and not interface.network_id:
             host.network.interfaces[name] = replace(interface, network_id=next(iter(networks)))
 
 

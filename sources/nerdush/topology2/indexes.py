@@ -388,6 +388,8 @@ class GraphIndexes:
     scopes: dict
     context_paths: dict
     build_seconds: float
+    context_addresses: dict = field(default_factory=dict)
+    observed_subnets: dict = field(default_factory=dict)
     semantic: object | None = None
     references: dict = field(default_factory=dict)
     reference_patterns: tuple = ()
@@ -467,7 +469,7 @@ def build_indexes(snapshot, declaration, *, cancel=None):
     """Rebuild typed scopes and all postings after canonical normalization finishes."""
     started = perf_counter()
     check_cancel(cancel)
-    policy, scopes, contexts = declaration.indexing, {}, {}
+    policy, scopes, contexts, addresses = declaration.indexing, {}, {}, {}
     if not policy:
         return None
     scalar_types = frozenset(policy["scalar_types"])
@@ -476,6 +478,7 @@ def build_indexes(snapshot, declaration, *, cancel=None):
     root = IndexedScope("", "Snapshot", [(snapshot, root_owner)], (), {}, scalar_types, universe={0})
     scopes[""] = root
     contexts[id(root_owner)] = ""
+    addresses[id(root_owner)] = ()
     paths = {""}
     for path in policy["scopes"]:
         parts = path.split(".")
@@ -494,11 +497,15 @@ def build_indexes(snapshot, declaration, *, cancel=None):
                     continue
                 child_owner = owner.child(child, key)
                 location = f"{contexts[id(owner)]}.{name}".strip(".")
+                address = (*addresses[id(owner)], name)
                 if key is not None:
                     location += "." + str(key)
+                    address = (*address, key)
                 if type(child).__name__ in {"Host", "MonitoringTarget"}:
                     location = ""
+                    address = ()
                 contexts[id(child_owner)] = location
+                addresses[id(child_owner)] = address
                 rows.append((child, child_owner))
                 parent_ids.append(row)
         relation = {ancestor.path: {} for ancestor in (*parent.parents, parent)}
@@ -559,9 +566,7 @@ def build_indexes(snapshot, declaration, *, cancel=None):
                     references[namespace].setdefault(value, set()).update(assets)
                     if rule.get("short_names"):
                         references[namespace].setdefault(value.split(".")[0], set()).update(assets)
-    from .semantic import build_semantic_indexes
-    semantic = build_semantic_indexes(snapshot, cancel=cancel)
-    result = GraphIndexes(scopes, contexts, perf_counter() - started, semantic, references)
+    result = GraphIndexes(scopes, contexts, perf_counter() - started, context_addresses=addresses, references=references)
     check_cancel(cancel)
     logger.info("TOPOLOGY2 indexes rebuilt scopes=%s fields=%s rows=%s elapsed_s=%.3f",
                 len(scopes) - 1, sum(len(scope.fields) for scope in scopes.values()),

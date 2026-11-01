@@ -4,19 +4,22 @@ from __future__ import annotations
 from collections import defaultdict
 import hashlib
 import ipaddress
+import json
 
 from .field_references import bind_fields
 from .records import ConfiguredRelation
 
 
-def build_relations(snapshot):
+def build_relations(snapshot, *, owners=None):
     """Resolve exact operands; passive firewall/NAT/aliases are excluded."""
     from .dns_enrichment import fresh_names
     from .discovery_enrichment import fresh_addresses
     from .records import to_mapping
     factory = getattr(type(snapshot), '_FACTORY', None)
     relation_type = factory.classes['ConfiguredRelation'] if factory else ConfiguredRelation
-    providers = [host for host in [*snapshot.hosts.values(), *getattr(snapshot, "monitoring_targets", {}).values()]
+    owner_records = owners
+    providers = [(root, key, host) for root in ('hosts', 'monitoring_targets')
+                 for key, host in getattr(snapshot, root, {}).items()
                  if 'pfsense_config' in getattr(host, 'sources', {})]
     if not providers:
         return {}, {}
@@ -27,7 +30,7 @@ def build_relations(snapshot):
             key = name.casefold().rstrip('.')
             names[key].add(asset)
             branch = 'name' if name == host.name else 'dns_names.' + name if name in host.dns_names else 'aliases'
-            name_proofs[key].add((host.name, branch))
+            name_proofs[key].add((asset, branch))
         addresses = [(host.checkmk_address, 'checkmk_address'),
                      (host.reported_checkmk_address, 'reported_checkmk_address')]
         addresses.extend((address, 'network.discovered_addresses.' + address) for address in fresh_addresses(host))
@@ -44,15 +47,16 @@ def build_relations(snapshot):
                 continue
             address = str(parsed)
             ips[address].add(asset)
-            ip_proofs[address].add((host.name, path))
+            ip_proofs[address].add((asset, path))
     result, origins = {}, {}
-    for host in providers:
+    for root, owner_key, host in providers:
         evidence = host.sources.get('pfsense_config')
         if not evidence:
             continue
         patch = evidence.patch
         prefix = 'sources.pfsense_config.patch.'
         captured_at = evidence.raw.observed_at if evidence.raw else evidence.metadata.observed_at
+        origin_owner = owner_key if root == 'hosts' else f'monitoring_targets:{owner_key}'
 
         def add(relation, path, address, *, name='', port=None, status='',
                 frontend='', condition='', listener_address='', listener_port=None, proofs=(), backend_status='', listener_status='', operand=None):
@@ -73,14 +77,17 @@ def build_relations(snapshot):
                 normalized = endpoint.casefold().rstrip('.')
                 owners = names.get(normalized, set())
                 target_proofs = name_proofs.get(normalized, ())
-            key = hashlib.sha256(f'{host.name}|{relation}|{path}|{address}|{port}|{frontend}|{condition}|{listener_address}|{listener_port}'.encode()).hexdigest()
+            key = hashlib.sha256(json.dumps([root, owner_key, relation, path, address, port, frontend,
+                condition, listener_address, listener_port], ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
             result[key] = bind_fields(relation_type(host.name, relation, path, address,
                 tuple(sorted(owners)), tuple(sorted(snapshot.hosts[a].name for a in owners)),
                 'unique' if len(owners) == 1 else 'ambiguous' if owners else 'unresolved',
                 name, port, status, frontend, condition, listener_address, listener_port,
                 backend_status, listener_status, observed_at=captured_at), operand)
             origins[f'semantic.configured_relations.{key}'] = tuple(dict.fromkeys(
-                ((host.name, path), *((host.name, p) for p in proofs), *sorted(target_proofs))))
+                ((origin_owner, path), *((origin_owner, p) for p in proofs), *sorted(target_proofs))))
+            if owner_records is not None:
+                owner_records[f'semantic.configured_relations.{key}'] = host
 
         for key, service in patch.services.items():
             if service.source != 'pfsense_config':

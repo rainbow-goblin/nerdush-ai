@@ -837,13 +837,18 @@ class Executor:
             return metric.get("value") if isinstance(metric, dict) else getattr(metric, "value", None)
         raise QueryError(f"unsupported_function: {name}")
 
-    def measured(self, expr, frame, group=None):
+    def measured(self, expr, frame, group=None, *, retain_containers=True):
         """Capture operand lineage for one expression without leaking another cell."""
         previous = self.current_reads
         self.current_reads = []
         value = self.evaluate(expr, frame, group)
         reads = list(dict.fromkeys(self.current_reads))
-        self.dependency_reads.update(reads)
+        for node, field_name in reads:
+            declared = self.graph.schema.kinds.get(node.kind, {}).get("fields", {}).get(field_name, {}).get("type", "").removesuffix("?")
+            collection = collection_type(declared)
+            child = collection[1] if collection else declared
+            if retain_containers or child not in self.graph.schema.kinds:
+                self.dependency_reads.add((node, field_name))
         self.current_reads = previous
         return value, reads
 
@@ -1153,7 +1158,8 @@ class Executor:
                     semantics.update(source.semantics)
                 else:
                     before = self.unknown_operands
-                    value, evidence = self.measured(expr, source, group if has_aggregate else None)
+                    value, evidence = self.measured(expr, source, group if has_aggregate else None,
+                                                    retain_containers=materialize_nodes)
                     if has_aggregate and not aggregated(expr):
                         # A grouping value represents every row in its bucket.
                         # Retaining only the representative row's reads would
@@ -1250,7 +1256,9 @@ class Executor:
                     expr, name = clause.data
                     next_frames = []
                     for frame in frames:
-                        values, reads = self.measured(expr, frame)
+                        values, reads = self.measured(expr, frame, retain_containers=False)
+                        if not values:
+                            self.dependency_reads.update(reads)
                         if values is not None:
                             if not isinstance(values, (list, tuple)):
                                 raise QueryError("UNWIND_requires_list")

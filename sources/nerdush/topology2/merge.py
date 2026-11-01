@@ -247,6 +247,7 @@ def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cance
     on a staged snapshot, so active requests retain a coherent older bundle.
     """
     import re
+    from copy import copy
 
     from .indexes import build_indexes, build_reference_indexes, check_cancel
     from .identity import check_assets
@@ -254,12 +255,17 @@ def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cance
 
     check_cancel(cancel)
     declaration = declaration or default_declaration()
+    published, snapshot = snapshot, copy(snapshot)
     compact_storage(snapshot, declaration, cancel=cancel)
     check_assets(snapshot)
+    if not references_only:
+        from .subnets import materialize
+        observed_subnets = materialize(snapshot, declaration, cancel=cancel)
     bundle = None if references_only else build_indexes(snapshot, declaration, cancel=cancel)
     reference_indexes = build_reference_indexes(snapshot, declaration, cancel=cancel) if references_only else None
     namespaces = {name: {} for name in ("by_name", "by_ip", "by_mac", "by_serial")}
     if bundle is not None:
+        bundle.observed_subnets = observed_subnets
         namespaces.update(bundle.references)
     elif reference_indexes is not None:
         namespaces.update(reference_indexes)
@@ -322,6 +328,18 @@ def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cance
         setattr(snapshot, name, index)
     snapshot.by_branch, snapshot.by_reference, snapshot.indexes = branch, references, bundle
     snapshot.ips_by_asset = ips_by_asset
+    if bundle is not None:
+        from .semantic import build_semantic_indexes
+        bundle.semantic = build_semantic_indexes(snapshot, references=namespaces, cancel=cancel)
+    check_cancel(cancel)
+    # Compaction and derived roots belong to the same publication as indexes.
+    # A later failure cannot leave new records paired with the old bundle.
+    roots = {rule['owners'] for rule in declaration.storage_links} | {'hosts', 'subnets'}
+    for name in roots:
+        if name in declaration.kinds['Snapshot']['fields']:
+            setattr(published, name, getattr(snapshot, name))
+    for name in (*namespaces, 'by_branch', 'by_reference', 'indexes', 'ips_by_asset'):
+        setattr(published, name, getattr(snapshot, name))
 
 
 def _branch_paths(node: Any, prefix: str = "", depth: int = 0):

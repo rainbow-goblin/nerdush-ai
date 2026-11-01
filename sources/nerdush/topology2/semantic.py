@@ -152,6 +152,8 @@ class SemanticIndexes:
     # Query-local dependencies into canonical inventory_origins, rebuilt with
     # this generation. These references contain no copied values or new store.
     origins: dict[str, tuple[tuple[str, str], ...]] = field(default_factory=dict)
+    # Canonical owner pointers, not a second identity registry or copied rows.
+    owners: dict[str, Any] = field(default_factory=dict)
 
     def report(self) -> dict[str, int]:
         return {
@@ -167,16 +169,25 @@ class SemanticIndexes:
         }
 
 
-def _host_names(snapshot: Any) -> tuple[dict[str, Any], dict[str, str]]:
+def _host_names(snapshot: Any):
     from .dns_enrichment import fresh_names
     hosts = {str(asset): host for asset, host in _items(_get(snapshot, "hosts", {}))}
+    populations: dict[str, set[str]] = {}
+    for asset, host in hosts.items():
+        populations.setdefault(_text(_get(host, "name")).casefold(), set()).add(asset)
+    # Keep established view keys for unique names. A colliding display name
+    # cannot become a primary key or erase another canonical owner.
+    keys = {asset: name if name and len(populations[name.casefold()]) == 1
+            and "|" not in name and name not in hosts else asset
+            for asset, host in hosts.items() for name in [_text(_get(host, "name"))]}
     candidates: dict[str, set[str]] = {}
-    for host in hosts.values():
+    for asset, host in hosts.items():
         canonical = _text(_get(host, "name"))
-        for value in (canonical, *_values(_get(host, "aliases", ())), *fresh_names(host)):
+        for value in (asset, canonical, *_values(_get(host, "aliases", ())), *fresh_names(host)):
             if _text(value):
-                candidates.setdefault(_text(value).casefold(), set()).add(canonical)
-    return hosts, {key: next(iter(values)) for key, values in candidates.items() if len(values) == 1}
+                candidates.setdefault(_text(value).casefold(), set()).add(keys[asset])
+    return (hosts, {key: next(iter(values)) for key, values in candidates.items() if len(values) == 1},
+            keys, {key for key, values in candidates.items() if len(values) > 1})
 
 
 def _service_name(key: Any, service: Any) -> str:
@@ -185,8 +196,9 @@ def _service_name(key: Any, service: Any) -> str:
 
 
 def _add_storage(target: dict[str, SemanticStorageFact], host: str, kind: str, name: str,
-                 evidence: str, confidence: str = "confirmed", *, record_type=SemanticStorageFact) -> None:
-    key = f"{host}|{kind}|{name}"
+                 evidence: str, confidence: str = "confirmed", *, record_type=SemanticStorageFact,
+                 owner_key=None) -> None:
+    key = f"{owner_key if owner_key is not None else host}|{kind}|{name}"
     previous = target.get(key)
     proofs = tuple(dict.fromkeys((*previous.evidence, evidence))) if previous else (evidence,)
     target[key] = record_type(host, kind, name, confidence, proofs)
@@ -217,7 +229,7 @@ def _placement_rank(confidence: str) -> int:
     return {"recorded": 3, "strong_indirect": 2, "indirect": 1}.get(confidence, 0)
 
 
-def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
+def build_semantic_indexes(snapshot: Any, *, references=None, cancel=None) -> SemanticIndexes:
     """Derive domain facts once from one complete normalized snapshot."""
     from .indexes import check_cancel
 
@@ -230,8 +242,22 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
     storage_type, export_type = record_type(SemanticStorageFact), record_type(SemanticNfsExport)
     placement_type, dependency_type = record_type(SemanticPlacement), record_type(SemanticDependency)
     link_type, subnet_type, view_type = record_type(SemanticLink), record_type(SemanticSubnetAttachment), record_type(SemanticView)
-    hosts, canonical_names = _host_names(snapshot)
-    hosts_by_name = {_text(_get(host, "name")): host for host in hosts.values()}
+    hosts, canonical_names, owner_keys, ambiguous_names = _host_names(snapshot)
+    hosts_by_name = {owner_keys[asset]: host for asset, host in hosts.items()}
+    owners = {}
+
+    def display(key):
+        return _text(_get(hosts_by_name.get(key), "name")) or key
+
+    if references is None:
+        from .class_factory import default_declaration
+        from .indexes import build_reference_indexes
+        references = build_reference_indexes(snapshot, default_declaration())
+    from .identity import lldp_assets
+
+    def peer(neighbor):
+        assets = lldp_assets(neighbor, references or {}, snapshot)
+        return owner_keys[next(iter(assets))] if len(assets) == 1 else ''
     profiles: dict[str, SemanticHost] = {}
     storage_facts: dict[str, SemanticStorageFact] = {}
     mounts: dict[str, SemanticNfsMount] = {}
@@ -252,6 +278,8 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
         """Keep the actual construction operands beside their derived record."""
         path = f"semantic.{collection}.{key}"
         origins[path] = tuple(dict.fromkeys((*origins.get(path, ()), *references)))
+        if references and references[0][0] in hosts_by_name:
+            owners[path] = hosts_by_name[references[0][0]]
         for name, paths in (field_paths or {}).items():
             origins[path + "." + name] = tuple(dict.fromkeys(paths))
 
@@ -259,7 +287,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
         return tuple((host, path) for path in paths)
 
     def add_storage(host, kind, name, evidence, source_path):
-        _add_storage(storage_facts, host, kind, name, evidence, record_type=storage_type)
+        _add_storage(storage_facts, display(host), kind, name, evidence, record_type=storage_type, owner_key=host)
         retain("storage", f"{host}|{kind}|{name}", local_paths(host, source_path))
     for _key, subnet in _items(_get(snapshot, "subnets", {})):
         try:
@@ -269,15 +297,17 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
 
     def add_link(local_host: str, local_port: str, neighbor: Any, evidence: str, source_paths):
         reported = _text(_get(neighbor, "reported_system") or _get(neighbor, "system"))
-        remote = canonical_names.get(_text(_get(neighbor, "system") or reported).casefold(), "")
+        remote = peer(neighbor)
         remote_port = _text(_get(neighbor, "port"))
         management = _text(_get(neighbor, "management_address") or _get(neighbor, "reported_management_address"))
         key = "|".join((local_host, local_port, reported, remote_port, management))
         previous = links.get(key)
         proofs = tuple(dict.fromkeys((*previous.evidence, evidence))) if previous else (evidence,)
-        links[key] = link_type(local_host, local_port, remote, reported, remote_port,
+        links[key] = link_type(display(local_host), local_port, display(remote), reported, remote_port,
                                   management, bool(remote), proofs)
         retain("links", key, source_paths)
+        if remote in hosts_by_name:
+            owners[f"semantic.links.{key}.remote_host"] = hosts_by_name[remote]
 
     def add_placement(guest: str, hypervisor: str, provider: str, confidence: str, evidence: str, source_paths):
         if not guest or not hypervisor or guest == hypervisor:
@@ -287,12 +317,16 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
         proofs = tuple(dict.fromkeys((*previous.evidence, evidence))) if previous else (evidence,)
         selected_confidence = confidence if previous is None or _placement_rank(confidence) > _placement_rank(previous.confidence) else previous.confidence
         selected_provider = provider or (previous.provider if previous else "")
-        placements[key] = placement_type(guest, hypervisor, selected_provider, selected_confidence, proofs)
+        placements[key] = placement_type(display(guest), display(hypervisor), selected_provider, selected_confidence, proofs)
         retain("placements", key, source_paths)
+        if guest in hosts_by_name:
+            owners[f"semantic.placements.{key}"] = hosts_by_name[guest]
+        if hypervisor in hosts_by_name:
+            owners[f"semantic.placements.{key}.hypervisor"] = hosts_by_name[hypervisor]
 
     for asset, host in hosts.items():
         check_cancel(cancel)
-        name = _text(_get(host, "name"))
+        name = owner_keys[asset]
         hardware = _get(host, "hardware")
         server = _get(hardware, "server")
         chassis = _get(hardware, "chassis")
@@ -314,7 +348,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 counts[component_class] += 1
             pci = _text(_get(gpu, "pci_address")) or _text(key)
             gpus[f"{name}|{pci}"] = bind_fields(gpu_type(
-                host=name, pci_address=pci, vendor=_text(_get(gpu, "vendor")),
+                host=display(name), pci_address=pci, vendor=_text(_get(gpu, "vendor")),
                 model=_text(_get(gpu, "model")), component_class=component_class,
                 memory_bytes=_get(gpu, "memory_bytes"), driver_version=_text(_get(gpu, "driver_version")),
                 cuda_version=_text(_get(gpu, "cuda_version"))), gpu)
@@ -331,7 +365,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
         groups = _unique_texts(_get(host, 'checkmk_groups', ()))
         parents = _unique_texts(_get(host, 'checkmk_parents', ()))
         profiles[name] = bind_fields(profile_type(
-            asset=asset, host=name, aliases=aliases, platform=_text(_get(host, "platform")),
+            asset=asset, host=display(name), aliases=aliases, platform=_text(_get(host, "platform")),
             machine_type=_text(_get(host, "machine_type")), device_type=_text(_get(host, "device_type")),
             checkmk_address=_text(_get(host, "checkmk_address")), checkmk_groups=groups,
             checkmk_parents=parents, criticality=_text(_get(host, "criticality")),
@@ -376,6 +410,8 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             os_index.setdefault(os_name.casefold(), set()).add(name)
 
         for parent in _values(_get(host, "checkmk_parents", ())):
+            if _text(parent).casefold() in ambiguous_names:
+                continue
             parent_name = canonical_names.get(_text(parent).casefold(), _text(parent))
             if parent_name:
                 direct_children.setdefault(parent_name, set()).add(name)
@@ -394,12 +430,12 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 except ValueError:
                     continue
                 key = f"{name}|{interface_name}|{address}"
-                subnet_attachments[key] = subnet_type(name, _text(address), cidr,
+                subnet_attachments[key] = subnet_type(display(name), _text(address), cidr,
                     "interface_address_prefix", interface_name)
                 retain("subnets", key, local_paths(name, f"network.interfaces.{interface_key}.addresses.{address}.prefix"))
 
         hosted = _get(host, "hosted_on")
-        if hosted is not None:
+        if hosted is not None and _text(_get(hosted, "host")).casefold() not in ambiguous_names:
             hypervisor = canonical_names.get(_text(_get(hosted, "host")).casefold(), _text(_get(hosted, "host")))
             add_placement(name, hypervisor, _text(_get(hosted, "provider")), "recorded", "hosted_on", local_paths(name, "hosted_on"))
         for parent in _values(_get(host, "checkmk_parents", ())):
@@ -422,7 +458,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 continue
             source = _text(_get(mount, "source"))
             authority, source_path, authority_type = parse_nfs_source(source, _get(mount, "source_path"))
-            fact = bind_fields(mount_type(name, _text(mount_name), source, authority, authority_type,
+            fact = bind_fields(mount_type(display(name), _text(mount_name), source, authority, authority_type,
                                           source_path, _text(_get(mount, "source_host"))), mount)
             mounts[f"{name}|{mount_name}"] = fact
             base = f"storage.mounts.{mount_name}"
@@ -443,7 +479,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             clients = _unique_texts([_get(client, "client") for client in _values(_get(export, "clients", []))])
             method = _get(export, "read_method")
             proof = "advertised:showmount" if method == "showmount" else "configuration:exportfs"
-            exports[key] = export_type(name, path, (proof,), allowed_clients=clients or None, read_method=method)
+            exports[key] = export_type(display(name), path, (proof,), allowed_clients=clients or None, read_method=method)
             retain("nfs_exports", key, local_paths(name, f"storage.exports.{export_key}"), {
                 "allowed_clients": local_paths(name, f"storage.exports.{export_key}.clients"),
                 "path": local_paths(name, f"storage.exports.{export_key}.path"),
@@ -460,7 +496,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 previous = exports.get(key)
                 evidence = f"service:{description}"
                 proofs = tuple(dict.fromkeys((*previous.evidence, evidence))) if previous else (evidence,)
-                exports[key] = export_type(name, path, proofs, allowed_clients=previous.allowed_clients if previous else None,
+                exports[key] = export_type(display(name), path, proofs, allowed_clients=previous.allowed_clients if previous else None,
                                           read_method=previous.read_method if previous else None)
                 retain("nfs_exports", key, local_paths(name, f"services.{service_key}"))
                 exporters_by_path.setdefault(path, set()).add(name)
@@ -475,7 +511,8 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 pool = description[len("zpool status"):].strip() or (next(iter(structured_zfs)) if len(structured_zfs) == 1 else "unknown")
                 add_storage(name, "zfs", pool, f"service:{description}", f"services.{service_key}")
                 service_zfs = True
-        if service_zfs and not any(row.host == name and row.kind == "zfs" for row in storage_facts.values()):
+        if service_zfs and not any(owners.get(f"semantic.storage.{key}") is host and row.kind == "zfs"
+                                   for key, row in storage_facts.items()):
             add_storage(name, "zfs", "unknown", "service:zfs", "services")
 
         for branch_name in ("ports",):
@@ -484,24 +521,24 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                     source_paths = local_paths(name, f"hardware.{branch_name}.{local_port}.lldp_neighbors",
                                                f"hardware.{branch_name}.{local_port}.lldp_neighbor")
                     add_link(name, _text(local_port), neighbor, f"hardware.{branch_name}:{local_port}", source_paths)
-                    peer = canonical_names.get(_text(_get(neighbor, "system") or _get(neighbor, "reported_system")).casefold())
+                    peer_name = peer(neighbor)
                     remote_port = _text(_get(neighbor, "port"))
-                    if re.fullmatch(r"(?:tap\d+i\d+|vnet\d+)", _text(local_port), re.IGNORECASE) and peer:
-                        add_placement(peer, name, "lldp", "strong_indirect", f"lldp:{name}/{local_port}", source_paths)
-                    elif re.fullmatch(r"(?:tap\d+i\d+|vnet\d+)", remote_port, re.IGNORECASE) and peer:
-                        add_placement(name, peer, "lldp", "strong_indirect", f"lldp:{peer}/{remote_port}", source_paths)
+                    if re.fullmatch(r"(?:tap\d+i\d+|vnet\d+)", _text(local_port), re.IGNORECASE) and peer_name:
+                        add_placement(peer_name, name, "lldp", "strong_indirect", f"lldp:{name}/{local_port}", source_paths)
+                    elif re.fullmatch(r"(?:tap\d+i\d+|vnet\d+)", remote_port, re.IGNORECASE) and peer_name:
+                        add_placement(name, peer_name, "lldp", "strong_indirect", f"lldp:{peer_name}/{remote_port}", source_paths)
         network = _get(host, "network")
         for local_port, interface in _items(_get(network, "interfaces", {})):
             for neighbor in _neighbors(interface):
                 source_paths = local_paths(name, f"network.interfaces.{local_port}.lldp_neighbors",
                                            f"network.interfaces.{local_port}.lldp_neighbor")
                 add_link(name, _text(local_port), neighbor, f"network.interfaces:{local_port}", source_paths)
-                peer = canonical_names.get(_text(_get(neighbor, "system") or _get(neighbor, "reported_system")).casefold())
+                peer_name = peer(neighbor)
                 remote_port = _text(_get(neighbor, "port"))
-                if re.fullmatch(r"(?:tap\d+i\d+|vnet\d+)", _text(local_port), re.IGNORECASE) and peer:
-                    add_placement(peer, name, "lldp", "strong_indirect", f"lldp:{name}/{local_port}", source_paths)
-                elif re.fullmatch(r"(?:tap\d+i\d+|vnet\d+)", remote_port, re.IGNORECASE) and peer:
-                    add_placement(name, peer, "lldp", "strong_indirect", f"lldp:{peer}/{remote_port}", source_paths)
+                if re.fullmatch(r"(?:tap\d+i\d+|vnet\d+)", _text(local_port), re.IGNORECASE) and peer_name:
+                    add_placement(peer_name, name, "lldp", "strong_indirect", f"lldp:{name}/{local_port}", source_paths)
+                elif re.fullmatch(r"(?:tap\d+i\d+|vnet\d+)", remote_port, re.IGNORECASE) and peer_name:
+                    add_placement(name, peer_name, "lldp", "strong_indirect", f"lldp:{peer_name}/{remote_port}", source_paths)
 
         address = _text(_get(host, "checkmk_address"))
         try:
@@ -512,7 +549,7 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
             matches = [network for network in subnets if parsed_address in network]
             if matches:
                 selected = max(matches, key=lambda network: network.prefixlen)
-                subnet_attachments[name] = subnet_type(name, address, str(selected), "checkmk_address")
+                subnet_attachments[name] = subnet_type(display(name), address, str(selected), "checkmk_address")
                 retain("subnets", name, local_paths(name, "checkmk_address"))
 
     dependencies: dict[str, SemanticDependency] = {}
@@ -531,27 +568,40 @@ def build_semantic_indexes(snapshot: Any, *, cancel=None) -> SemanticIndexes:
                 queue.append((child, (*path, child)))
         descendants[root] = tuple(sorted(best))
         for dependent, path in best.items():
-            dependencies[f"{root}|{dependent}"] = dependency_type(root, dependent, len(path) - 1, path)
+            dependencies[f"{root}|{dependent}"] = dependency_type(display(root), display(dependent), len(path) - 1,
+                                                                  tuple(display(item) for item in path))
             retain("dependencies", f"{root}|{dependent}", tuple((child, "checkmk_parents") for child in path[1:]))
+            if root in hosts_by_name:
+                owners[f"semantic.dependencies.{root}|{dependent}"] = hosts_by_name[root]
+            if dependent in hosts_by_name:
+                owners[f"semantic.dependencies.{root}|{dependent}.dependent"] = hosts_by_name[dependent]
+
+    def owner_key(path, fallback):
+        record = owners.get(path)
+        return owner_keys.get(_get(record, "asset"), fallback)
 
     placements_by_guest: dict[str, set[str]] = {}
-    for placement in placements.values():
-        placements_by_guest.setdefault(placement.guest, set()).add(placement.hypervisor)
+    for key, placement in placements.items():
+        path = f"semantic.placements.{key}"
+        placements_by_guest.setdefault(owner_key(path, placement.guest), set()).add(
+            owner_key(path + ".hypervisor", placement.hypervisor))
     links_by_host: dict[str, set[str]] = {}
     for key, link in links.items():
-        links_by_host.setdefault(link.local_host, set()).add(key)
+        path = f"semantic.links.{key}"
+        links_by_host.setdefault(owner_key(path, link.local_host), set()).add(key)
         if link.remote_host:
-            links_by_host.setdefault(link.remote_host, set()).add(key)
-    zfs_hosts = {fact.host for fact in storage_facts.values() if fact.kind == "zfs"}
-    md_hosts = {fact.host for fact in storage_facts.values() if fact.kind == "mdraid"}
+            links_by_host.setdefault(owner_key(path + ".remote_host", link.remote_host), set()).add(key)
+    zfs_hosts = {owner_key(f"semantic.storage.{key}", fact.host) for key, fact in storage_facts.items() if fact.kind == "zfs"}
+    md_hosts = {owner_key(f"semantic.storage.{key}", fact.host) for key, fact in storage_facts.items() if fact.kind == "mdraid"}
     from .configuration_relations import build_relations
-    configured_relations, configured_origins = build_relations(snapshot)
+    configured_relations, configured_origins = build_relations(snapshot, owners=owners)
     origins.update(configured_origins)
     view = view_type(profiles, storage_facts, mounts, exports, gpus, placements, dependencies,
                         links, subnet_attachments, configured_relations=configured_relations)
     return SemanticIndexes(
         view=view,
         origins=origins,
+        owners=owners,
         hosts_by_vendor={key: tuple(sorted(value)) for key, value in vendor_index.items()},
         hosts_by_os={key: tuple(sorted(value)) for key, value in os_index.items()},
         nfs_clients_by_authority={key: tuple(sorted(value)) for key, value in clients_by_authority.items()},

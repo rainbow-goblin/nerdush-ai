@@ -719,8 +719,11 @@ class CypherRequest:
         producers.update(spec.get("source") for spec in self.schema.kinds.values())
         known = set(catalogue.queries) | producers
         operands = []
+        from nerdush.topology2.source_views import owner_key
+        owner_names = {owner_key(snapshot, host): host.name for host in populations}
         for node, field in executor.dependency_reads:
-            operands.extend(self.view.canonical_origins(node, field))
+            operands.extend((owner_names.get(owner, owner), path)
+                            for owner, path in self.view.canonical_origins(node, field))
         result = []
         for source, failure in failures.items():
             role, _, owner = source.partition(":")
@@ -774,20 +777,36 @@ class CypherRequest:
             observations["groups"].update(deepcopy(item.get("observations", {}).get("groups", {})))
         origins = {}
         if self.resident:
-            for (host, branch), entries in getattr(self.resident.snapshot, "inventory_origins", {}).items():
+            snapshot = self.resident.snapshot
+            staged = (snapshot._inventory_origins or {}) if hasattr(snapshot, "_inventory_origins") else getattr(snapshot, "inventory_origins", {})
+            for (host, branch), entries in staged.items():
                 for leaf, origin in entries.items():
                     origins.setdefault(host, {})[f"{branch}.{leaf}".strip(".")] = origin
             # A source contribution has its own observations. Querying it must
             # not inherit the preferred canonical value's source or timestamp.
-            from nerdush.topology2.source_views import origins_mapping
-            for host in self.resident.snapshot.hosts.values():
+            from nerdush.topology2.source_views import origins_mapping, owner_key
+            populations = [*snapshot.hosts.values(), *getattr(snapshot, 'monitoring_targets', {}).values()]
+            name_counts = {}
+            for host in populations:
+                name_counts[host.name] = name_counts.get(host.name, 0) + 1
+            for host in populations:
+                key = owner_key(snapshot, host)
+                # Staging fixtures may still supply the compatibility table.
+                # Published records retain their own source-owned resolution.
+                selected = dict(origins.get(host.name, {})) if name_counts[host.name] == 1 else {}
+                for branch, record in getattr(getattr(host, 'resolution', None), 'branches', {}).items():
+                    selected.update({f"{'' if branch == '$host' else branch}.{leaf}".strip('.'): origin
+                                     for leaf, origin in origins_mapping(record.origins).items()})
+                origins[key] = selected
                 for source, evidence in getattr(host, "sources", {}).items():
                     for branch, coverage in evidence.coverage.items():
                         base = f"sources.{source}.patch"
                         if branch != "$host":
                             base += "." + branch
                         for leaf, origin in origins_mapping(coverage.origins).items():
-                            origins.setdefault(host.name, {})[f"{base}.{leaf}".strip(".")] = origin
+                            selected[f"{base}.{leaf}".strip(".")] = origin
+                if name_counts[host.name] == 1:
+                    origins[host.name] = selected
         static_cells = {}
         selection_ids = [reference for item in self.inputs
                          for reference in item.get("observations", {}).get("selection", {}).get("evidence_ids", [])]

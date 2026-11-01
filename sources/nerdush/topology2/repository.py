@@ -320,14 +320,16 @@ class Topology2Repository:
         indexes = self.snapshot.indexes
         if indexes is None or indexes.semantic is None:
             return ()
-        return indexes.semantic.descendants_by_parent.get(parent, ())
+        key = indexes.semantic.aliases.get(parent.strip().casefold(), parent)
+        return indexes.semantic.descendants_by_parent.get(key, ())
 
     def placements(self, guest: str) -> tuple[str, ...]:
         """Return explicit or evidence-backed hypervisor candidates for a guest."""
         indexes = self.snapshot.indexes
         if indexes is None or indexes.semantic is None:
             return ()
-        return indexes.semantic.placements_by_guest.get(guest, ())
+        key = indexes.semantic.aliases.get(guest.strip().casefold(), guest)
+        return indexes.semantic.placements_by_guest.get(key, ())
 
     def semantic_host(self, reference: str):
         """Resolve one exact canonical name or alias to its semantic host profile."""
@@ -342,7 +344,8 @@ class Topology2Repository:
         indexes = self.snapshot.indexes
         if indexes is None or indexes.semantic is None:
             return ()
-        keys = indexes.semantic.links_by_host.get(host, ())
+        canonical = indexes.semantic.aliases.get(host.strip().casefold(), host)
+        keys = indexes.semantic.links_by_host.get(canonical, ())
         return tuple(indexes.semantic.view.links[key] for key in keys)
 
     def subnet(self, host: str):
@@ -350,7 +353,8 @@ class Topology2Repository:
         indexes = self.snapshot.indexes
         if indexes is None or indexes.semantic is None:
             return None
-        return indexes.semantic.view.subnets.get(host)
+        key = indexes.semantic.aliases.get(host.strip().casefold(), host)
+        return indexes.semantic.view.subnets.get(key)
 
     async def find_host_references(self, text: str) -> dict[str, Any]:
         """Provide exact source spans to NLP without another identity repository."""

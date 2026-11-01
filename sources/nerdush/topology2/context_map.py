@@ -31,6 +31,8 @@ def overview(resident) -> dict:
         from .semantic import build_semantic_indexes
         semantic = build_semantic_indexes(snapshot)
     view = semantic.view
+    from .source_views import owner_key
+
     addresses = defaultdict(set)
     for address, assets in snapshot.by_ip.items():
         try:
@@ -40,14 +42,33 @@ def overview(resident) -> dict:
         if parsed.version == 4 and not (parsed.is_unspecified or parsed.is_loopback):
             for asset in assets:
                 addresses[asset].add(str(parsed))
-    mounts = defaultdict(set)
-    for mount in view.nfs_mounts.values():
+    host_table = _table("asset host aliases platform machine_type device_type primary_address ipv4_addresses checkmk_parents", [
+        [asset, host.name, sorted(host.aliases), host.platform, host.machine_type,
+         host.device_type, host.checkmk_address or host.reported_checkmk_address,
+         sorted(addresses[asset]), sorted(host.checkmk_parents)]
+        for asset, host in snapshot.hosts.items()])
+    target_table = _table("name address key", [
+        [target.name, target.reported_checkmk_address, key]
+        for key, target in snapshot.monitoring_targets.items()])
+    owner_rows = {row[0]: f"h:{i}" for i, row in enumerate(host_table["rows"])}
+    owner_rows.update({f"monitoring_targets:{row[2]}": f"m:{i}" for i, row in enumerate(target_table["rows"])})
+
+    def owner(collection, key, field=""):
+        path = f"semantic.{collection}.{key}" + ("." + field if field else "")
+        return owner_rows.get(owner_key(snapshot, semantic.owners.get(path)))
+
+    def members(records):
+        pairs = sorted(((name, key) for key, name in records.items()), key=lambda pair: (pair[0], pair[1] or ""))
+        return [[name for name, _ in pairs], [key for _, key in pairs]]
+
+    mounts = defaultdict(dict)
+    for item_key, mount in view.nfs_mounts.items():
         key = (mount.source, mount.authority, mount.authority_type, mount.source_path, mount.source_host, mount.mount)
-        mounts[key].add(mount.host)
-    subnets = defaultdict(set)
-    for item in view.subnets.values():
+        mounts[key][owner("nfs_mounts", item_key)] = mount.host
+    subnets = defaultdict(dict)
+    for key, item in view.subnets.items():
         if ":" not in item.address:
-            subnets[item.cidr, item.source].add(item.host)
+            subnets[item.cidr, item.source][owner("subnets", key)] = item.host
     sources = []
     profiles = {}
     observed_times = set()
@@ -60,7 +81,7 @@ def overview(resident) -> dict:
             profiles[profile] = coverage
             observed_times.update(value for value in (metadata.observed_at, metadata.attempted_at) if value)
             sources.append([host.name, name, metadata.state, metadata.observed_at,
-                            metadata.attempted_at, profile])
+                            metadata.attempted_at, profile, owner_rows.get(owner_key(snapshot, host))])
     observed_times.update(item.observed_at for item in view.configured_relations.values() if item.observed_at)
     times = sorted(observed_times)
     time_index = {value: index for index, value in enumerate(times)}
@@ -76,32 +97,39 @@ def overview(resident) -> dict:
             "scope": "Published static observations; not current monitoring state.",
             "limitations": "Intentionally incomplete navigation map. Null/empty values mean unknown; absence is not proof of absence. LLDP resolution identifies a reported peer, not a verified physical link. Query details and freshness through query_infrastructure.",
             "source_failures": dict(snapshot.source_failures),
-            "indexed_fields": "observed_at_index/attempted_at_index refer to observation_times; coverage_profile refers to coverage_profiles. These are zero-based indexes. Null means unknown, never the collection time.",
+            "indexed_fields": "observed_at_index/attempted_at_index refer to observation_times; coverage_profile refers to coverage_profiles. Owner values h:N/m:N refer to row N of hosts/monitoring_targets in this map only, not entity references. Member names and owners have corresponding positions. All row indexes are zero-based. Null means unknown, never the collection time.",
         },
         "observation_times": times,
         "coverage_profiles": [profiles[key] for key in profile_keys],
-        "hosts": _table("asset host aliases platform machine_type device_type primary_address ipv4_addresses checkmk_parents", [
-            [asset, host.name, sorted(host.aliases), host.platform, host.machine_type,
-             host.device_type, host.checkmk_address or host.reported_checkmk_address,
-             sorted(addresses[asset]), sorted(host.checkmk_parents)]
-            for asset, host in snapshot.hosts.items()]),
-        "monitoring_targets": _table("name address", [
-            [target.name, target.reported_checkmk_address] for target in snapshot.monitoring_targets.values()]),
-        "placements": _table("guest hypervisor provider confidence", [
-            [item.guest, item.hypervisor, item.provider, item.confidence]
-            for item in view.placements.values()]),
-        "lldp_observations": _table("local_host local_port remote_host reported_system remote_port management_address identity_resolved", [
+        "hosts": host_table,
+        "identity_scopes": _table("path kind records distinct_references", [
+            [path, indexes.scopes[path].kind, len(entries), len({ref.token for ref in entries})]
+            for path in sorted({path for path, _ in indexes.entities.by_address})
+            for entries in [[ref for (scope, _), ref in indexes.entities.by_address.items() if scope == path]]
+        ] if indexes is not None and indexes.entities is not None else []),
+        "monitoring_targets": target_table,
+        "placements": _table("guest hypervisor provider confidence guest_owner hypervisor_owner", [
+            [item.guest, item.hypervisor, item.provider, item.confidence,
+             owner("placements", key), owner("placements", key, "hypervisor")]
+            for key, item in view.placements.items()]),
+        "lldp_observations": _table("local_host local_port remote_host reported_system remote_port management_address identity_resolved local_owner remote_owner", [
             [item.local_host, item.local_port, item.remote_host, item.reported_system,
-             item.remote_port, item.management_address, item.resolved]
-            for item in view.links.values()]),
-        "nfs_mounts": _table("reported_source authority authority_type remote_path resolved_host local_mount clients", [
-            [*key, sorted(clients)] for key, clients in mounts.items()]),
-        "nfs_exports": _table("host path", [[item.host, item.path] for item in view.nfs_exports.values()]),
-        "subnet_memberships": _table("cidr source hosts", [[cidr, source, sorted(hosts)]
+             item.remote_port, item.management_address, item.resolved,
+             owner("links", key), owner("links", key, "remote_host")]
+            for key, item in view.links.items()]),
+        "nfs_mounts": _table("reported_source authority authority_type remote_path resolved_host local_mount clients client_owners", [
+            [*key, *members(clients)]
+            for key, clients in mounts.items()]),
+        "nfs_exports": _table("host path owner", [
+            [item.host, item.path, owner("nfs_exports", key)] for key, item in view.nfs_exports.items()]),
+        "subnet_memberships": _table("cidr source hosts host_owners", [
+            [cidr, source, *members(hosts)]
             for (cidr, source), hosts in subnets.items()]),
-        "configured_dependencies": _table("provider relation address target_hosts binding name port observed_at_index", [
-            [item.provider, item.relation, item.address, list(item.target_hosts),
-             item.binding, item.name, item.port, time_index.get(item.observed_at)]
-            for item in view.configured_relations.values() if item.relation != "dns_record"]),
-        "source_coverage": _table("host source acquisition_state observed_at_index attempted_at_index coverage_profile", sources),
+        "configured_dependencies": _table("provider relation address target_hosts binding name port observed_at_index provider_owner target_owners", [
+            [item.provider, item.relation, item.address, [snapshot.hosts[asset].name for asset in assets],
+             item.binding, item.name, item.port, time_index.get(item.observed_at),
+             owner("configured_relations", key), [owner_rows.get(asset) for asset in assets]]
+            for key, item in view.configured_relations.items() if item.relation != "dns_record"
+            for assets in [sorted(item.target_assets, key=lambda asset: (snapshot.hosts[asset].name, asset))]]),
+        "source_coverage": _table("host source acquisition_state observed_at_index attempted_at_index coverage_profile owner", sources),
     }
