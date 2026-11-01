@@ -10,8 +10,11 @@ from nerdush.presentation.answer import render_answer
 from nerdush.presentation.profiles import DisplayCatalog
 from nerdush.telegram.paging import PendingReply
 from nerdush.topology2.cypher_graph import GraphSchema
+from nerdush.topology2.merge import reindex
+from nerdush.topology2.records import Port
 from nerdush.topology2.query_common import QueryError
 from test_agent_service import profile_runtime
+from test_final_selections import PlanModel, query_action
 
 ROOT=Path(__file__).parents[1]
 
@@ -19,6 +22,68 @@ ROOT=Path(__file__).parents[1]
 @pytest.fixture
 def runtime(monkeypatch):
     return profile_runtime.__wrapped__(monkeypatch)
+
+
+async def test_bad_fact_ref_preserves_the_last_valid_record_profile_after_failed_repairs(runtime):
+    agent, _, _, graph = runtime
+    reindex(graph.repository.snapshot, generation='g1')
+    valid = {'profile': 'custom', 'reason': 'Exact resolver status and optional fields.',
+             'columns': [{'key': key, 'label': key} for key in ['status', 'canonical_name', 'entity_kind']],
+             'row_keys': ['status']}
+    invalid = {**valid, 'columns': [{'key': 'row', 'label': 'Resolver record'}], 'row_keys': ['row']}
+    def answer(profile):
+        return {'name': 'answer', 'args': {
+            'content': {'facts': [{'result_ref': 'topology2:' + 'a' * 26,
+                                  'key': 'rows.0.row.generation', 'label': 'Generation'}]},
+            'presentation': {'kind': 'table', 'result_refs': ['@result'],
+                             'result_profiles': {'@result': profile}, 'delivery': 'all'}}}
+    model = PlanModel(actions=[query_action(
+        'CALL topology.resolveIdentity({name:"absent-for-record-regression"},{kind:"Host"}) '
+        'YIELD row RETURN row'), answer(valid), answer(invalid), answer(invalid)])
+    agent.models.instance = model
+    agent._agents.clear()
+    result = await agent.respond('telegram:1:2:record-repair', 'Show the absent Host resolver status',
+                                 request_id='record-repair')
+    assert 'not_found' in result and 'Generation: value unavailable.' in result
+    assert result.tables and len(result.result_refs) == 1
+    assert 'topology2:' + 'a' * 26 not in result.result_refs
+    assert 'topology2:' + 'a' * 26 not in result
+    assert result.presentation['result_profiles'][result.result_refs[0]]['columns'][0]['key'] == 'status'
+    assert agent.request_timings.thread_summary('telegram:1:2:record-repair')[
+        'last_answer_contract']['completion_status'] == 'partial'
+    assert not graph.results
+
+
+@pytest.mark.parametrize('selector,status', [
+    ('entity:v1:not-a-valid-token', 'invalid'), ('eno1', 'ambiguous'),
+])
+async def test_negative_resolver_records_render_status_and_all_candidates(runtime, selector, status):
+    agent, _, _, graph = runtime
+    for host in graph.repository.snapshot.hosts.values():
+        host.hardware.ports = {'eno1': Port(name='eno1')}
+    reindex(graph.repository.snapshot, generation='g1')
+    result = await agent.infrastructure_service.query(
+        'CALL topology.resolveIdentity($selector,{kind:"Port"}) YIELD row RETURN row',
+        parameters={'selector': selector}, scope='profiles')
+    original = deepcopy(graph.result(result['result_ref'], scope='profiles'))
+    draft = agent.standard.answer_model.model_validate({'presentation': {
+        'kind': 'table', 'result_refs': [result['result_ref']], 'result_profiles': {result['result_ref']: {
+            'profile': 'custom', 'reason': 'Complete negative resolver record.',
+            'columns': [{'key': key, 'label': key, **({'format': 'records'} if key == 'candidates' else {})}
+                        for key in ['status', 'error', 'candidates']],
+            'row_keys': ['status']}}}})
+    draft = await agent.infrastructure_service.finalize_answer(draft, scope='profiles')
+    answer = render(agent, graph, draft)
+    assert status in answer and answer.tables[0].rows == 1
+    assert graph.result(result['result_ref'], scope='profiles') == original
+    candidates = original['rows'][0]['row'].get('candidates', [])
+    assert len(candidates) == (3 if status == 'ambiguous' else 0)
+    assert all(candidate['reference'] not in answer for candidate in candidates)
+    if candidates:
+        pending = PendingReply.parse(answer, chunk_size=4000, page_rows=10, width_chars=72)
+        children = [table for unit in pending.units for table in unit.nested_tables
+                    if 'canonical name' in table.headers]
+        assert sum(len(table.rows) for table in children) == len(candidates)
 
 
 def draft_for(agent, graph, rows, profile, bindings, *, requested=(), members=None, purpose="overview", **result):
@@ -219,16 +284,24 @@ async def test_record_wrapper_requires_scalar_projection_before_delivery(runtime
 
 
 @pytest.mark.asyncio
-async def test_mixed_wrapper_and_record_profile_is_rejected_before_delivery(runtime):
+@pytest.mark.parametrize('extra', [
+    {'columns': [{'key': 'row', 'label': 'Resolution'}, {'key': 'status', 'label': 'Status'}]},
+    {'columns': [{'key': 'status', 'label': 'Status'}], 'row_keys': ['row']},
+    {'columns': [{'key': 'row', 'label': 'Resolution'}], 'requested_fields': ['status']},
+])
+async def test_mixed_wrapper_and_record_profile_is_rejected_before_delivery(runtime, extra):
     agent,_,_,graph=runtime
     ref=graph.retain_report({'rows':[{'row':{'status':'verified'}}], 'columns':['row'],
         'column_semantics':{'row':{'record_fields':{'status':{'field':'status'}}}}},
         scope='profiles')['result_ref']
     draft=agent.standard.answer_model.model_validate({'presentation':{'result_refs':[ref],
-        'result_profiles':{ref:{'profile':'custom','reason':'Invalid mixed views','columns':[
-            {'key':'row','label':'Resolution'},{'key':'status','label':'Status'}]}}}})
-    with pytest.raises(QueryError,match='unknown_custom_profile_column'):
+        'result_profiles':{ref:{'profile':'custom','reason':'Invalid mixed views',**extra}}}})
+    with pytest.raises(QueryError,match='profile_mixed_record_views') as error:
         await agent.infrastructure_service.finalize_answer(draft,scope='profiles')
+    import json
+    diagnostic=json.loads(str(error.value).split(':',1)[1])
+    assert diagnostic['wrapper_columns']==['row'] and diagnostic['record_path']=='row'
+    assert diagnostic['record_columns']==['status']
 
 
 @pytest.mark.asyncio

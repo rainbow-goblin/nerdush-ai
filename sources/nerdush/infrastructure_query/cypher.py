@@ -433,7 +433,16 @@ class CypherRequest:
         else:
             root_columns = columns
         label = f"ProcedureRow{len(self.prepared)}"
-        inferred = row_schema(rows, root_columns, self.budget, prefix=label)
+        record_metadata = result.get("column_semantics", {})
+        if clause.data[0] == "infrastructure.collection":
+            record_metadata = {}
+            for column, metadata in result.get("column_semantics", {}).items():
+                target, parts = record_metadata, column.split('.')
+                for part in parts[:-1]:
+                    target = target.setdefault(part, {}).setdefault("record_fields", {})
+                target[parts[-1]] = metadata
+        inferred = row_schema(rows, root_columns, self.budget, prefix=label,
+                              column_semantics=record_metadata)
         from nerdush.topology2.retained_values import bind_shape_types
         bind_shape_types(inferred.kinds, label, result.get("graph_value_schema", {}), self.schema.kinds)
         trusted = bool(result.get("source_backed", result.get("source_attempts")))
@@ -569,7 +578,7 @@ class CypherRequest:
 
     def calculate(self):
         """Compute away from the event loop so progress/cancellation remain responsive."""
-        executor = Executor(self.view, self.parameters, self.prepared)
+        executor = Executor(self.view, self.parameters, self.prepared, reference_sources=self.inputs)
         output = Validator(self.schema, self.parameters, self.descriptors).validate(self.query)
         frames = executor.run(self.query)
         result = executor.result(frames)

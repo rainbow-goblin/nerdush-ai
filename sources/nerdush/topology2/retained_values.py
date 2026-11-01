@@ -20,14 +20,14 @@ def node_identity(value, view):
     return (references[0], bundle.identity_generation) if len(references) == 1 else None
 
 
-def value_references(value, view, path=(), depth=0):
+def value_references(value, view, path=(), depth=0, *, reference_sources=()):
     """Sidecar paths leave existing serialized Node shapes and UIDs unchanged."""
     view.budget.check()
     if depth > view.budget.limits.max_depth:
         raise QueryError("result_depth_limit")
     if isinstance(value, Node):
         if value.projection:
-            yield from value_references(value.value, view, path, depth + 1)
+            yield from value_references(value.value, view, path, depth + 1, reference_sources=reference_sources)
         elif (identity := node_identity(value, view)) is not None:
             entry = {"path": list(path), "reference": identity[0], "generation": identity[1]}
             if value.kind == "Host":
@@ -36,12 +36,44 @@ def value_references(value, view, path=(), depth=0):
                 if evidence:
                     entry["locators"] = evidence
             yield entry
+    elif isinstance(value, str) and value.startswith("entity:v1:"):
+        # Scalar refs can occur inside collected maps/lists. Recognize only
+        # exact source tokens: never reconstruct an identity from display data.
+        generation, locators = None, {}
+        for source in reference_sources:
+            if value in source.get("entity_references", {}):
+                generation = source["entity_references"][value]
+                locators = source.get("entity_locators", {}).get(value, {})
+        bundle = getattr(view.snapshot, "indexes", None)
+        index = bundle.entities if bundle is not None else None
+        addresses = index.references.get(value, ()) if index is not None else ()
+        if generation is None and addresses:
+            generation = bundle.identity_generation
+            if len(addresses) == 1:
+                address = next(iter(addresses))
+                if index.by_address[address].kind == "Host":
+                    from .identity import host_identity_evidence
+                    record, _ = bundle.scopes[address[0]].rows[address[1]]
+                    locators = {key: item for key, item in host_identity_evidence(record).items() if item}
+        if generation is not None:
+            from .identity import EntityReference
+            try:
+                exact = EntityReference.parse(value)
+            except (ValueError, TypeError) as exc:
+                raise QueryError("invalid_retained_entity_reference") from exc
+            if not isinstance(generation, str) or not generation or (
+                    exact.generation is not None and exact.generation != generation):
+                raise QueryError("invalid_retained_entity_reference")
+            yield {"path": list(path), "reference": value, "generation": generation,
+                   **({"locators": locators} if locators else {})}
     elif isinstance(value, dict):
         for key, child in value.items():
-            yield from value_references(child, view, (*path, str(key)), depth + 1)
+            yield from value_references(child, view, (*path, str(key)), depth + 1,
+                                        reference_sources=reference_sources)
     elif isinstance(value, (list, tuple)):
         for index, child in enumerate(value):
-            yield from value_references(child, view, (*path, index), depth + 1)
+            yield from value_references(child, view, (*path, index), depth + 1,
+                                        reference_sources=reference_sources)
 
 
 def value_shape(value, budget, depth=0):

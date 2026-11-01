@@ -108,6 +108,7 @@ enums:
   - integer
   - timestamp
   - duration
+  - records
   acquisition:
   - direct
   - cache
@@ -327,7 +328,7 @@ schemas:
         type: string
         enum: value_format
         nullable: true
-        description: Explicit value formatter. ipv4_cidr displays IPv4 strings or lists of {ip,prefix} with each reported prefix, omitting IPv6 from display only. integer prints an exact whole number such as MTU, timestamp formats Unix seconds using YAML locale/timezone settings, and duration formats seconds as readable time. Retained values remain unchanged.
+        description: Explicit value formatter. ipv4_cidr displays IPv4 strings or lists of {ip,prefix} with each reported prefix, omitting IPv6 from display only. integer prints an exact whole number such as MTU, timestamp formats Unix seconds using YAML locale/timezone settings, and duration formats seconds as readable time. records explicitly displays a selected structured record or complete record list, using nested tables when needed; all members and retained values remain unchanged.
       compact:
         type: boolean
         nullable: true

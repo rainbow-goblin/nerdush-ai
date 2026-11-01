@@ -1,9 +1,17 @@
 """Check final selections against retained data, without reading sources."""
 
 from nerdush.presentation.answer import fact_value, scalar_fact_paths
-from nerdush.presentation.records import projected_keys, projected_semantics
+from nerdush.presentation.records import projected_keys, projected_semantics, record_view
 from nerdush.presentation.selection import selected_row_references
 from nerdush.topology2.query_language import QueryError
+
+
+def record_surface(result: dict) -> dict | None:
+    """Describe actual inner fields together with their nullable declaration."""
+    rows, path = record_view(result.get("rows", []), result.get("column_semantics", {}))
+    if not path:
+        return None
+    return {"path": path, "columns": sorted({key for row in rows for key in row} | set(projected_semantics(result)))}
 
 
 def selection_catalog(service, scope: str) -> list[dict]:
@@ -15,6 +23,7 @@ def selection_catalog(service, scope: str) -> list[dict]:
              "measurement_columns": {key: value["measurement"] for key, value in projected_semantics(result).items()
                                      if value.get("measurement")},
              "projection_semantics": projected_semantics(result),
+             "record_surface": record_surface(result),
              "scalar_keys": [key for key, value in result.get("rows", [{}])[0].items()
                              if value is None or not isinstance(value, (dict, list)) or
                              isinstance(value, dict) and set(value) == {"decimal"}]
@@ -27,6 +36,16 @@ def selection_catalog(service, scope: str) -> list[dict]:
              "freshness": {"status": result.get("freshness", {}).get("status")},
              "facts": {key: result.get("facts", {}).get(key) for key in ("selected_rows", "matched_rows")}}
             for ref, result in results.items()]
+
+
+def fact_errors_only(draft, errors: list[str]) -> bool:
+    """A bad scalar fact cannot choose or invalidate an independently valid table."""
+    rows = set(selected_row_references(draft))
+    facts = {fact.result_ref for fact in draft.content.facts}
+    return bool(rows and draft.presentation.include_rows and errors) and all(
+        error.startswith("invalid_fact_path:") or
+        error.startswith("unknown_result_ref:") and error.removeprefix("unknown_result_ref:") in facts - rows
+        for error in errors)
 
 
 def validate_answer(draft, service, *, scope: str) -> list[str]:
