@@ -85,7 +85,7 @@ def test_union_cardinality_covers_all_branches_and_preserves_explicit_limits(env
 
 
 @pytest.mark.parametrize("indexed", [False, True])
-def test_every_observed_subnet_is_reachable_both_directions_without_duplicate_legacy_edges(environment, indexed):
+def test_unlisted_interface_prefixes_remain_addresses_without_subnet_nodes(environment, indexed):
     from nerdush.topology2.records import Address
     from nerdush.topology2.merge import reindex
     snapshot = environment[2]
@@ -95,10 +95,14 @@ def test_every_observed_subnet_is_reachable_both_directions_without_duplicate_le
     if indexed:
         reindex(snapshot)
     forward = evaluate(environment, "MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface)-[:IN_SUBNET]->(s:Subnet) RETURN i.name AS interface,s.cidr AS cidr ORDER BY interface,cidr")
-    assert forward["rows"] == [{"interface": "eth0", "cidr": "192.0.2.0/24"},
-                               {"interface": "eth1", "cidr": "198.51.100.0/27"}, {"interface": "eth1", "cidr": "2001:db8::/64"}]
+    assert forward["rows"] == [{"interface": "eth0", "cidr": "192.0.2.0/24"}]
     reverse = evaluate(environment, "MATCH (s:Subnet {cidr:'198.51.100.0/27'})<-[:IN_SUBNET]-(i:Interface) RETURN i.name AS interface")
-    assert reverse["rows"] == [{"interface": "eth1"}]
+    assert reverse["rows"] == []
+    direct = evaluate(environment, "MATCH (i:Interface {name:'eth1'}) UNWIND i.addresses AS a "
+                      "RETURN a.key AS ip,a.prefix AS prefix ORDER BY ip")
+    assert direct["rows"] == [{"ip": "198.51.100.7", "prefix": 27},
+                              {"ip": "2001:db8::1", "prefix": 64},
+                              {"ip": "203.0.113.8", "prefix": None}]
 
 
 def test_in_predicates_use_existing_postings_without_changing_unknown_coverage(environment):
@@ -484,13 +488,16 @@ async def test_source_problem_procedure_preserves_complete_command_report(settin
 @pytest.mark.asyncio
 async def test_subnet_membership_retains_original_address_observation(service, environment):
     from datetime import UTC, datetime, timedelta
-    from nerdush.topology2.records import Address
+    from nerdush.topology2.records import Address, Subnet
     snapshot = environment[2]
     host = next(iter(snapshot.hosts.values()))
     host.network.interfaces["eth1"].addresses["198.51.100.7"] = Address(prefix=27)
+    snapshot.subnets["lab"] = Subnet(cidr="198.51.100.0/27", declaration="configured")
     observed = (datetime.now(UTC)-timedelta(days=2)).isoformat()
     snapshot.inventory_origins = {(host.name, "network"): {"interfaces.eth1.addresses.198.51.100.7.prefix": {
         "source": "ansible_facts", "attempted_at": observed, "observed_at": observed, "state": "ok"}}}
+    from nerdush.topology2.merge import reindex
+    reindex(snapshot)
     result = await service.query("MATCH (i:Interface)-[:IN_SUBNET]->(s:Subnet {cidr:'198.51.100.0/27'}) RETURN s.cidr AS cidr", scope="turn")
     assert result["rows"] == [{"cidr": "198.51.100.0/27"}]
     assert any(group.get("source_observed_at") == observed for group in result["observations"]["groups"].values())

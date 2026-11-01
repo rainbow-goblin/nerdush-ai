@@ -260,12 +260,11 @@ def reindex(snapshot: Snapshot, declaration: Declaration | None = None, *, cance
     check_assets(snapshot)
     if not references_only:
         from .subnets import materialize
-        observed_subnets = materialize(snapshot, declaration, cancel=cancel)
+        materialize(snapshot, declaration, cancel=cancel)
     bundle = None if references_only else build_indexes(snapshot, declaration, cancel=cancel)
     reference_indexes = build_reference_indexes(snapshot, declaration, cancel=cancel) if references_only else None
     namespaces = {name: {} for name in ("by_name", "by_ip", "by_mac", "by_serial")}
     if bundle is not None:
-        bundle.observed_subnets = observed_subnets
         namespaces.update(bundle.references)
     elif reference_indexes is not None:
         namespaces.update(reference_indexes)

@@ -274,9 +274,10 @@ async def test_retained_path_nodes_keep_original_references(settings):
 
 
 @pytest.mark.asyncio
-async def test_observed_subnet_has_the_same_reference_in_scan_edges_and_resolver(settings):
+async def test_configured_subnet_has_the_same_reference_in_scan_edges_and_resolver(settings):
     data = {'hosts': {asset(1): host(1, 'unit', network={'interfaces': {'eth0': {
-        'name': 'eth0', 'addresses': {'192.0.2.7': {'prefix': 27}}}}})}}
+        'name': 'eth0', 'addresses': {'192.0.2.7': {'prefix': 27}}}}})},
+        'subnets': {'lab': {'cidr': '192.0.2.0/27', 'declaration': 'configured'}}}
     snapshot = from_mapping(Snapshot, data)
     reindex(snapshot, generation='g1')
     infra = service(settings, snapshot, default_declaration())
@@ -289,18 +290,41 @@ async def test_observed_subnet_has_the_same_reference_in_scan_edges_and_resolver
     assert EntityReference.parse(row['ref']).generation == 'g1'
 
 
-def test_reindex_drops_only_its_own_removed_observed_subnets():
+def test_reindex_retires_discovered_subnets_from_restored_graph():
     snapshot = from_mapping(Snapshot, {'hosts': {asset(1): host(1, 'unit', network={'interfaces': {
         'eth0': {'addresses': {'192.0.2.7': {'prefix': 24}}}}})}, 'subnets': {
-            'independent': {'cidr': '198.51.100.0/24', 'declaration': 'discovered'}}})
+            'configured': {'cidr': '198.51.100.0/24', 'declaration': 'configured'},
+            '192.0.2.0/24': {'cidr': '192.0.2.0/24', 'declaration': 'discovered'}}})
+    old_roots = dict(snapshot.subnets)
     reindex(snapshot, generation='g1')
-    old = snapshot.indexes
-    assert set(snapshot.subnets) == {'independent', '192.0.2.0/24'}
+    assert set(snapshot.subnets) == {'configured'}
+    assert snapshot.subnets['configured'].cidr == old_roots['configured'].cidr
+    assert '192.0.2.0/24' in old_roots
     snapshot.hosts[asset(1)].network.interfaces.clear()
     reindex(snapshot)
-    assert set(snapshot.subnets) == {'independent'}
+    assert set(snapshot.subnets) == {'configured'}
     assert not snapshot.indexes.entities.lookup('192.0.2.0/24', kind='Subnet', namespace='cidr')
-    assert old.entities.lookup('192.0.2.0/24', kind='Subnet', namespace='cidr')
+
+
+def test_configured_subnet_roots_exclude_local_bridge_and_loopback_prefixes_across_views():
+    snapshot = from_mapping(Snapshot, {'hosts': {asset(1): host(1, 'unit', network={'interfaces': {
+        'eno1': {'name': 'eno1', 'kind': 'physical', 'addresses': {'192.168.52.10': {'prefix': 22}}},
+        'br-a8adaac6435b': {'name': 'br-a8adaac6435b', 'kind': 'bridge',
+                             'addresses': {'172.20.0.1': {'prefix': 16}}},
+        'lo': {'name': 'lo', 'kind': 'virtual', 'addresses': {'127.0.0.1': {'prefix': 8}}},
+    }})}, 'subnets': {'NET52': {'network_id': 'NET52', 'cidr': '192.168.52.0/22',
+                                'declaration': 'configured'}}})
+    reindex(snapshot, generation='g1')
+    assert list(snapshot.subnets) == ['NET52']
+    assert {node.key for node in graph_view(snapshot).scan('Subnet')} == {'NET52'}
+    assert not snapshot.indexes.entities.lookup('172.20.0.0/16', kind='Subnet', namespace='cidr')
+    assert {row.interface for row in snapshot.indexes.semantic.view.subnets.values()
+            if row.interface} == {'eno1'}
+    assert snapshot.hosts[asset(1)].network.interfaces['br-a8adaac6435b'].addresses['172.20.0.1'].prefix == 16
+    view = graph_view(snapshot)
+    edges = {(node.key, target.key) for node in view.scan('Interface')
+             for _, target in view.neighbors(node, ['IN_SUBNET'], 'out')}
+    assert edges == {('eno1', 'NET52')}
 
 
 @pytest.mark.asyncio

@@ -1702,7 +1702,7 @@ kinds:
       placements: {type: 'map[str -> SemanticPlacement]', description: "Explicit and evidence-backed guest placement relations."}
       dependencies: {type: 'map[str -> SemanticDependency]', description: "Transitive Checkmk parent-tree dependencies with paths."}
       links: {type: 'map[str -> SemanticLink]', description: "Deduplicated LLDP observations with exact local/remote endpoint evidence."}
-      subnets: {type: 'map[str -> SemanticSubnetAttachment]', description: "Checkmk addresses mapped to the most specific declared subnet."}
+      subnets: {type: 'map[str -> SemanticSubnetAttachment]', description: "Checkmk addresses and interface prefixes mapped only to declared subnet roots."}
 
   SemanticHost:
     description: "Canonical aggregation dimensions for one registered host."
@@ -2617,7 +2617,7 @@ kinds:
 
   Subnet:
     address_family_field: cidr
-    description: "Configured or discovered IP network, keyed by network identifier."
+    description: "Explicitly supplied IP network, keyed by network identifier. Interface prefixes alone do not declare a Subnet."
     key: {form: network_id}
     fields:
       network_id: {type: str, description: Network identifier from operator configuration.}
@@ -3928,7 +3928,7 @@ kinds:
         default: {}
       subnets:
         type: map[str -> Subnet]
-        description: IP networks keyed by network identifier.
+        description: Explicit network roots keyed by network identifier; other interface prefixes remain on interfaces and source patches.
         default: {}
       dns_lookups:
         type: map[str -> DnsLookup]

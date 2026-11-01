@@ -8,6 +8,10 @@ prompt:
       for collector/source procedures.
     - The full generated type, field, enum and relationship catalogue follows. Use CALL topology.schema('Host') or CALL
       topology.catalog() for details. All SourcePatch fields are declared. Unknown-field errors do not prove graph unavailability.
+    - Subnet nodes come from explicitly supplied network definitions (including network_discovery.networks). Interface
+      addresses and prefixes outside them remain on the Interface or source patch; they do not create subnet nodes.
+      For an explicit Docker or bridge-network question, inspect those observations and report their source and age.
+      Do not treat absence from the Subnet catalogue as absence of an observed interface address.
     - Expand typed collections with UNWIND or HAS_<FIELD> relationships. Use MATCH, OPTIONAL MATCH, WHERE, WITH, RETURN,
       DISTINCT, aggregation, ORDER BY, SKIP/LIMIT, UNION, CALL subqueries and EXISTS. Source observation age is independent
       of graph publication time.

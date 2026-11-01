@@ -161,7 +161,7 @@ def test_ipv6_addresses_routes_and_indexes_survive_export_with_family_specific_p
     assert host.network.routes[0].destination == "::/0"
     assert host.network.interfaces["eno1"].addresses["2001:db8::1"].prefix == 64
     assert result.by_ip["2001:db8::1"] == {host.asset}
-    assert "2001:db8::/64" in result.subnets
+    assert "2001:db8::/64" not in result.subnets
     assert result.runs[(host.asset, "network")].state == "ok"
     invalid = {"addresses": {"192.0.2.1": {"prefix": 64, "dns_names": []}}}
     assert default_declaration().check_record("Interface", invalid)

@@ -416,8 +416,8 @@ def build_semantic_indexes(snapshot: Any, *, references=None, cancel=None) -> Se
             if parent_name:
                 direct_children.setdefault(parent_name, set()).add(name)
 
-        # Observed interface prefixes are evidence even without a declared
-        # network_id. Keep them separate from management-address attachment.
+        # Only declared subnet roots belong in this projection. Arbitrary
+        # interface prefixes remain available on Interface and SourcePatch.
         network = _get(host, "network")
         for interface_key, interface in _items(_get(network, "interfaces", {})):
             interface_name = _text(_get(interface, "name")) or _text(interface_key)
@@ -428,6 +428,8 @@ def build_semantic_indexes(snapshot: Any, *, references=None, cancel=None) -> Se
                 try:
                     cidr = str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
                 except ValueError:
+                    continue
+                if ipaddress.ip_network(cidr) not in subnets:
                     continue
                 key = f"{name}|{interface_name}|{address}"
                 subnet_attachments[key] = subnet_type(display(name), _text(address), cidr,

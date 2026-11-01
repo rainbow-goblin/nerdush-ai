@@ -391,15 +391,6 @@ class GraphView:
                             visit(item, depth + 1)
             visit(self.root)
             self.metrics["label_access"][key] = "declared_traversal"
-        if label == "Subnet":
-            from .subnets import interface_subnets
-            known = {member(node.value, "cidr"): node for node in nodes}
-            for interface in self.scan("Interface"):
-                for _, _, cidr in interface_subnets(interface.value):
-                    if cidr not in known:
-                        known[cidr] = self.node("Subnet", {"cidr": cidr, "declaration": "discovered", "dns_servers": []},
-                                                ("observed_subnet", cidr), cidr)
-                        nodes.append(known[cidr])
         self.labels[key] = list(dict.fromkeys(nodes))
         return self.labels[key]
 
@@ -469,10 +460,9 @@ class GraphView:
                             self._reference_issues.setdefault((candidate.uid, kind, "in"), []).append(issue)
                         continue
                     else:
-                        value = {"cidr": cidr, "declaration": "discovered", "dns_servers": []}
-                        subnet = self.node("Subnet", value, ("observed_subnet", cidr), cidr)
-                        subnets[cidr] = subnet
-                        by_cidr[cidr] = [subnet]
+                        # An observed prefix is evidence on its Interface. It
+                        # does not declare another subnet root in this graph.
+                        continue
                     evidence = attachments.setdefault(subnet, {"observation_paths": [], "addresses": []})
                     evidence["observation_paths"].append(f"addresses.{address}.prefix")
                     evidence["addresses"].append({"address": address, "prefix": prefix})

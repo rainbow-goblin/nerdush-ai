@@ -179,8 +179,8 @@ def test_independent_collection_populates_observed_branches_and_indexes():
     assert host.hardware.ports["eno1"].lldp_neighbor.system == "switch"
     assert host.network.interfaces["eno1"].addresses["192.0.2.10"].prefix == 24
     assert host.network.routes[0].type == "default"
-    assert host.network.interfaces["eno1"].network_id == "192.0.2.0/24"
-    assert snapshot.subnets["192.0.2.0/24"].declaration == "discovered"
+    assert host.network.interfaces["eno1"].network_id is None
+    assert snapshot.subnets == {}
     assert snapshot.by_ip["192.0.2.10"] == {asset}
     assert snapshot.by_serial["DISK001"] == {asset}
     assert snapshot.by_serial["00000000-0000-0000-0000-000000000001"] == {asset}
