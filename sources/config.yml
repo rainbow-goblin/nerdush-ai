@@ -899,9 +899,7 @@ agent:
     segment_target_tokens: 16384
     hot_history_target_tokens: 100000
     overlap_turns: 2
-    # Escaped graph JSON can tokenize much more densely than prose. Reserve
-    # enough context before the third or later tool exchange to compact it.
-    chars_per_token: 1.5
+    chars_per_token: 3.0
     per_message_overhead_tokens: 8
     automatic_retrieval_k: 3
     retrieval_candidate_k: 20
