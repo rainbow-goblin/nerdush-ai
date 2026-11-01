@@ -195,6 +195,7 @@ async def test_capability_and_recipe_discovery_does_not_acquire_sources(metric_r
     signatures = await service.query('CALL infrastructure.functions()',scope='metrics')
     assert signatures['catalog']['functions']['percentilecont']=={'min_arguments':2,'max_arguments':2,'aggregate':True}
     assert signatures['catalog']['functions']['timestamp']['max_arguments']==0
+    assert signatures['catalog']['functions']['infra.entityref']=={'min_arguments':1,'max_arguments':1,'aggregate':False}
     # The model index now declares every field and directed endpoint (1.1.28+).
     # Verify discoverability instead of an obsolete pre-expansion byte budget.
     from nerdush.agent.infrastructure_tool import register_infrastructure_tool
@@ -208,6 +209,18 @@ async def test_capability_and_recipe_discovery_does_not_acquire_sources(metric_r
         line = next(line for line in lines if line.startswith(kind + '('))
         assert all(name + ':' in line for name in spec['fields'])
     assert 'CALL SIGNATURES' in tool.description
+    assert 'FUNCTION SIGNATURES' in tool.description
+    assert 'infra.entityref(arg1)' in lines
+    assert 'timestamp()' in lines
+    assert 'range(arg1,arg2,arg3?)' in lines
+    assert 'coalesce(arg1,...)' in lines
+    assert 'percentilecont(arg1,arg2) aggregate' in lines
+    from nerdush.infrastructure_query.capabilities import compact_index
+    without_index = register_infrastructure_tool(service,tool_logging=ToolLoggingSettings(enabled=False),
+            tool_result_encoding='compact',standard=agent.standard,declaration=agent.settings.e0_declaration,
+            include_catalogue=False)
+    assert 'infra.entityRef(node)' in without_index.description
+    assert compact_index(service,schema) in tool.description
     assert 'infrastructure.guide(' in tool.description
     assert 'DIRECTED RELATIONSHIPS (start->end)' in tool.description
     assert not source.calls
