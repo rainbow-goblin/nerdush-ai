@@ -188,15 +188,14 @@ class CypherRequest:
         if not signature["min_arguments"] <= len(args) <= signature["max_arguments"]:
             raise QueryError(f"invalid_procedure_arity: {name}; arguments={signature['arguments']}")
         if name in {'infrastructure.capabilities', 'infrastructure.functions', 'infrastructure.guide'}:
-            from .capabilities import document
+            from .capabilities import document, function_catalog
             if len(args) > (1 if name == 'infrastructure.guide' else 0):
                 raise QueryError('invalid_procedure_arity')
             detail = document(service, self.schema)
             if name == 'infrastructure.functions':
-                from nerdush.topology2.cypher_runtime import FUNCTION_ARITIES
-                detail = {'functions': {function: {'min_arguments':bounds[0], 'max_arguments':bounds[1],
-                    'aggregate':function in detail['aggregates']} for function,bounds in sorted(FUNCTION_ARITIES.items())}}
-                detail['reference'] = 'infrastructure.guide("query_grammar") and infrastructure.guide("time_and_quantities")'
+                detail = {'functions': function_catalog()}
+                detail['reference'] = ('infrastructure.guide("query_grammar"), '
+                    'infrastructure.guide("time_and_quantities") and infrastructure.guide("entity_identity")')
             if name == 'infrastructure.guide':
                 guides = getattr(service.declaration, 'query_guides', {})
                 if args and (not isinstance(args[0], str) or args[0] not in guides):

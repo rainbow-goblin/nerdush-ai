@@ -2,9 +2,16 @@
 import json
 
 from nerdush.topology2.cypher_parser import AGGREGATES
-from nerdush.topology2.cypher_runtime import FUNCTIONS
+from nerdush.topology2.cypher_runtime import FUNCTION_ARITIES
 
 from .procedures import document as procedure_document
+
+
+def function_catalog():
+    """Expose the executable arities to both discovery and the base model index."""
+    return {name: {'min_arguments': bounds[0], 'max_arguments': bounds[1],
+                   'aggregate': name in AGGREGATES}
+            for name, bounds in sorted(FUNCTION_ARITIES.items())}
 
 
 def document(service, schema):
@@ -28,7 +35,7 @@ def document(service, schema):
         'presentation_profiles': (service.presentation.profile_catalog.index()
                                  if getattr(service, 'presentation', None) is not None
                                  and service.presentation.profile_catalog is not None else {}),
-        'functions': sorted(FUNCTIONS),
+        'functions': sorted(FUNCTION_ARITIES),
         'aggregates': sorted(AGGREGATES),
         'predicate_pushdown_enabled': getattr(service.settings, 'predicate_pushdown_enabled', False),
         'discovery': discovery_index(service),
@@ -79,12 +86,22 @@ def compact_index(service, schema):
     procedures = '\n'.join(name + '(' + ','.join(spec['arguments']) + ') YIELD row' +
         ('; row.catalog contains the catalogue' if spec.get('catalog') else '')
         for name, spec in procedure_document().items())
+    functions = []
+    for name, spec in function_catalog().items():
+        minimum, maximum = spec['min_arguments'], spec['max_arguments']
+        arguments = [f'arg{i + 1}' + ('?' if i >= minimum else '')
+                     for i in range(minimum if maximum is None else maximum)]
+        if maximum is None:
+            arguments.append('...')
+        functions.append(name + '(' + ','.join(arguments) + ')' + (' aggregate' if spec['aggregate'] else ''))
     address_policy = 'IPv4 + IPv6' if getattr(schema.schema, 'ipv6_enabled', True) else 'IPv4 only; ipv6=false (IPv6 processing disabled)'
     display_index = '\nDISCOVERY NAMESPACES (use each entry only with its declared lookup):\n' + json.dumps(
         discovery_index(service), ensure_ascii=False, separators=(',', ':'))
     inventory_scope = json.dumps(service.graph.schema.inventory_scope(), ensure_ascii=False, separators=(',', ':'))
     return ('ADDRESS POLICY: ' + address_policy + '\nRESIDENT INVENTORY SCOPE: ' + inventory_scope
         + '\nCALL SIGNATURES (one query per call; optional arguments end in ?):\n' + procedures
+        + '\nFUNCTION SIGNATURES (positional placeholders; ? optional; ... repeated; case-insensitive):\n'
+        + '\n'.join(functions)
         + '\nTYPED RECORD FIELDS (map entries are lists; .key is owner-local, never global):\n' + fields
         + '\nFIELD MEANINGS AND UNITS (from the active YAML schema):\n'
         + json.dumps(meanings, ensure_ascii=False, separators=(',', ':'))
