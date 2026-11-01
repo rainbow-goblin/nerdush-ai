@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 _MODEL_CANDIDATE_KEY = "nerdush_model_candidate"
 _MODEL_NAME_KEY = "nerdush_model_name"
 _MODEL_CONNECTION_KEY = "nerdush_model_connection"
+_LARGE_RETAINED_TOOL_PAYLOAD_CHARS = 250_000
 
 
 class ModelOutputMissing(RuntimeError):
@@ -141,18 +142,26 @@ def _fit_tool_messages(messages: list, budget: ModelInputBudgetMiddleware) -> li
     """Move older tool payloads out of the active window without deleting evidence."""
 
     target = max(512, budget.settings.tool_result_reserve_tokens)
-    if budget.remaining_tokens(messages) >= target:
-        return messages
     state = current_tool_state()
     if state is None:
         return messages
     result = list(messages)
     newest_exchange = max((index for index, message in enumerate(result)
                            if isinstance(message, AIMessage) and message.tool_calls), default=-1)
+    # The character estimate can undercount dense serialized JSON. A large
+    # retained result that has already had a model turn must be reduced before
+    # the next provider call, even if the estimate still shows spare context.
+    oversized_old = any(isinstance(message, ToolMessage) and isinstance(message.content, str)
+                        and len(message.content) >= _LARGE_RETAINED_TOOL_PAYLOAD_CHARS
+                        for index, message in enumerate(result) if index < newest_exchange)
+    if budget.remaining_tokens(result) >= target and not oversized_old:
+        return messages
     for index, message in enumerate(result):
-        if budget.remaining_tokens(result) >= target:
-            break
         if not isinstance(message, ToolMessage):
+            continue
+        oversized_old = (index < newest_exchange and isinstance(message.content, str)
+                         and len(message.content) >= _LARGE_RETAINED_TOOL_PAYLOAD_CHARS)
+        if budget.remaining_tokens(result) >= target and not oversized_old:
             continue
         tool_name = message.name or next(
             (
@@ -225,6 +234,8 @@ def _fit_tool_messages(messages: list, budget: ModelInputBudgetMiddleware) -> li
                 if entry is not None:
                     desired = estimate_tokens(content, chars_per_token=state.chars_per_token) - (
                         target - budget.remaining_tokens(result))
+                    if oversized_old:
+                        desired = min(max(1024, desired), state.model_tool_result_target_tokens or 16384)
                     try:
                         replacement = retained_result_delivery(content, entry, state,
                                                                available_tokens=max(0, desired))
