@@ -80,6 +80,7 @@ def test_dump_roundtrip_preserves_default_routing_scope_and_membership(compact, 
     snapshot.network_domain_id = domain
     reindex(snapshot, generation='g1')
     tree = as_tree(snapshot, compact=compact)
+    assert ('network_domain_id' in tree['root']) == (domain is not None)
     restored = from_mapping(Snapshot, tree['root'])
     reindex(restored, generation='g1')
     assert restored.network_domain_id == domain

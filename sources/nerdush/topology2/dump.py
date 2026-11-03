@@ -32,11 +32,14 @@ def as_tree(snapshot: Snapshot, declaration: Declaration | None = None, *, compa
         declared = spec["type"].removesuffix("?")
         collection = collection_type(declared)
         kind = collection[1] if collection else declared
+        value = getattr(snapshot, name)
+        if not collection and kind not in declaration.kinds and value is None:
+            continue  # Preserve the existing omission of unset scalar fields.
         # Diagnostics already live in runs.json; reverse postings are rebuilt.
         # Snapshot scalar context is canonical too: dropping it changes derived
         # network membership when an exported graph is restored and reindexed.
         if kind not in {"Run", "ComponentReport", "AssetSet"} and (not collection or kind in declaration.kinds):
-            roots[name] = to_mapping(getattr(snapshot, name), declaration, compact=compact)
+            roots[name] = to_mapping(value, declaration, compact=compact)
     semantic = getattr(snapshot, "semantic", None)
     return {
         **({"scope": {"platform": "nerdush", "organization_id": snapshot.organization.id}}
