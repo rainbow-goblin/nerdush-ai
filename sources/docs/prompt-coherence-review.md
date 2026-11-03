@@ -97,7 +97,7 @@ protocol invariants, not model reasoning or actual cache hits.
 ## Size and validation limits
 
 With automatic persona axes, the rendered common system text changes from
-25,748 to 24,419 characters (about 5.2% smaller). The long query description
+25,748 to 24,404 characters (about 5.2% smaller). The long query description
 changes from 10,019 to 8,903 characters (about 11.1% smaller). These counts exclude
 the generated catalogue, overview, history, tool schemas and provider wire
 serialization. Size reduction is secondary to the responsibility and precedence
