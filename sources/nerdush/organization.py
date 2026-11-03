@@ -69,7 +69,10 @@ def organization_request(handler):
     """Validate before request state is created, including direct agent callers."""
     @wraps(handler)
     async def run(self, thread_id, *args, **kwargs):
-        with thread_scope(getattr(self, "organization_settings", None), thread_id):
+        settings = getattr(self, "organization_settings", None)
+        if settings is not None and settings.organizations:
+            settings.authorize_thread(thread_id)
+        with thread_scope(settings, thread_id):
             return await handler(self, thread_id, *args, **kwargs)
     return run
 

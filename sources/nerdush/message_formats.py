@@ -296,6 +296,8 @@ def default_message_formats() -> MessageFormats:
 
 # Renderer interface, not appearance defaults. Actual text and markup live in YAML.
 _TEMPLATE_FIELDS = {
+    "organization.current": {"label", "name"},
+    "organization.menu": {"current", "choice"},
     **{
         f"html.{key}": {"text"}
         for key in (
@@ -426,6 +428,10 @@ _TEMPLATE_FIELDS = {
     "paging.large_notice": {"found_label", "total", "noun", "question"},
 }
 _LABEL_KEYS = {
+    "organization.choose",
+    "organization.selected",
+    "organization.group",
+    "organization.denied",
     "paging.common_prefix",
     "paging.empty_columns",
     "paging.found",

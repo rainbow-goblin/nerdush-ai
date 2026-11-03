@@ -258,7 +258,7 @@ async def hello_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         redis_status = formats.render("commands.redis_error", error=exc)
     await _send_reply_page(update, formats.render("commands.hello",
         version=__version__, redis_status=redis_status,
-        commands="/live_crit, /chat_status, /chat_new, /chat_end, /persona, /graph2_dump, /profiling"), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
+        commands="/live_crit, /chat_status, /chat_new, /chat_end, /persona, /organization, /graph2_dump, /profiling"), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
 
 
 # Export this bot process's resident topology snapshots for an authorized operator.

@@ -9,7 +9,7 @@ import pytest
 from fakeredis.aioredis import FakeRedis
 
 from nerdush.bootstrap import build_container
-from nerdush.config import OrganizationSettings
+from nerdush.config import OrganizationSettings, TelegramUserSettings
 from nerdush.memory.sessions import SessionRepository
 from nerdush.network import NetworkDiscoveryService
 from nerdush.organization import (
@@ -34,7 +34,9 @@ from test_topology_consistency import graph_view
 def multi_settings(settings):
     result = settings.model_copy(deep=True)
     result.organizations['evogene'].telegram.allowed_chat_ids = {11}
-    result.telegram.allowed_user_ids = {7}
+    result.telegram.allowed_user_ids = set()
+    result.telegram.users = {7: TelegramUserSettings.model_validate({
+        'memberships': {'evogene': {}, 'second': {}}})}
     result.organizations['second'] = OrganizationSettings.model_validate({
         'name': 'Second', 'telegram': {'allowed_chat_ids': [22]},
         'infrastructure': {'checkmk': {'livestatus_socket': '/second/live'}, 'topology': {
@@ -71,10 +73,30 @@ def token(snapshot, record):
     return snapshot.indexes.entities.tokens_for(record)[0]
 
 
-def test_configured_chats_include_private_access_and_preserve_evogene_history(settings):
+@pytest.mark.parametrize('compact', [False, True])
+@pytest.mark.parametrize('domain', [None, 'lan', 'vpc'])
+def test_dump_roundtrip_preserves_default_routing_scope_and_membership(compact, domain):
+    snapshot = native_graph()
+    snapshot.network_domain_id = domain
+    reindex(snapshot, generation='g1')
+    tree = as_tree(snapshot, compact=compact)
+    restored = from_mapping(Snapshot, tree['root'])
+    reindex(restored, generation='g1')
+    assert restored.network_domain_id == domain
+    assert as_tree(restored, compact=compact) == tree
+    assert restored.indexes.report()['entities'] == snapshot.indexes.report()['entities']
+    assert restored.indexes.report()['semantic'] == snapshot.indexes.report()['semantic']
+    view = graph_view(restored)
+    assert sum(len(view.neighbors(node, ['IN_SUBNET'], 'out')) for node in view.scan('Interface')) == (0 if domain is None else 1)
+    assert ('network_scope_unknown' in {issue['code'] for issue in view.issues}) == (domain is None)
+
+
+def test_configured_memberships_preserve_evogene_history(settings):
     org = settings.organizations['evogene']
     assert org.conversation_namespace == 'telegram'
-    assert settings.telegram.allowed_user_ids <= org.telegram.allowed_chat_ids
+    assert not settings.telegram.allowed_user_ids
+    assert settings.telegram.users
+    assert all(settings.organizations_for_user(user_id) == ['evogene'] for user_id in settings.telegram.users)
     assert not settings.telegram.allowed_chat_ids
     assert settings.organization_for_thread('telegram:11:0:7:session') == 'evogene'
 
@@ -96,15 +118,16 @@ def test_configuration_rejects_ambiguous_ownership(settings, conflict):
         configured.organization_bindings_are_valid()
 
 
-def test_missing_private_or_group_chat_binding_never_grants_access(settings):
+def test_private_membership_and_group_binding_control_access(settings):
     configured = multi_settings(settings)
     user = SimpleNamespace(id=7)
-    for chat_type in ('private', 'supergroup'):
-        assert authorized_update(configured, user, SimpleNamespace(id=11, type=chat_type))
+    for chat_type, chat_id in (('private', 7), ('supergroup', 11)):
+        assert authorized_update(configured, user, SimpleNamespace(id=chat_id, type=chat_type))
         assert not authorized_update(configured, user, SimpleNamespace(id=99, type=chat_type))
     assert not authorized_update(configured, SimpleNamespace(id=8), SimpleNamespace(id=11, type='private'))
     configured.organizations['evogene'].telegram.allowed_chat_ids.clear()
-    assert not authorized_update(configured, user, SimpleNamespace(id=11, type='private'))
+    assert not authorized_update(configured, user, SimpleNamespace(id=11, type='supergroup'))
+    assert authorized_update(configured, user, SimpleNamespace(id=7, type='private'))
 
 
 @pytest.mark.asyncio
@@ -117,7 +140,7 @@ async def test_concurrent_updates_and_outbox_restore_scope_without_new_history(s
     wrapped = scoped_handler(configured, callback)
     def update(chat):
         return SimpleNamespace(effective_user=SimpleNamespace(id=7),
-            effective_chat=SimpleNamespace(id=chat, type='private'),
+            effective_chat=SimpleNamespace(id=chat, type='supergroup'),
             effective_message=SimpleNamespace(message_thread_id=0), callback_query=None)
     await asyncio.gather(wrapped(update(11), None), wrapped(update(22), None), wrapped(update(99), None))
     assert set(seen) == {('evogene', 'telegram:11:0:7'), ('second', 'second:22:0:7')}

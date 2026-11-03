@@ -33,7 +33,9 @@ def as_tree(snapshot: Snapshot, declaration: Declaration | None = None, *, compa
         collection = collection_type(declared)
         kind = collection[1] if collection else declared
         # Diagnostics already live in runs.json; reverse postings are rebuilt.
-        if kind in declaration.kinds and kind not in {"Run", "ComponentReport", "AssetSet"}:
+        # Snapshot scalar context is canonical too: dropping it changes derived
+        # network membership when an exported graph is restored and reindexed.
+        if kind not in {"Run", "ComponentReport", "AssetSet"} and (not collection or kind in declaration.kinds):
             roots[name] = to_mapping(getattr(snapshot, name), declaration, compact=compact)
     semantic = getattr(snapshot, "semantic", None)
     return {

@@ -15,6 +15,11 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
+[1.1.63](releases/1.1.63.md) adds explicit Telegram user memberships, optional
+requester profiles and private-chat organization selection. It preserves routing
+scope when exporting and restoring a graph. See the
+[user configuration and migration contract](organizations.md#users-and-profiles).
+
 [1.1.62](releases/1.1.62.md) introduces the Evogene organization boundary,
 explicit chat bindings and separate native graph domains. See
 [organizations and network scopes](organizations.md) for configuration,
