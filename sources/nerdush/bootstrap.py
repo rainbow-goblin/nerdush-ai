@@ -80,7 +80,6 @@ class OrganizationServices:
 
 
 def _build_sources(settings: Settings, redis, owner=None, organization=None):
-    secure_private_keys(Path(settings.topology.juniper_netconf_private_key_file).parent)
     checkmk_configured = (organization is None or organization.infrastructure.use_global_configuration
                           or organization.infrastructure.checkmk is not None)
     network_discovery = NetworkDiscoveryService(redis.runtime, settings.network_discovery, organization_id=owner)
@@ -118,11 +117,17 @@ def _build_sources(settings: Settings, redis, owner=None, organization=None):
 
 
 def build_container(settings: Settings) -> Container:
+    configured = getattr(settings, "organizations", {})
+    source_settings = ({owner: settings.for_organization(owner) for owner in configured}
+                       if configured else {None: settings})
+    for directory in dict.fromkeys(Path(value.topology.juniper_netconf_private_key_file).parent
+                                   for value in source_settings.values()):
+        secure_private_keys(directory)
     redis = RedisClients.build(settings.redis)
     organizations = {
-        owner: _build_sources(settings.for_organization(owner), redis, owner, organization)
-        for owner, organization in settings.organizations.items()
-    } if settings.organizations else {None: _build_sources(settings, redis)}
+        owner: _build_sources(value, redis, owner, configured.get(owner))
+        for owner, value in source_settings.items()
+    }
     # Tool contracts are shared; only their runtime data services are scoped.
     # Wiring may inspect the common schema before there is a Telegram request.
     first = next(iter(organizations))

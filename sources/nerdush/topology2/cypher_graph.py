@@ -100,6 +100,10 @@ class GraphSchema:
 
     def __init__(self, schema):
         """Build schema-only descriptors, including explicitly documented shortcuts."""
+        if not hasattr(schema, "declaration"):
+            from types import SimpleNamespace
+            from .query_schema import QuerySchema
+            schema = QuerySchema(SimpleNamespace(declaration=schema))
         self.schema, self.kinds = schema, deepcopy(schema.kinds)
         self.relationships = {}
         self.entry_keys = {}
