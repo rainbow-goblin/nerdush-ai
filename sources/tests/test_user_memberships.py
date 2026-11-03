@@ -60,6 +60,12 @@ def test_membership_validation_and_legacy_migration(settings):
     data['telegram'].update(users={7: {'memberships': {'missing': {}}}}, allowed_user_ids=[])
     with pytest.raises(ValueError, match='configured organizations'):
         Settings.model_validate(data)
+    data['organizations'] = {}
+    data['telegram']['users'] = {7: {}}
+    with pytest.raises(ValueError, match='requires configured organizations'):
+        Settings.model_validate(data)
+    data['telegram'].update(users={}, allowed_user_ids=[7])
+    assert Settings.model_validate(data).telegram.enabled_user_ids == {7}
     with pytest.raises(ValueError, match='cannot both'):
         TelegramSettings(users={7: {}}, allowed_user_ids={7})
     with pytest.raises(ValueError, match='positive integers'):

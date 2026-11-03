@@ -86,6 +86,8 @@ Telegram user ID. Do not use usernames as identities or infer memberships from
 profile text, email/domain names or professional roles. One user can have several
 memberships without duplicating their common profile. This is a temporary
 membership allowlist, not an RBAC or account-management system.
+The new user registry requires configured organizations; it cannot enable the
+legacy unscoped access mode by leaving the organization map empty.
 
 ```yaml
 telegram:

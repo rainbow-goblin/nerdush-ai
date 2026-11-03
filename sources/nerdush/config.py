@@ -1785,6 +1785,8 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def organization_bindings_are_valid(self):
+        if self.telegram.users and not self.organizations:
+            raise ValueError("telegram.users requires configured organizations")
         if self.organizations and self.telegram.allowed_user_ids:
             raise ValueError("organizations require explicit telegram.users memberships")
         for user in self.telegram.users.values():
