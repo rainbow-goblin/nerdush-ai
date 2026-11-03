@@ -81,17 +81,19 @@ class OrganizationServices:
 
 def _build_sources(settings: Settings, redis, owner=None, organization=None):
     secure_private_keys(Path(settings.topology.juniper_netconf_private_key_file).parent)
+    checkmk_configured = (organization is None or organization.infrastructure.use_global_configuration
+                          or organization.infrastructure.checkmk is not None)
     network_discovery = NetworkDiscoveryService(redis.runtime, settings.network_discovery, organization_id=owner)
     dns_resolution = DnsResolutionService(settings.dns_resolution, settings.network_discovery, ipv6=settings.ipv6)
     topology2 = build_repository(settings.checkmk, query_limits=settings.agent.topology2_query,
-                                 live_enabled=(settings.agent.context_broker.collector_sources.checkmk and settings.topology.collectors.check_mk),
+                                 live_enabled=(settings.agent.context_broker.collector_sources.checkmk and checkmk_configured),
                                  topology_settings=settings.topology, ipv6=settings.ipv6)
     topology2.organization = (owner, organization) if owner else None
     topology2.dns_resolver = dns_resolution
     topology2.network_discovery = network_discovery
     query_service = GraphQueryService(topology2, settings.agent.topology2_query, observations=settings.agent.observations)
     live_service = None
-    if settings.agent.livestatus_query.enabled and settings.topology.collectors.check_mk:
+    if settings.agent.livestatus_query.enabled and checkmk_configured:
         live_service = LivestatusQueryService(settings.checkmk.livestatus_socket, settings.agent.livestatus_query)
     infrastructure_service = InfrastructureQueryService(
         query_service, live_service, topology2,

@@ -183,6 +183,34 @@ async def test_unconfigured_native_domain_is_unknown_not_an_empty_success(settin
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('has_connection', [True, False])
+async def test_fresh_checkmk_uses_organization_connection_independently_of_static_switch(settings, monkeypatch, has_connection):
+    configured = multi_settings(settings)
+    sources = configured.organizations['second'].infrastructure
+    sources.topology = configured.topology.model_copy(deep=True, update={
+        'ansible_inventory_baseline': '/second/hosts',
+        'runtime_inventory_path': '/second/ansible-hosts',
+        'inventory_lock_path': '/second/.ansible-hosts.lock',
+    })
+    sources.topology.collectors.check_mk = False
+    sources.topology.network_domain_id = None
+    if not has_connection:
+        sources.checkmk = None
+    configured.agent.context_broker.collector_sources.checkmk = True
+    configured.agent.livestatus_query.enabled = True
+    configured.organization_bindings_are_valid()
+    monkeypatch.setattr('nerdush.bootstrap.secure_private_keys', lambda _: None)
+    built = build_container(configured)
+    try:
+        bundle = built.organizations['second']
+        assert bundle.topology2.live_enabled is has_connection
+        assert (bundle.infrastructure_service.live is not None) is has_connection
+        assert bundle.infrastructure_service.enabled('checkmk') is has_connection
+    finally:
+        await built.redis.close()
+
+
+@pytest.mark.asyncio
 async def test_native_fields_keep_selected_source_time_and_foreign_links_do_not_bind(settings):
     snapshot, foreign = native_graph(), native_graph('second')
     value = snapshot.kubernetes.clusters['one'].objects['pod']
