@@ -10,7 +10,9 @@ Evogene is the first configured organization.
 flowchart TD
   N[Nerdush] --> E[Evogene]
   N --> O[Additional organization]
-  T[Configured Telegram chats] --> E
+  T[Configured Telegram group] --> E
+  U[Telegram user] -->|Membership| E
+  U -->|Membership| O
   E --> I[Infrastructure]
   E --> G[GCP]
   E --> K[Kubernetes]
@@ -37,10 +39,11 @@ chat bindings, credentials or connection settings.
 `sources/config.yml` owns `organizations.<immutable-id>`:
 
 - `name` and `attributes` carry display metadata, domains and operator labels.
-- `telegram.allowed_chat_ids` explicitly binds group **and private** chats.
-  The existing global `telegram.allowed_user_ids` remains an additional check.
-  Empty organization chat lists grant no access; a chat cannot belong to two
-  organizations. Global chat bindings must be empty when organizations exist.
+- `telegram.allowed_chat_ids` explicitly binds group chats. The sender must also
+  have enabled membership in that organization. Empty organization chat lists
+  grant no group access; a group cannot belong to two organizations. Private
+  chats use the sender's enabled memberships and `/organization` choice.
+  Global chat bindings must be empty when organizations exist.
 - `conversation_namespace` is the immutable existing history namespace.
   Evogene deliberately uses `telegram`; additional organizations default to
   their own immutable IDs. Namespaces must be unique. Do not change an existing
@@ -64,7 +67,7 @@ disabled. Additional cloud-only source configurations are not active until an
 installed collector consumes them.
 
 The application binds the organization before commands, normal messages and
-callbacks run. Agent requests validate the thread namespace; background archive,
+callbacks run. Agent requests validate membership, chat and thread namespace; background archive,
 extraction and finalization jobs restore it from their existing thread IDs.
 Queries and user text cannot switch that binding. Unscoped multi-organization
 service calls fail. Local operator tools accept `--organization`; a sole
@@ -76,7 +79,94 @@ prefixes include the organization and configured routing scope; old cache entrie
 are left to their existing TTL/janitor policy. Source refreshes stage and publish
 per organization; one failed organization does not discard another's generation.
 
+## Users and profiles
+
+`telegram.users` is the canonical configured user registry, keyed by the numeric
+Telegram user ID. Do not use usernames as identities or infer memberships from
+profile text, email/domain names or professional roles. One user can have several
+memberships without duplicating their common profile. This is a temporary
+membership allowlist, not an RBAC or account-management system.
+The new user registry requires configured organizations; it cannot enable the
+legacy unscoped access mode by leaving the organization map empty.
+
+```yaml
+telegram:
+  users:
+    123456789:  # Example ID: replace with a verified Telegram user ID.
+      enabled: true
+      profile:
+        name: Example operator
+        language: ru
+        timezone: Asia/Jerusalem
+        background: [Linux, FreeBSD, Ansible, ZFS]
+        preferences: [Concise technical explanations]
+      memberships:
+        evogene:
+          enabled: true
+          position: Infrastructure engineer
+          team: IT
+          responsibilities: [Server infrastructure, storage]
+          context: Supports the company's on-premises infrastructure.
+        another-org: {}  # Must also exist under organizations.
+```
+
+All profile fields are optional. Disabling a user blocks all new requests;
+disabling a membership blocks only that organization. Membership IDs must name
+configured organizations. Unknown profile fields and invalid timezones fail
+startup validation. The four existing configured users retain Evogene access;
+their profiles remain empty until an operator supplies verified information.
+
+| Context | Selection and access |
+|---|---|
+| Configured group | Fixed organization; sender must be a member |
+| Private chat, one membership | Automatic selection |
+| Private chat, several memberships | Explicit `/organization` selection stored in the existing SessionRepository |
+| Missing or revoked stored selection | Show the selection menu; no data request runs |
+| No enabled memberships | Deny access |
+
+The first request without a selection is not executed or replayed: choose an
+organization, then send the request. The menu states this explicitly. Switching
+organization resumes that organization's separate conversation, persona settings
+and retained results; it does not copy history. Existing Evogene keys still use
+`telegram:<chat>:<topic>:<user>`. Old persona/paging callbacks remain bound to their
+original conversation. Already-running requests keep their captured scope.
+
+Each update rechecks configured membership. Selection callbacks are bound to the
+actual Telegram sender and accept only currently enabled memberships. A persisted
+preference never grants access. Accepted archive/outbox jobs still restore their
+trusted original scope after membership revocation, so history can finish
+committing; new AgentService requests are blocked before history/model/tool use.
+
+The current user's common profile, selected membership and organization attributes
+enter the existing E0 dynamic system context. Other users and memberships are
+excluded. Explicit requests and manual `/persona` choices take precedence over
+profile preferences. Job titles and profile notes neither grant permissions nor
+prove infrastructure facts. LLM interpretation remains responsible for meaning;
+code enforces membership and typed scope. Profiles are not graph records or
+checkpoint/history fields and are not copied to operational knowledge. Existing
+prompt diagnostics can include this request context under their configured
+logging/retention policy; do not put secrets in profile text.
+
+Legacy single-organization configs with `allowed_user_ids` are converted in memory
+to memberships of that sole organization. There is no file, Redis or history
+rewrite. Supplying both nonempty `users` and `allowed_user_ids` is rejected;
+legacy flat allowlists with several organizations require explicit memberships.
+Old private-chat bindings may remain in an operator config but do not choose a
+multi-membership user's private scope. For new configs, list groups only.
+
+Evogene's `attributes.domains` records `evo.corp`, `evogrid.internal`,
+`evogene.secure` and `evogene.host` as operator-supplied context. They are not
+ownership verification, DNS lookup results, access rules or routing domains.
+No public/internal or active/retired classification is inferred in this release.
+
 ## Graph and identity contracts
+
+Graph dumps retain the canonical Snapshot `network_domain_id` along with their
+record roots. Restoring and reindexing a dump therefore preserves inherited
+Interface-to-Subnet membership, including unknown scope and overlapping CIDRs
+in distinct domains. Reverse indexes are still derived; there is no per-host
+duplication of the default. Older dumps that omitted this field require their
+original configured routing context; the exporter cannot infer it from addresses.
 
 | Record | Identity and behavior |
 |---|---|

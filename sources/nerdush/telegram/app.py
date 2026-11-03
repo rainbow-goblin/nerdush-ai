@@ -32,6 +32,7 @@ from .handlers import (
     status_command,
 )
 from .persona import persona_callback, persona_command
+from .organizations import organization_callback, organization_command
 from .runtime import TelegramRuntime
 
 logger = logging.getLogger(__name__)
@@ -66,7 +67,7 @@ async def topology_operation(container, method):
 # begins.
 def build_telegram_application(container: Container) -> Application:
     authorized = AuthorizedMessageFilter(
-        container.settings.telegram.allowed_user_ids,
+        container.settings.telegram.enabled_user_ids,
         container.settings.telegram.allowed_chat_ids,
         settings=container.settings,
     )
@@ -344,6 +345,7 @@ def build_telegram_application(container: Container) -> Application:
 
     application.add_handler(CommandHandler("hello", hello_command, filters=authorized))
     application.add_handler(CommandHandler("persona", persona_command, filters=authorized))
+    application.add_handler(CommandHandler("organization", organization_command, filters=authorized))
     application.add_handler(CommandHandler("chat_new", new_command, filters=authorized))
     application.add_handler(CommandHandler("chat_end", end_command, filters=authorized))
     application.add_handler(
@@ -368,6 +370,7 @@ def build_telegram_application(container: Container) -> Application:
         CallbackQueryHandler(reply_page_callback, pattern=r"^nerdush:page:")
     )
     application.add_handler(CallbackQueryHandler(persona_callback, pattern=r"^nerdush:persona:"))
+    application.add_handler(CallbackQueryHandler(organization_callback, pattern=r"^nerdush:organization:"))
     application.add_handler(
         MessageHandler(
             authorized

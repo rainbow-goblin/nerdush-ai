@@ -15,6 +15,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SecretStr,
+    field_validator,
     model_validator,
 )
 
@@ -129,12 +130,51 @@ class TelegramActivitySettings(BaseModel):
         return self
 
 
+class UserProfileSettings(BaseModel):
+    """Explicit background, never an authorization policy or infrastructure fact."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    name: str | None = None
+    language: str | None = None
+    timezone: str | None = None
+    background: list[str] = Field(default_factory=list)
+    preferences: list[str] = Field(default_factory=list)
+
+    @field_validator("timezone")
+    @classmethod
+    def known_timezone(cls, value):
+        if value is not None:
+            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+            try:
+                ZoneInfo(value)
+            except (ZoneInfoNotFoundError, ValueError):
+                raise ValueError("unknown profile timezone") from None
+        return value
+
+
+class OrganizationMembershipSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    enabled: bool = True
+    position: str | None = None
+    team: str | None = None
+    responsibilities: list[str] = Field(default_factory=list)
+    context: str | None = None
+
+
+class TelegramUserSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    enabled: bool = True
+    profile: UserProfileSettings = Field(default_factory=UserProfileSettings)
+    memberships: dict[str, OrganizationMembershipSettings] = Field(default_factory=dict)
+
+
 class TelegramSettings(BaseModel):
     formats_catalog_file: str | None = None
     message_formats: MessageFormats = Field(default_factory=default_message_formats, exclude=True, repr=False)
     bot_token: SecretStr | None = None
     token_env: str = "NERDUSH_TELEGRAM_BOT_TOKEN"
     allowed_user_ids: set[int] = Field(default_factory=set)
+    users: dict[int, TelegramUserSettings] = Field(default_factory=dict)
     allowed_chat_ids: set[int] = Field(default_factory=set)
     reply_chunk_size: int = Field(default=4000, ge=500, le=4096)
     reply_timeout_seconds: float = Field(default=30.0, ge=5.0, le=120.0)
@@ -148,6 +188,19 @@ class TelegramSettings(BaseModel):
     concurrent_updates: int = Field(default=8, ge=1, le=64)
     update_dedup_ttl_seconds: int = Field(default=86_400, ge=60, le=604_800)
     activity: TelegramActivitySettings = Field(default_factory=TelegramActivitySettings)
+
+    @model_validator(mode="after")
+    def unique_user_authority(self):
+        if self.users and self.allowed_user_ids:
+            raise ValueError("telegram.users and legacy allowed_user_ids cannot both define access")
+        if any(user_id <= 0 for user_id in self.users):
+            raise ValueError("Telegram user IDs must be positive integers")
+        return self
+
+    @property
+    def enabled_user_ids(self) -> set[int]:
+        return ({key for key, user in self.users.items() if user.enabled}
+                if self.users else self.allowed_user_ids)
 
 
 class RedisSettings(BaseModel):
@@ -1708,8 +1761,37 @@ class Settings(BaseModel):
     profiling: ProfilingSettings = Field(default_factory=ProfilingSettings)
     bot_token: SecretStr
 
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_single_organization_allowlist(cls, data):
+        """Adopt old operator configs only where ownership is unambiguous."""
+        if not isinstance(data, dict):
+            return data
+        telegram = data.get("telegram", {})
+        if isinstance(telegram, TelegramSettings):
+            # Programmatic settings construction follows the same migration as YAML.
+            telegram = {name: getattr(telegram, name) for name in TelegramSettings.model_fields}
+        if not isinstance(telegram, dict):
+            return data
+        organizations = data.get("organizations", {})
+        legacy = telegram.get("allowed_user_ids")
+        if legacy and organizations and not telegram.get("users"):
+            if len(organizations) != 1:
+                raise ValueError("multiple organizations require explicit telegram.users memberships")
+            owner = next(iter(organizations))
+            data = {**data, "telegram": {**telegram, "allowed_user_ids": [],
+                "users": {user_id: {"memberships": {owner: {}}} for user_id in legacy}}}
+        return data
+
     @model_validator(mode="after")
     def organization_bindings_are_valid(self):
+        if self.telegram.users and not self.organizations:
+            raise ValueError("telegram.users requires configured organizations")
+        if self.organizations and self.telegram.allowed_user_ids:
+            raise ValueError("organizations require explicit telegram.users memberships")
+        for user in self.telegram.users.values():
+            if not user.memberships.keys() <= self.organizations.keys():
+                raise ValueError("Telegram memberships must reference configured organizations")
         chats, namespaces, global_owners, outputs = {}, {}, [], set()
         for organization_id, organization in self.organizations.items():
             if any(not key.strip() for key in organization.network_domains):
@@ -1750,6 +1832,35 @@ class Settings(BaseModel):
         """Resolve configured ownership; an empty allow-list grants no access."""
         return next((key for key, value in self.organizations.items()
                      if chat_id in value.telegram.allowed_chat_ids), None)
+
+    def organizations_for_user(self, user_id: int) -> list[str]:
+        user = self.telegram.users.get(user_id)
+        if user is None or not user.enabled:
+            return []
+        return [owner for owner, membership in user.memberships.items()
+                if membership.enabled and owner in self.organizations]
+
+    def authorize_thread(self, thread_id: str) -> tuple[str, int]:
+        """Validate direct agent calls without trusting caller-supplied profiles."""
+        owner = self.organization_for_thread(thread_id)
+        try:
+            _, chat, _, user, _ = thread_id.split(":", 4)
+            chat_id, user_id = int(chat), int(user)
+        except (ValueError, AttributeError):
+            raise PermissionError("organization_thread_invalid") from None
+        if owner not in self.organizations_for_user(user_id):
+            raise PermissionError("organization_membership_required")
+        if chat_id != user_id and self.organization_for_chat(chat_id) != owner:
+            raise PermissionError("organization_chat_mismatch")
+        return owner, user_id
+
+    def user_context_for_thread(self, thread_id: str) -> dict:
+        owner, user_id = self.authorize_thread(thread_id)
+        user, organization = self.telegram.users[user_id], self.organizations[owner]
+        membership = user.memberships[owner].model_dump(exclude={"enabled"}, exclude_none=True)
+        return {"organization": {"id": owner, "name": organization.name,
+                    **organization.attributes.model_dump(exclude_none=True)},
+                "user": user.profile.model_dump(exclude_none=True), "membership": membership}
 
     def organization_for_thread(self, thread_id: str) -> str | None:
         namespace = thread_id.split(":", 1)[0]

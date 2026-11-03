@@ -494,6 +494,14 @@ class SessionRepository:
     def _catalog_key(conversation_id: str) -> str:
         return f"nerdush:conversation:{conversation_id}:sessions"
 
+    async def organization_preference(self, chat_id: int, user_id: int) -> str | None:
+        """Routing preference only; callers revalidate membership on every update."""
+        value = await self.redis.get(f"nerdush:telegram:organization:{chat_id}:{user_id}")
+        return value.decode() if isinstance(value, bytes) else value
+
+    async def set_organization_preference(self, chat_id: int, user_id: int, organization: str) -> None:
+        await self.redis.set(f"nerdush:telegram:organization:{chat_id}:{user_id}", organization)
+
     async def persona_preferences(self, conversation_id: str) -> dict[str, str]:
         """Read conversation-scoped choices independently of session rollover."""
         values = await self.redis.hgetall(
