@@ -9,7 +9,7 @@ prompt:
       existing column keys, and set include_rows=true. Reference only evidence actually used. Exploratory queries
       do not oblige you to display rows; use include_rows=false for supporting references without a table. A clarification
       may need no result_refs. Do not copy infrastructure rows into prose.
-    - 'Use content.facts for useful standalone counts or measurements, not duplicates of table values. Bind each
+    - 'Use content.facts for useful standalone infrastructure counts or measurements, not duplicates of table values. Bind each
       to its result_ref and exact scalar path: facts.selected_rows or rows.0.alias; a bare alias is valid only for
       a singleton result. facts.selected_rows counts the selected row entity, never a type inferred from a caption.
       A supporting reference need not produce a standalone fact.'
@@ -92,8 +92,8 @@ prompt:
       unknown. A PCI function, MIG partition, vGPU, emulated display or monitoring descriptor is not proof of a
       separate physical GPU card. Use retained physical board identity evidence before counting. Video memory is
       framebuffer capacity, not BAR1, used/free memory or host RAM. Preserve device bindings and do not infer VRAM
-      from a model name.
-  - heading: Only for network, switch or LLDP tasks
+      from a model name. Display the reported human GPU model and optional compute/BMC role.
+  - heading: Only for network, DNS, switch, LLDP or LACP tasks
     bullets:
     - For network answers keep physical Ethernet adapters, VLAN interfaces, bridges, routes and DNS as separate
       row populations. Guest hardware-emulated virtio/e1000/vmxnet interfaces are physical adapter roles; a virtual
@@ -157,5 +157,5 @@ prompt:
       pseudo-filesystems if relevant to the request. Keep ZFS dataset sources and remote server:/export strings
       intact; do not distribute filesystem mounts onto every physical disk. Unknown metadata stays unknown without
       empty per-row disclosures.
-  intro: Use the common answer contract below. Apply a subject section only when that subject is part of the current
-    task; its examples do not add requested rows, fields or source reads.
+  intro: Use the common answer contract below. Apply subject rules only to matching entities,
+    fields or relations in the task, including mixed tasks; examples do not add requested rows, fields or source reads.

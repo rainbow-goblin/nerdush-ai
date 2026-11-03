@@ -87,7 +87,7 @@ async def test_shipped_prompt_keeps_static_prefix_and_reference_base_across_subj
         assert context.content not in json.dumps(body)
         assert questions[index] in json.dumps(body)
         assert all(question not in json.dumps(body) for question in questions if question != questions[index])
-    system_items = [[item for item in body["input"] if item.get("role") == "system"]
+    system_items = [[item for item in body["input"] if item.get("role") in {"system", "developer"}]
                     for body in captured[1:]]
     assert system_items[0] and all(items == system_items[0] for items in system_items)
 
