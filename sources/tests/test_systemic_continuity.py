@@ -104,6 +104,8 @@ def test_interface_subnets_survive_missing_network_id_and_ambiguous_lldp_alias()
     first.aliases = second.aliases = ['ambiguous-peer']
     from nerdush.topology2.class_factory import from_mapping
     first.network = from_mapping(type(first.network), {'interfaces':{'eno1':{'name':'eno1','addresses':{'192.0.2.12':{'prefix':24}}}}})
+    from nerdush.topology2.records import Subnet
+    graph.subnets['test'] = Subnet(cidr='192.0.2.0/24', declaration='configured')
     reindex(graph)
     assert 'ambiguous-peer' not in graph.indexes.semantic.aliases
     rows = [row for row in graph.indexes.semantic.view.subnets.values() if row.interface == 'eno1']

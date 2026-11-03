@@ -37,6 +37,8 @@ def as_tree(snapshot: Snapshot, declaration: Declaration | None = None, *, compa
             roots[name] = to_mapping(getattr(snapshot, name), declaration, compact=compact)
     semantic = getattr(snapshot, "semantic", None)
     return {
+        **({"scope": {"platform": "nerdush", "organization_id": snapshot.organization.id}}
+           if getattr(snapshot, "organization", None) is not None else {}),
         "derived": {"configured_relations": {key: asdict(value) for key, value in semantic.configured_relations.items()}} if semantic else {},
         "root": roots,
     }

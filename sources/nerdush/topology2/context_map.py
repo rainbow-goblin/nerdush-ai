@@ -68,7 +68,7 @@ def overview(resident) -> dict:
     subnets = defaultdict(dict)
     for key, item in view.subnets.items():
         if ":" not in item.address:
-            subnets[item.cidr, item.source][owner("subnets", key)] = item.host
+            subnets[item.network_domain_id, item.network_id, item.cidr, item.source][owner("subnets", key)] = item.host
     sources = []
     profiles = {}
     observed_times = set()
@@ -90,8 +90,18 @@ def overview(resident) -> dict:
     for row in sources:
         row[3], row[4], row[5] = time_index.get(row[3]), time_index.get(row[4]), profile_index[row[5]]
     return {
+        "native_domains": {
+            "gcp": {"projects": len(snapshot.gcp.projects), "resources": len(snapshot.gcp.resources),
+                    "acquisition_state": snapshot.gcp.acquisition.state},
+            "kubernetes": {"clusters": len(snapshot.kubernetes.clusters),
+                "objects": sum(len(cluster.objects) for cluster in snapshot.kubernetes.clusters.values()),
+                "acquisition_state": snapshot.kubernetes.acquisition.state},
+        },
         "metadata": {
             "format": "nerdush-topology-overview-v1",
+            "organization_id": getattr(snapshot.organization, "id", None),
+            "organization_name": getattr(snapshot.organization, "name", None),
+            "network_domain_id": snapshot.network_domain_id,
             "generation": resident.generation,
             "collected_at": resident.collected_at,
             "scope": "Published static observations; not current monitoring state.",
@@ -122,9 +132,9 @@ def overview(resident) -> dict:
             for key, clients in mounts.items()]),
         "nfs_exports": _table("host path owner", [
             [item.host, item.path, owner("nfs_exports", key)] for key, item in view.nfs_exports.items()]),
-        "subnet_memberships": _table("cidr source hosts host_owners", [
-            [cidr, source, *members(hosts)]
-            for (cidr, source), hosts in subnets.items()]),
+        "subnet_memberships": _table("network_domain_id network_id cidr source hosts host_owners", [
+            [domain, network_id, cidr, source, *members(hosts)]
+            for (domain, network_id, cidr, source), hosts in subnets.items()]),
         "configured_dependencies": _table("provider relation address target_hosts binding name port observed_at_index provider_owner target_owners", [
             [item.provider, item.relation, item.address, [snapshot.hosts[asset].name for asset in assets],
              item.binding, item.name, item.port, time_index.get(item.observed_at),

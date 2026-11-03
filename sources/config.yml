@@ -4,6 +4,31 @@ paths:
   # Relative runtime/mounted paths below are resolved against this deployment root.
   base_dir: /opt/nerdush
 
+# Nerdush is the technical root; each organization owns a separate resident graph.
+organizations:
+  evogene:
+    name: Evogene
+    attributes:
+      description: Evogene infrastructure
+      domains: []
+      labels: {}
+    # Preserve existing sessions, archived passports, outbox retries and history.
+    conversation_namespace: telegram
+    network_domains:
+      evogene-lan:
+        name: Evogene LAN
+        kind: lan
+    telegram:
+      allowed_chat_ids:
+      - -1003690235201
+      - 392865341
+      - 641423805
+      - 5922733167
+      - 8635132479
+    infrastructure:
+      # The existing source settings below belong explicitly to Evogene.
+      use_global_configuration: true
+
 telegram:
   # Layouts, state icons, localized paging labels and command templates.
   formats_catalog_file: YAML/presentation/telegram.yml
@@ -14,8 +39,7 @@ telegram:
   - 641423805
   - 5922733167
   - 8635132479
-  allowed_chat_ids:
-  - -1003690235201
+  allowed_chat_ids: []  # Organization bindings above own group and private chats.
   reply_chunk_size: 4000
   reply_timeout_seconds: 30
   # Retain already-rendered replies for user-requested next-N/all delivery.
@@ -128,6 +152,7 @@ network_discovery:
   nmap_dns_servers: []
   networks:
     - id: NET8
+      network_domain_id: evogene-lan
       name: NET8
       cidr: 192.168.8.0/22
       role_hint: null
@@ -137,6 +162,7 @@ network_discovery:
         - 192.168.114.1
 
     - id: NET52
+      network_domain_id: evogene-lan
       name: NET52
       cidr: 192.168.52.0/22
       role_hint: null
@@ -144,6 +170,7 @@ network_discovery:
         - 192.168.55.230
 
     - id: NET22
+      network_domain_id: evogene-lan
       name: NET22
       cidr: 192.168.20.0/22
       role_hint: null
@@ -151,6 +178,7 @@ network_discovery:
         - 192.168.22.250
 
     - id: NET72
+      network_domain_id: evogene-lan
       name: NET72
       cidr: 192.168.72.0/22
       role_hint: null
@@ -183,6 +211,7 @@ dns_resolution:
   # Endpoint scanning defaults to YAML/dns_references.yml. Optional
   # reference_paths overrides those paths; OS/hardware descriptions stay out.
 topology:
+  network_domain_id: evogene-lan
   redis_prefix: nerdush:topology:v1
   generation_ttl_seconds: 1209600
   ansible_inventory_baseline: bot/recipes/hosts

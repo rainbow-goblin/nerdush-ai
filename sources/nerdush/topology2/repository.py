@@ -63,6 +63,8 @@ class Topology2Repository:
         self.enricher = enricher
         self.dns_resolver = dns_resolver
         self.network_discovery = network_discovery
+        self.organization = None
+        self.network_domain_id = None
         self.check_mk_enabled = check_mk_enabled
         self._resident: ResidentGraph | None = None
         self._lock = asyncio.Lock()
@@ -243,6 +245,11 @@ class Topology2Repository:
             except ValueError:
                 return {"status": "invalid", "error": "invalid_historical_entity_reference",
                         "generation": resident.generation}
+            organization = getattr(resident.snapshot, "organization", None)
+            recorded_owner = dict(identity.scope).get("organization_id")
+            if recorded_owner is not None and recorded_owner != getattr(organization, "id", None):
+                return {"status": "invalid", "error": "historical_organization_mismatch",
+                        "generation": resident.generation}
             expected_kind = {"host": "Host", "monitoring_target": "MonitoringTarget"}.get(entity_kind, entity_kind)
             if identity.kind != expected_kind or (identity.generation is not None
                     and identity.generation != reference.get("graph_generation")):
@@ -417,11 +424,21 @@ class Topology2Repository:
                     raise Topology2Unavailable("connection inventory preparation failed: " + ", ".join(failed_inventory))
             snapshot = await asyncio.to_thread(build, raw, catalogue=self.reader.catalogue,
                                                enrichment=enrichment, rebuild_indexes=False)
+            snapshot.network_domain_id = self.network_domain_id
+            if self.organization is not None:
+                from .records import Organization, from_mapping
+                owner, settings = self.organization
+                snapshot.organization = from_mapping(Organization, {
+                    "id": owner, "name": settings.name, **settings.attributes.model_dump(exclude_none=True),
+                    "network_domains": {key: {"id": key, **value.model_dump()} for key, value in settings.network_domains.items()},
+                    "sources": {"configuration": {"metadata": {"state": "configured", "adapter": "sources/config.yml"}}},
+                })
             if self.network_discovery is not None:
                 from .records import Subnet
                 for network in getattr(getattr(self.network_discovery, "settings", None), "networks", ()):
-                    snapshot.subnets[network.cidr] = Subnet(cidr=network.cidr, declaration="configured",
+                    snapshot.subnets[network.id] = Subnet(cidr=network.cidr, declaration="configured",
                         network_id=network.id, name=network.name,
+                        network_domain_id=getattr(network, "network_domain_id", None),
                         dns_domains=getattr(network, "dns_domains", []),
                         dns_servers=network.dns_servers if network.dns_servers is not None else self.network_discovery.settings.nmap_dns_servers)
                 from .discovery_enrichment import enrich_cached
@@ -518,9 +535,11 @@ def build_repository(settings: CheckmkSettings, query_limits: Topology2QuerySett
         check_mk_enabled = any(True for _ in enricher.registry.phase("static", topology_settings))
     elif topology_settings is not None and topology_settings.collectors.remote_enabled:
         raise ValueError("remote topology collectors require topology.enrichment settings")
-    return Topology2Repository(build_reader(
+    repository = Topology2Repository(build_reader(
         settings.livestatus_socket, catalogue, timeout_seconds=settings.query_timeout_seconds,
         max_concurrent=settings.max_concurrent_queries,
     ), query_limits, live_enabled=live_enabled, check_mk_enabled=check_mk_enabled, enricher=enricher)
+    repository.network_domain_id = getattr(topology_settings, "network_domain_id", None)
+    return repository
 
 

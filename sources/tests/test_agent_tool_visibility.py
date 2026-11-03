@@ -45,7 +45,7 @@ def test_cli_reports_the_same_active_tool_surface():
 def test_graph_tool_uses_the_shared_request_result_service():
     container = _container()
     assert container.agent.topology2 is container.topology2
-    assert container.agent.query_service.repository is container.topology2
+    assert container.agent.query_service.repository is container.organizations["evogene"].topology2
     tool = next(tool for tool in container.agent.model_tools if tool.name == "query_infrastructure")
     description = tool.description
     assert "result_ref" in description and "Cypher" in description

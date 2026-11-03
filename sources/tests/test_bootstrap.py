@@ -19,14 +19,14 @@ def test_only_current_graph_is_wired(container):
     assert container.agent.nlp_router is container.nlp_router
     assert [t.name for t in container.agent.model_tools] == ["search_conversation_segments", "get_conversation_segment", "search_web", "query_infrastructure", "resolve_dns"]
     assert [t.name for t in container.agent.tools] == ["search_conversation_segments", "get_conversation_segment", "search_web", "query_infrastructure", "resolve_dns"]
-    assert container.topology2.dns_resolver is container.dns_resolution
+    assert container.topology2.dns_resolver is container.organizations["evogene"].dns_resolution
     assert container.agent.standard is container.settings.agent.interface_standard
     assert container.agent.infrastructure_service.standard is container.agent.standard
     assert set(container.agent.enabled_collector_sources) <= (
         set(container.agent.infrastructure_service.adapters) | {"web_search"}
     )
     assert not hasattr(container, "topology_repository")
-    assert container.topology2.network_discovery is container.network_discovery
+    assert container.topology2.network_discovery is container.organizations["evogene"].network_discovery
     assert container.network_discovery.redis is container.redis.runtime
     assert not hasattr(container, "semantic_catalog")
 
@@ -60,8 +60,8 @@ async def test_bootstrap_tool_boundary_follows_web_configuration(monkeypatch, we
             expected.add("resolve_dns")
         assert {tool.name for tool in built.agent.tools} == expected
         assert {tool.name for tool in built.agent.model_tools} == expected
-        assert built.agent.infrastructure_service.graph is built.query_service
-        assert built.agent.infrastructure_service.repository is built.topology2
+        assert built.agent.infrastructure_service.graph is built.organizations["evogene"].query_service
+        assert built.agent.infrastructure_service.repository is built.organizations["evogene"].topology2
         assert built.agent.settings.action_catalog is settings.agent.action_catalog
     finally:
         await built.redis.close()

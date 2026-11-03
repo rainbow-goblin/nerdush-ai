@@ -3,6 +3,8 @@
 # long output, and conversation identity.
 
 from __future__ import annotations
+
+from .access import authorized_update
 import time
 
 import asyncio
@@ -84,8 +86,9 @@ def _topic_id(update: Update) -> int:
 # Build the stable conversation key from chat, forum topic, and user identifiers.
 # A topic receives its own thread while ordinary chats use topic zero.
 def _conversation_id(update: Update) -> str:
+    from nerdush.organization import conversation_namespace
     return (
-        f"telegram:{update.effective_chat.id}:{_topic_id(update)}:"
+        f"{conversation_namespace()}:{update.effective_chat.id}:{_topic_id(update)}:"
         f"{update.effective_user.id}"
     )
 
@@ -275,7 +278,7 @@ async def graph2_dump_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     user = update.effective_user
     if (
         chat is None or chat.type != "private" or user is None
-        or user.id not in container.settings.telegram.allowed_user_ids
+        or not authorized_update(container.settings, user, chat)
     ):
         if message is not None:
             await _send_reply_page(update, formats.render('commands.graph2_dump.forbidden'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
@@ -1529,10 +1532,7 @@ async def reply_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE
             }
         ),
     )
-    settings = _container(context).settings.telegram
-    if (update.effective_user.id not in settings.allowed_user_ids or
-        (update.effective_chat.type != "private" and settings.allowed_chat_ids and
-         update.effective_chat.id not in settings.allowed_chat_ids)):
+    if not authorized_update(_container(context).settings, update.effective_user, update.effective_chat):
         await query.answer(formats.render('commands.reply_page_callback.access_denied'), show_alert=True)
         return
     if match is None:

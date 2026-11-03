@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from nerdush.organization import organization_request
+
 import asyncio
 import hashlib
 import json
@@ -104,7 +106,9 @@ class AgentService(E0Nodes):
         persistence_outbox=None,
         nlp_router=None,
         checkpointer=None,
+        organization_settings=None,
     ):
+        self.organization_settings = organization_settings
         tool_names = [tool.name for tool in tools]
         if ("query_infrastructure" not in tool_names
                 or len(tool_names) != len(set(tool_names))
@@ -161,7 +165,7 @@ class AgentService(E0Nodes):
         registered_sources = (
             infrastructure_service.adapters if infrastructure_service is not None else {}
         )
-        self.enabled_collector_sources = frozenset(
+        self._enabled_collector_sources = frozenset(
             name for name in registered_sources if infrastructure_service.enabled(name)
         ) | (
             frozenset({"web_search"}) if "search_web" in tool_names
@@ -201,6 +205,19 @@ class AgentService(E0Nodes):
         builder.add_edge("present_answer", "persist")
         builder.add_edge("persist", END)
         self.graph = builder.compile(checkpointer=checkpointer)
+
+    @property
+    def enabled_collector_sources(self):
+        from nerdush.organization import OrganizationService
+        service = self.infrastructure_service
+        if isinstance(service, OrganizationService):
+            return frozenset(name for name in service.adapters if service.enabled(name)) | (
+                self._enabled_collector_sources & {"web_search"})
+        return self._enabled_collector_sources
+
+    @enabled_collector_sources.setter
+    def enabled_collector_sources(self, value):
+        self._enabled_collector_sources = value
 
     def _observed_node(
         self,
@@ -549,7 +566,8 @@ class AgentService(E0Nodes):
                     and getattr(self.topology2, "ready", False) else None)
         query_instructions = self.settings.e0_declaration.tools["query_infrastructure"].description
         creation_policy = (policy.creation_instructions, policy.creation_reasoning_effort, policy.creation_max_output_tokens)
-        key = (resident.generation if resident else None, resident.collected_at if resident else None,
+        from nerdush.organization import organization_id
+        key = (organization_id(), resident.generation if resident else None, resident.collected_at if resident else None,
                getattr(resident.snapshot.indexes, "build_id", None) if resident else None,
                policy.mode, policy.instructions, query_instructions, creation_policy)
         if self._reference_cache and self._reference_cache[0] == key:
@@ -792,6 +810,7 @@ class AgentService(E0Nodes):
             raise RuntimeError("graph stream completed without a final answer")
         return {"answer": answer}
 
+    @organization_request
     async def respond(
         self,
         thread_id: str,

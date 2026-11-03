@@ -674,10 +674,22 @@ class CypherRequest:
         successful output rows alone cannot prove acquisition completeness.
         The existing catalogue remains authoritative for collection queries.
         """
-        failures = getattr(self.resident.snapshot, "source_failures", {})
+        failures = dict(getattr(self.resident.snapshot, "source_failures", {}))
+        # Optional domain coverage is declared with the record schema. Query
+        # execution or an empty collection never establishes successful acquisition.
+        from nerdush.topology2.query_common import member
+        for field, spec in self.schema.kinds.get("Snapshot", {}).get("fields", {}).items():
+            definition = self.schema.kinds.get(spec["type"], {})
+            status_field = definition.get("acquisition_field")
+            if status_field is None:
+                continue
+            metadata = member(member(self.resident.snapshot, field), status_field)
+            if member(metadata, "state") != "ok":
+                failures[definition["source"]] = member(metadata, "reason") or member(metadata, "state") or "unknown_acquisition"
         if not failures:
             return []
         catalogue = self.service.graph.repository.reader.catalogue
+        collection = getattr(catalogue, "collection", {})
         sources, paths = set(), set()
         host_scope = False
         for label in executor.scanned_labels:
@@ -708,16 +720,16 @@ class CypherRequest:
             for _, path in self.view.canonical_origins(node, field):
                 host_scope = True
                 paths.add(path)
-        queries = {spec["query"] for path, spec in catalogue.document.get("paths", {}).items()
+        queries = {spec["query"] for path, spec in getattr(catalogue, "document", {}).get("paths", {}).items()
                    if any(not path or not selected or path == selected or path.startswith(selected + ".")
                           or selected.startswith(path + ".") for selected in paths)}
         if host_scope:
-            queries.update(spec["query"] for spec in catalogue.collection.values() if spec["required"])
+            queries.update(spec["query"] for spec in collection.values() if spec["required"])
         snapshot = self.resident.snapshot
         populations = [*snapshot.hosts.values(), *snapshot.monitoring_targets.values()]
         producers = {source for host in populations for source in host.sources}
         producers.update(spec.get("source") for spec in self.schema.kinds.values())
-        known = set(catalogue.queries) | producers
+        known = set(getattr(catalogue, "queries", {})) | producers
         operands = []
         from nerdush.topology2.source_views import owner_key
         owner_names = {owner_key(snapshot, host): host.name for host in populations}
@@ -727,7 +739,7 @@ class CypherRequest:
         result = []
         for source, failure in failures.items():
             role, _, owner = source.partition(":")
-            query = catalogue.collection.get(role, {}).get("query", source)
+            query = collection.get(role, {}).get("query", source)
             if role == "dns":
                 # Individual answers carry their own failures. A discovery bound
                 # limits enumeration for that owner, not every returned binding.
@@ -740,7 +752,7 @@ class CypherRequest:
                 if not relevant:
                     continue
                 failure = "DNS name enumeration is incomplete for the selected host" if dns_reads else str(failure)
-            elif role in producers and role not in catalogue.collection:
+            elif role in producers and role not in collection:
                 selected = [host for host in populations if not owner or host.name == owner]
                 relevant = role in sources
                 for host in selected:
@@ -817,6 +829,10 @@ class CypherRequest:
             for node, field in reads:
                 if not isinstance(node, Node):
                     continue
+                if node.host is None and node.origin is None:
+                    from nerdush.topology2.source_views import record_origins
+                    for contribution in record_origins(node.value, field):
+                        retained[repr(contribution)] = contribution
                 if node.path.startswith(("dns_lookups.", "dns_resolutions.")):
                     from nerdush.topology2.dns_enrichment import node_origins
                     for contribution in node_origins(self.resident.snapshot, node.path):

@@ -12,6 +12,7 @@ from typing import Any
 
 from nerdush.bootstrap import build_container
 from nerdush.config import load_settings
+from nerdush.organization import operator_scope
 from nerdush.tool_cli import describe_tool, describe_tools, invoke_tool
 
 
@@ -30,6 +31,7 @@ def _parser() -> argparse.ArgumentParser:
         default=Path(__file__).resolve().parents[1] / "config.yml",
         help="Nerdush YAML configuration (default: sources/config.yml)",
     )
+    parser.add_argument("--organization", help="Configured organization; required when more than one exists")
     commands = parser.add_subparsers(dest="command", required=True)
 
     listing = commands.add_parser("list", help="List configured runtime tools")
@@ -89,6 +91,11 @@ def _print_description(item: dict[str, Any], *, as_json: bool) -> None:
 async def _run(args: argparse.Namespace) -> int:
     settings = load_settings(args.config)
     container = build_container(settings)
+    with operator_scope(settings, getattr(args, "organization", None)):
+        return await _run_scoped(args, container)
+
+
+async def _run_scoped(args, container):
     try:
         if args.command == "list":
             tools = describe_tools(container.agent)
@@ -105,7 +112,7 @@ async def _run(args: argparse.Namespace) -> int:
             _print_description(describe_tool(container.agent, args.tool), as_json=args.json)
             return 0
         arguments = _arguments(args.args)
-        if args.tool == "query_topology2" and arguments.get("request", {}).get("operation", "query") == "query":
+        if args.tool == "query_infrastructure":
             await container.topology2.initialize()
         result = await invoke_tool(container.agent, args.tool, arguments)
         # A local operator has no model window: emit the complete bounded result.
@@ -125,6 +132,7 @@ async def _run(args: argparse.Namespace) -> int:
         )
         return 0
     finally:
+        container.topology2.close()
         await container.redis.close()
 
 

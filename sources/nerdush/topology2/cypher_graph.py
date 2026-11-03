@@ -117,6 +117,11 @@ class GraphSchema:
                 self.relationships.setdefault(name, []).append((owner, path, child))
         self.relationships["LLDP"] = [("Port", (), "Port"), ("Interface", (), "Interface")]
         self.relationships["IN_SUBNET"] = [("Interface", (), "Subnet")]
+        self.reference_links = getattr(schema.declaration, "reference_links", ())
+        self.reference_types = {link["relationship"] for link in self.reference_links}
+        for link in self.reference_links:
+            owner = schema.root_kind(link["path"].split("."))
+            self.relationships.setdefault(link["relationship"], []).append((owner, (), link["target"]))
         if "ConfiguredRelation" in self.kinds:
             self.relationships["CONFIGURED_FOR"] = [("ConfiguredRelation", (), "Host")]
             self.relationships["PROVIDES_CONFIG"] = [("Host", (), "ConfiguredRelation")]
@@ -391,15 +396,6 @@ class GraphView:
                             visit(item, depth + 1)
             visit(self.root)
             self.metrics["label_access"][key] = "declared_traversal"
-        if label == "Subnet":
-            from .subnets import interface_subnets
-            known = {member(node.value, "cidr"): node for node in nodes}
-            for interface in self.scan("Interface"):
-                for _, _, cidr in interface_subnets(interface.value):
-                    if cidr not in known:
-                        known[cidr] = self.node("Subnet", {"cidr": cidr, "declaration": "discovered", "dns_servers": []},
-                                                ("observed_subnet", cidr), cidr)
-                        nodes.append(known[cidr])
         self.labels[key] = list(dict.fromkeys(nodes))
         return self.labels[key]
 
@@ -441,20 +437,28 @@ class GraphView:
                     self.edge(providers[id(relation.host)], relation, kind)
             return
         if kind == "IN_SUBNET":
-            from .subnets import interface_subnets
+            from .subnets import interface_subnets, scoped_subnets, network_domain
             subnets = {str(node.key): node for node in self.scan("Subnet")}
             by_cidr = {}
             for subnet in subnets.values():
                 by_cidr.setdefault(member(subnet.value, "cidr"), []).append(subnet)
             for node in self.scan("Interface"):
                 attachments = {}
+                allowed = {key for key, _ in scoped_subnets(self.snapshot, node.host, node.value)}
                 reference = member(node.value, "network_id")
-                if reference in subnets:
+                if (member(self.snapshot, "organization") is not None
+                        and network_domain(self.snapshot, node.host, node.value) is None and reference not in subnets):
+                    issue = {"source": "topology", "code": "network_scope_unknown", "stage": "resolve"}
+                    self._reference_issues.setdefault((node.uid, kind, "out"), []).append(issue)
+                    for _, _, cidr in interface_subnets(node.value):
+                        for candidate in by_cidr.get(cidr, ()):
+                            self._reference_issues.setdefault((candidate.uid, kind, "in"), []).append(issue)
+                if reference in subnets and reference in allowed:
                     attachments[subnets[reference]] = {"observation_paths": ["network_id"], "addresses": []}
                 # Every explicitly observed address/prefix is an independent
                 # network attachment. A legacy single network_id cannot hide it.
                 for address, prefix, cidr in interface_subnets(node.value):
-                    candidates = by_cidr.get(cidr, [])
+                    candidates = [candidate for candidate in by_cidr.get(cidr, []) if candidate.key in allowed]
                     explicit = subnets.get(reference)
                     if explicit in candidates:
                         subnet = explicit
@@ -469,10 +473,9 @@ class GraphView:
                             self._reference_issues.setdefault((candidate.uid, kind, "in"), []).append(issue)
                         continue
                     else:
-                        value = {"cidr": cidr, "declaration": "discovered", "dns_servers": []}
-                        subnet = self.node("Subnet", value, ("observed_subnet", cidr), cidr)
-                        subnets[cidr] = subnet
-                        by_cidr[cidr] = [subnet]
+                        # An observed prefix is evidence on its Interface. It
+                        # does not declare another subnet root in this graph.
+                        continue
                     evidence = attachments.setdefault(subnet, {"observation_paths": [], "addresses": []})
                     evidence["observation_paths"].append(f"addresses.{address}.prefix")
                     evidence["addresses"].append({"address": address, "prefix": prefix})
@@ -599,6 +602,35 @@ class GraphView:
                             self.budget.check()
                             self._reference_issues.setdefault((candidate.uid, "in"), []).append(issue)
 
+    def _indexed_reference_neighbors(self, node, kind, direction):
+        """Wrap only the requested generation-local adjacency; no inventory scan."""
+        bundle = self.snapshot.indexes
+        if bundle is None or bundle.entities is None:
+            raise QueryError("entity_reference_index_unavailable")
+        def wrap(address):
+            path, row = address
+            scope = bundle.scopes[path]
+            record, owner = scope.rows[row]
+            location = bundle.context_paths.get(id(owner), path)
+            uid = ("resident", id(owner.host), path, location, str(owner.key))
+            return self.node(scope.kind, record, uid, owner.key, location, owner.host,
+                             address=bundle.context_addresses.get(id(owner)))
+        result = []
+        for address in bundle.entities.by_record.get(id(node.value), ()):
+            if wrap(address) != node:
+                continue
+            for side in ("out", "in"):
+                if direction == ("in" if side == "out" else "out"):
+                    continue
+                for issue in bundle.reference_link_issues.get((address, kind, side), ()):
+                    if issue not in self.issues:
+                        self.issues.append(issue)
+                for source, target, field_name, ordinal in bundle.reference_links.get((address, kind, side), ()):
+                    edge = Relationship(wrap(source), wrap(target), kind, (field_name, ordinal),
+                                        {"observation_paths": [field_name]})
+                    result.append((edge, edge.end if side == "out" else edge.start))
+        return result
+
     def neighbors(self, node, kinds, direction, *, peer_hosts=None):
         """Return directed adjacency; reverse containment is built once per type."""
         kinds = kinds or tuple(self.schema.relationships)
@@ -606,6 +638,9 @@ class GraphView:
         for kind in kinds:
             if kind not in self.schema.relationships:
                 raise QueryError(f"unknown_relationship_type: {kind}")
+            if kind in self.schema.reference_types:
+                result.extend(self._indexed_reference_neighbors(node, kind, direction))
+                continue
             if kind in {"LLDP", "IN_SUBNET", "CONFIGURED_FOR", "PROVIDES_CONFIG"}:
                 self._references(kind, node.kind)
             if kind == "LLDP":

@@ -120,14 +120,10 @@ async def persona_callback(update, context) -> None:
     container = _container(context)
     formats = _message_formats(container)
     settings = container.settings.agent.persona
-    telegram = container.settings.telegram
     language = _language(update)
     parts = str(query.data or "").split(":")
-    authorized = update.effective_user.id in telegram.allowed_user_ids and (
-        update.effective_chat.type == "private"
-        or not telegram.allowed_chat_ids
-        or update.effective_chat.id in telegram.allowed_chat_ids
-    )
+    from .access import authorized_update
+    authorized = authorized_update(container.settings, update.effective_user, update.effective_chat)
     if (
         not authorized
         or len(parts) not in {4, 5}

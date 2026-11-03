@@ -233,6 +233,7 @@ def _normalize_ipv4_dns_servers(values: list[str], *, field_name: str) -> list[s
 class NetworkDiscoveryNetworkSettings(BaseModel):
     id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
     cidr: str
+    network_domain_id: str | None = None
     name: str = ""
     role_hint: str | None = None
     # None inherits network_discovery.nmap_dns_servers; [] explicitly uses
@@ -428,6 +429,7 @@ class TopologySettings(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
     enabled: bool = True
+    network_domain_id: str | None = None
     collectors: TopologyCollectorSettings = Field(default_factory=TopologyCollectorSettings)
     enrichment: GraphEnrichmentSettings | None = None
     redis_prefix: str = "nerdush:topology:v1"
@@ -555,6 +557,12 @@ class TopologySettings(BaseModel):
         default_factory=lambda: ["all", "!facter", "!ohai"]
     )
     ansible_gpu_on_virtual_machines: bool = False
+
+    @property
+    def inventory_access_enabled(self) -> bool:
+        return self.collectors.remote_enabled or any((self.linux_proc_tools_enabled,
+            self.pfsense_config_enabled, self.network_probe_tools_enabled, self.snmp_tools_enabled,
+            self.juniper_netconf_enabled and self.juniper_netconf_tools_enabled))
 
     # Validate topology and discovery limits as one coherent settings group.
     @model_validator(mode="after")
@@ -1611,12 +1619,77 @@ class ProfilingSettings(BaseModel):
     default_top: int = Field(default=30, ge=1, le=500)
 
 
+class OrganizationAttributes(BaseModel):
+    """Operator-owned organization metadata, independent of source credentials."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    description: str | None = None
+    domains: list[str] = Field(default_factory=list)
+    labels: dict[str, str] = Field(default_factory=dict)
+
+
+class OrganizationTelegramSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    allowed_chat_ids: set[int] = Field(default_factory=set)
+
+
+class NetworkDomainSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    name: str
+    kind: Literal["lan", "vrf", "vpc", "overlay", "unknown"]
+    labels: dict[str, str] = Field(default_factory=dict)
+
+
+class OrganizationInfrastructureSettings(BaseModel):
+    """One organization's inputs to the existing infrastructure pipeline.
+
+    Only an explicitly named legacy owner may consume the top-level source
+    settings. Other organizations never inherit its sockets or credentials.
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    use_global_configuration: bool = False
+    checkmk: CheckmkSettings | None = None
+    topology: TopologySettings | None = None
+    network_discovery: NetworkDiscoverySettings | None = None
+    dns_resolution: DnsResolutionSettings | None = None
+
+    @model_validator(mode="after")
+    def source_configuration_is_explicit(self):
+        explicit = (self.checkmk, self.topology, self.network_discovery, self.dns_resolution)
+        if self.use_global_configuration and any(value is not None for value in explicit):
+            raise ValueError("global infrastructure ownership cannot be combined with local source settings")
+        if not self.use_global_configuration and self.topology is None:
+            raise ValueError("organization infrastructure requires its own topology settings or explicit global ownership")
+        if self.topology is not None:
+            if self.topology.collectors.check_mk and self.checkmk is None:
+                raise ValueError("organization Checkmk requires explicit connection settings")
+            if self.topology.inventory_access_enabled:
+                required = {"ansible_inventory_baseline", "runtime_inventory_path", "inventory_lock_path"}
+                if not required <= self.topology.model_fields_set:
+                    raise ValueError("organization remote sources require explicit inventory input, output and lock paths")
+        return self
+
+
+class OrganizationSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    name: str = Field(min_length=1)
+    attributes: OrganizationAttributes = Field(default_factory=OrganizationAttributes)
+    network_domains: dict[str, NetworkDomainSettings] = Field(default_factory=dict)
+    # Keep the established Evogene history prefix during adoption. Other
+    # organizations use their immutable id unless a unique prefix is declared.
+    conversation_namespace: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]+$")
+    telegram: OrganizationTelegramSettings = Field(default_factory=OrganizationTelegramSettings)
+    infrastructure: OrganizationInfrastructureSettings
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(hide_input_in_errors=True)
 
     ipv6: bool = False
     paths: RuntimePathsSettings = Field(default_factory=RuntimePathsSettings)
     telegram: TelegramSettings
+    organizations: dict[str, OrganizationSettings] = Field(default_factory=dict)
     redis: RedisSettings
     session_lifecycle: SessionLifecycleSettings = Field(
         default_factory=SessionLifecycleSettings
@@ -1634,6 +1707,75 @@ class Settings(BaseModel):
     logging: LoggingSettings = Field(default_factory=LoggingSettings)
     profiling: ProfilingSettings = Field(default_factory=ProfilingSettings)
     bot_token: SecretStr
+
+    @model_validator(mode="after")
+    def organization_bindings_are_valid(self):
+        chats, namespaces, global_owners, outputs = {}, {}, [], set()
+        for organization_id, organization in self.organizations.items():
+            if any(not key.strip() for key in organization.network_domains):
+                raise ValueError("network domain ids must be nonempty identifiers")
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+", organization_id):
+                raise ValueError("organization ids must be nonempty immutable identifiers")
+            namespace = organization.conversation_namespace or organization_id
+            if namespace in namespaces:
+                raise ValueError("organization conversation namespaces must be unique")
+            namespaces[namespace] = organization_id
+            for chat_id in organization.telegram.allowed_chat_ids:
+                if chat_id in chats:
+                    raise ValueError("a Telegram chat can belong to only one organization")
+                chats[chat_id] = organization_id
+            if organization.infrastructure.use_global_configuration:
+                global_owners.append(organization_id)
+            topology = self.topology if organization.infrastructure.use_global_configuration else organization.infrastructure.topology
+            discovery = self.network_discovery if organization.infrastructure.use_global_configuration else organization.infrastructure.network_discovery
+            if topology.network_domain_id is not None and topology.network_domain_id not in organization.network_domains:
+                raise ValueError("infrastructure network_domain_id must name an organization network domain")
+            for network in discovery.networks if discovery is not None else ():
+                if network.network_domain_id not in organization.network_domains:
+                    raise ValueError("discovery networks require a declared organization network_domain_id")
+                if network.network_domain_id != topology.network_domain_id:
+                    raise ValueError("local discovery can probe only its configured infrastructure network domain")
+            if topology.inventory_access_enabled:
+                paths = {str(Path(topology.runtime_inventory_path).resolve()), str(Path(topology.inventory_lock_path).resolve())}
+                if len(paths) != 2 or outputs & paths:
+                    raise ValueError("organization runtime inventories and locks must have distinct paths")
+                outputs.update(paths)
+        if len(global_owners) > 1:
+            raise ValueError("top-level infrastructure settings may belong to only one organization")
+        if self.organizations and self.telegram.allowed_chat_ids:
+            raise ValueError("move telegram.allowed_chat_ids into organization bindings")
+        return self
+
+    def organization_for_chat(self, chat_id: int) -> str | None:
+        """Resolve configured ownership; an empty allow-list grants no access."""
+        return next((key for key, value in self.organizations.items()
+                     if chat_id in value.telegram.allowed_chat_ids), None)
+
+    def organization_for_thread(self, thread_id: str) -> str | None:
+        namespace = thread_id.split(":", 1)[0]
+        return next((key for key, value in self.organizations.items()
+                     if (value.conversation_namespace or key) == namespace), None)
+
+    def for_organization(self, organization_id: str) -> Settings:
+        """Resolve source ownership without copying or changing global runtime policy."""
+        organization = self.organizations[organization_id]
+        sources = organization.infrastructure
+        # Missing source connections are disabled, never inherited from the
+        # first organization. The shared YAML catalogues remain common policy.
+        selected = self if sources.use_global_configuration else self.model_copy(update={
+            "checkmk": sources.checkmk or CheckmkSettings(),
+            "topology": sources.topology,
+            "network_discovery": sources.network_discovery or NetworkDiscoverySettings(enabled=False, nmap_enabled=False),
+            "dns_resolution": sources.dns_resolution or DnsResolutionSettings(enabled=False),
+        })
+        topology = selected.topology
+        if not sources.use_global_configuration and topology.collectors.enabled("check_mk") and sources.checkmk is None:
+            raise ValueError("an organization's Checkmk collector requires its own checkmk settings")
+        from nerdush.organization import cache_key
+        return selected.model_copy(update={
+            "topology": topology.model_copy(update={"redis_prefix": cache_key(topology.redis_prefix,
+                owner=organization_id, domain=topology.network_domain_id)}),
+        })
 
     # Validate model, embedding, and provider references across the loaded settings.
     # Reject broken cross-references before any runtime clients are constructed.
@@ -1938,6 +2080,17 @@ def load_settings(path: str | Path | None = None) -> Settings:
     enrichment = data.get("topology", {}).get("enrichment")
     if enrichment:
         enrichment["standard_file"] = str((config_path.parent / enrichment["standard_file"]).resolve())
+    for organization in data.get("organizations", {}).values():
+        topology = organization.get("infrastructure", {}).get("topology")
+        if topology is None:
+            continue
+        for path in (*_RUNTIME_PATH_DEFAULTS, *_OPTIONAL_RUNTIME_PATHS):
+            if path[0] == "topology" and topology.get(path[1]) is not None:
+                topology[path[1]] = _resolve_under_runtime_base(topology[path[1]],
+                    base_dir=Path(data["paths"]["base_dir"]), field="organization.topology." + path[1])
+        if topology.get("enrichment"):
+            enrichment = topology["enrichment"]
+            enrichment["standard_file"] = str((config_path.parent / enrichment["standard_file"]).resolve())
 
     telegram = data.get("telegram", {})
     if telegram.get("formats_catalog_file"):

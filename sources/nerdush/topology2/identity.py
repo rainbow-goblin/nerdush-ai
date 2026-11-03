@@ -204,7 +204,7 @@ class EntityIndex:
                 "locator_postings": len(self.locators), "scope_postings": len(self.scopes)}
 
 
-def build_entity_index(bundle, declaration, host_references, *, cancel=None):
+def build_entity_index(bundle, declaration, host_references, *, cancel=None, snapshot=None):
     """Stage exact references and scoped locators from the already indexed rows."""
     from .indexes import check_cancel
 
@@ -212,14 +212,19 @@ def build_entity_index(bundle, declaration, host_references, *, cancel=None):
     if not policies:
         return None
     result, hosts = EntityIndex(), {}
+    from .indexes import read_field
+    context = {label: read_field(snapshot, path) for label, path in declaration.identity.get("context", {}).items()}
+    context_complete = all(value is not None and value != "" for value in context.values())
+    context = {label: value for label, value in context.items() if value is not None and value != ""}
     for path, policy in policies.items():
         indexed = bundle.scopes[path]
         for row, (record, owner) in enumerate(indexed.rows):
             check_cancel(cancel)
             address = (path, row)
-            scope = {label: _identity_operand(record, owner, field) for label, field in policy["scope"].items()}
+            scope = {**context, **{label: _identity_operand(record, owner, field) for label, field in policy["scope"].items()}}
             key = {field: _identity_operand(record, owner, field) for field in policy["key"]}
             complete = all(v is not None and v != "" for v in [*scope.values(), *key.values()])
+            complete = complete and (policy["stability"] == "generation" or context_complete)
             if not complete:
                 # Missing native evidence keeps the object addressable in this
                 # generation; collection keys retain typed component boundaries.
@@ -254,6 +259,42 @@ def build_entity_index(bundle, declaration, host_references, *, cancel=None):
             for address in hosts.get(asset, ()):
                 result.add_locator("Host", "reference", "legacy", value, address, normalized=True)
     return result
+
+
+def build_reference_links(bundle, declaration, *, cancel=None):
+    """Index exact cross-domain links once alongside the canonical identity index."""
+    from .indexes import check_cancel
+    from .query_common import member
+    if bundle.entities is None:
+        return
+    for link in declaration.reference_links:
+        path, relation, field = link["path"], link["relationship"], link["field"]
+        for row, (record, _) in enumerate(bundle.scopes[path].rows):
+            check_cancel(cancel)
+            source = (path, row)
+            values = member(record, field)
+            for ordinal, token in enumerate(values if isinstance(values, (list, tuple)) else [values] if values else []):
+                try:
+                    reference = EntityReference.parse(token)
+                    targets = bundle.entities.lookup(reference, kind=link["target"])
+                    code = "ambiguous_entity_reference" if len(targets) > 1 else "unresolved_entity_reference"
+                    source_scope = dict(bundle.entities.by_address[source].scope)
+                    if len(targets) == 1 and any(source_scope.get(label) is None
+                            or source_scope[label] != dict(reference.scope).get(label) for label in link.get("same_scope", ())):
+                        targets, code = [], "entity_reference_scope_mismatch"
+                except (ValueError, TypeError):
+                    targets, code = [], "invalid_entity_reference"
+                if len(targets) != 1:
+                    issue = {"source": "topology", "stage": "resolve", "code": code,
+                             "field": field, "relationship": relation, "candidate_count": len(targets)}
+                    bundle.reference_link_issues.setdefault((source, relation, "out"), []).append(issue)
+                    for target in targets:
+                        bundle.reference_link_issues.setdefault((target, relation, "in"), []).append(issue)
+                    continue
+                target = targets[0]
+                edge = (source, target, field, ordinal)
+                bundle.reference_links.setdefault((source, relation, "out"), []).append(edge)
+                bundle.reference_links.setdefault((target, relation, "in"), []).append(edge)
 
 
 def unique_asset(candidate: str, occupied) -> str:
