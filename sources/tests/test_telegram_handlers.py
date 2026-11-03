@@ -134,6 +134,7 @@ def test_command_menu_contains_only_the_public_operator_commands() -> None:
         "live_discovery",
         "profiling",
         "persona",
+        "organization",
     ]
 
 

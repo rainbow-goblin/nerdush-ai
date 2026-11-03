@@ -980,8 +980,6 @@ tool_catalog:
     search_confirmed_incidents: Search human-confirmed incidents
     search_conversation_segments: Search archived conversations
 command_menu:
-- command: organization
-  description: Select organization
 - command: hello
   description: Show Nerdush AI version and health
 - command: chat_status
@@ -998,6 +996,8 @@ command_menu:
   description: Control on-demand Python profiling
 - command: persona
   description: Choose bot role and style, or return to auto
+- command: organization
+  description: Select organization
 
 observation_display:
   show_unknown_age: false

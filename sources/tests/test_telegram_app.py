@@ -71,6 +71,7 @@ def test_core_commands_are_registered(application: Application) -> None:
     assert registered_commands == {
         "hello",
         "persona",
+        "organization",
         "live_crit",
         "live_discovery",
         "chat_status",
