@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from nerdush.agent import AgentService
@@ -13,6 +13,7 @@ from nerdush.agent.dns_tool import register_dns_tool
 from nerdush.agent.web_tool import register_web_tools
 from nerdush.agent.segment_tools import build_conversation_segment_tools
 from nerdush.config import Settings
+from nerdush.organization import OrganizationService, organization_scope, scoped_job
 from nerdush.network import NetworkDiscoveryService
 from nerdush.dns_resolution import DnsResolutionService
 from nerdush.infrastructure_query import InfrastructureQueryService
@@ -62,22 +63,87 @@ class Container:
     query_service: GraphQueryService
     web_search: TavilySearchService | None
     agent: AgentService
+    organizations: dict = field(default_factory=dict)
 
 
 # Construct the application container from validated operator settings.
 # Instantiate shared Redis clients, evidence stores, collectors, models, and the agent
 # once for the Telegram runtime.
-def build_container(settings: Settings) -> Container:
-    secure_private_keys(Path(settings.topology.juniper_netconf_private_key_file).parent)
-    redis = RedisClients.build(settings.redis)
-    network_discovery = NetworkDiscoveryService(redis.runtime, settings.network_discovery)
+@dataclass(slots=True)
+class OrganizationServices:
+    settings: Settings
+    network_discovery: NetworkDiscoveryService
+    dns_resolution: DnsResolutionService
+    topology2: Topology2Repository
+    query_service: GraphQueryService
+    infrastructure_service: InfrastructureQueryService
+
+
+def _build_sources(settings: Settings, redis, owner=None, organization=None):
+    checkmk_configured = (organization is None or organization.infrastructure.use_global_configuration
+                          or organization.infrastructure.checkmk is not None)
+    network_discovery = NetworkDiscoveryService(redis.runtime, settings.network_discovery, organization_id=owner)
     dns_resolution = DnsResolutionService(settings.dns_resolution, settings.network_discovery, ipv6=settings.ipv6)
     topology2 = build_repository(settings.checkmk, query_limits=settings.agent.topology2_query,
-                                 live_enabled=settings.agent.context_broker.collector_sources.checkmk,
+                                 live_enabled=(settings.agent.context_broker.collector_sources.checkmk and checkmk_configured),
                                  topology_settings=settings.topology, ipv6=settings.ipv6)
+    topology2.organization = (owner, organization) if owner else None
     topology2.dns_resolver = dns_resolution
     topology2.network_discovery = network_discovery
     query_service = GraphQueryService(topology2, settings.agent.topology2_query, observations=settings.agent.observations)
+    live_service = None
+    if settings.agent.livestatus_query.enabled and checkmk_configured:
+        live_service = LivestatusQueryService(settings.checkmk.livestatus_socket, settings.agent.livestatus_query)
+    infrastructure_service = InfrastructureQueryService(
+        query_service, live_service, topology2,
+        priority=settings.agent.context_broker.evidence_source_priority,
+        enabled=lambda name: bool(
+            (name == "cache" and settings.agent.context_broker.collector_sources.cache
+                and collector_source_enabled("cache"))
+            or (name == "checkmk" and settings.agent.context_broker.collector_sources.checkmk
+                and live_service is not None and collector_source_enabled("checkmk"))
+            or (name in {"ssh", "snmp_netconf"}
+                and getattr(settings.agent.context_broker.collector_sources, name)
+                and collector_source_enabled(name))
+        ),
+        standard=settings.agent.interface_standard,
+        settings=settings.agent.infrastructure_query,
+        declaration=settings.agent.e0_declaration,
+        presentation=settings.agent.e0.presentation,
+        adapters=build_collectors(settings, topology2, redis.runtime,
+                                 settings.agent.infrastructure_query.collector_catalog),
+    )
+    return OrganizationServices(settings, network_discovery, dns_resolution, topology2, query_service, infrastructure_service)
+
+
+def build_container(settings: Settings) -> Container:
+    configured = getattr(settings, "organizations", {})
+    source_settings = ({owner: settings.for_organization(owner) for owner in configured}
+                       if configured else {None: settings})
+    for directory in dict.fromkeys(Path(value.topology.juniper_netconf_private_key_file).parent
+                                   for value in source_settings.values()):
+        secure_private_keys(directory)
+    redis = RedisClients.build(settings.redis)
+    organizations = {
+        owner: _build_sources(value, redis, owner, configured.get(owner))
+        for owner, value in source_settings.items()
+    }
+    # Tool contracts are shared; only their runtime data services are scoped.
+    # Wiring may inspect the common schema before there is a Telegram request.
+    first = next(iter(organizations))
+    with organization_scope(first):
+        return _build_shared(settings, redis, organizations)
+
+
+def _build_shared(settings, redis, organizations):
+    def service(name):
+        return (OrganizationService(organizations, name) if settings.organizations
+                else getattr(organizations[None], name))
+    network_discovery = service("network_discovery")
+    dns_resolution = service("dns_resolution")
+    topology2 = service("topology2")
+    query_service = service("query_service")
+    infrastructure_service = service("infrastructure_service")
     models = ModelRegistry(
         settings.llm.connections,
         settings.llm.models,
@@ -141,9 +207,9 @@ def build_container(settings: Settings) -> Container:
     persistence_worker = PersistenceWorker(
         persistence_outbox,
         {
-            "segment_archive": segment_manager.process_segment_archive,
-            "segment_extract": segment_manager.process_segment_extract,
-            "session_finalize": segment_manager.process_session_finalize,
+            "segment_archive": scoped_job(settings, segment_manager.process_segment_archive),
+            "segment_extract": scoped_job(settings, segment_manager.process_segment_extract),
+            "session_finalize": scoped_job(settings, segment_manager.process_session_finalize),
             "passport_index": segment_manager.process_passport_index,
         },
         batch_size=settings.agent.persistence.batch_size,
@@ -154,9 +220,6 @@ def build_container(settings: Settings) -> Container:
     tools.extend(build_conversation_segment_tools(
         conversation_segments, sessions, session_passports,
         settings.agent.conversation_segments, topology2))
-    live_service = None
-    if settings.agent.livestatus_query.enabled:
-        live_service = LivestatusQueryService(settings.checkmk.livestatus_socket, settings.agent.livestatus_query)
     web_search = TavilySearchService(settings.web_search) if settings.web_search.enabled else None
     if web_search is not None:
         tools.extend(register_web_tools(web_search, tool_logging=settings.logging.tools,
@@ -164,25 +227,6 @@ def build_container(settings: Settings) -> Container:
                       tool_cache=settings.agent.tool_cache,
                       standard=settings.agent.interface_standard,
                       declaration=settings.agent.e0_declaration))
-    infrastructure_service = InfrastructureQueryService(
-        query_service, live_service, topology2,
-        priority=settings.agent.context_broker.evidence_source_priority,
-        enabled=lambda name: bool(
-            (name == "cache" and settings.agent.context_broker.collector_sources.cache
-                and collector_source_enabled("cache"))
-            or (name == "checkmk" and settings.agent.context_broker.collector_sources.checkmk
-                and live_service is not None and collector_source_enabled("checkmk"))
-            or (name in {"ssh", "snmp_netconf"}
-                and getattr(settings.agent.context_broker.collector_sources, name)
-                and collector_source_enabled(name))
-        ),
-        standard=settings.agent.interface_standard,
-        settings=settings.agent.infrastructure_query,
-        declaration=settings.agent.e0_declaration,
-        presentation=settings.agent.e0.presentation,
-        adapters=build_collectors(settings, topology2, redis.runtime,
-                                 settings.agent.infrastructure_query.collector_catalog),
-    )
     tools.append(register_infrastructure_tool(
         infrastructure_service, tool_logging=settings.logging.tools,
         include_catalogue=not settings.agent.reference_context.enabled,
@@ -190,7 +234,7 @@ def build_container(settings: Settings) -> Container:
         tool_result_encoding=settings.agent.tool_result_encoding,
         standard=settings.agent.interface_standard,
         declaration=settings.agent.e0_declaration))
-    if settings.dns_resolution.enabled:
+    if any(bundle.settings.dns_resolution.enabled for bundle in organizations.values()):
         tools.append(register_dns_tool(dns_resolution, query_service,
             tool_logging=settings.logging.tools, standard=settings.agent.interface_standard,
             declaration=settings.agent.e0_declaration))
@@ -220,6 +264,7 @@ def build_container(settings: Settings) -> Container:
         ),
         nlp_router=nlp_router,
         checkpointer=checkpointer,
+        organization_settings=settings,
     )
     return Container(
         settings=settings,
@@ -242,4 +287,5 @@ def build_container(settings: Settings) -> Container:
         query_service=query_service,
         web_search=web_search,
         agent=agent,
+        organizations=organizations,
     )

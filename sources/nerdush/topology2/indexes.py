@@ -389,7 +389,8 @@ class GraphIndexes:
     context_paths: dict
     build_seconds: float
     context_addresses: dict = field(default_factory=dict)
-    observed_subnets: dict = field(default_factory=dict)
+    reference_links: dict = field(default_factory=dict)
+    reference_link_issues: dict = field(default_factory=dict)
     semantic: object | None = None
     references: dict = field(default_factory=dict)
     reference_patterns: tuple = ()

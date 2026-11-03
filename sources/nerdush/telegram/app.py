@@ -16,7 +16,8 @@ from telegram.ext import (
 
 from nerdush.bootstrap import Container
 
-from .access import AuthorizedMessageFilter
+from .access import AuthorizedMessageFilter, scoped_handler
+from nerdush.organization import organization_scope
 from .handlers import (
     end_command,
     graph2_dump_command,
@@ -46,6 +47,20 @@ def schedule_poll(application, callback, *, when: float, name: str) -> bool:
     return True
 
 
+async def topology_operation(container, method):
+    results, failures = [], []
+    for owner, bundle in (getattr(container, "organizations", None) or {None: container}).items():
+        with organization_scope(owner):
+            try:
+                results.append(await getattr(bundle.topology2, method)())
+            except Exception as exc:
+                failures.append(exc)
+                logger.exception("Organization topology operation failed organization=%s method=%s", owner, method)
+    if not results and failures:
+        raise failures[0]
+    return results
+
+
 # Create the Telegram application and attach its commands and message handlers.
 # Concurrency, access checks, and update handling are configured here before polling
 # begins.
@@ -53,13 +68,14 @@ def build_telegram_application(container: Container) -> Application:
     authorized = AuthorizedMessageFilter(
         container.settings.telegram.allowed_user_ids,
         container.settings.telegram.allowed_chat_ids,
+        settings=container.settings,
     )
 
     # Initialize application services after the Telegram client is ready.
     # Warm shared dependencies and register the operator-facing command list.
     async def post_init(application: Application) -> None:
         await container.redis.ping()
-        await container.topology2.initialize()
+        await topology_operation(container, "initialize")
         await container.agent.initialize()
         persistence = container.settings.agent.persistence
         if persistence.enabled:
@@ -171,7 +187,8 @@ def build_telegram_application(container: Container) -> Application:
 
     # Produce post shutdown for Telegram presentation and delivery.
     async def post_shutdown(application: Application) -> None:
-        container.topology2.close()
+        for bundle in (getattr(container, "organizations", None) or {None: container}).values():
+            bundle.topology2.close()
         if getattr(container, "web_search", None) is not None:
             await container.web_search.aclose()
         await container.redis.close()
@@ -183,8 +200,8 @@ def build_telegram_application(container: Container) -> Application:
     async def topology2_static_refresh_job(context) -> None:
         started = time.perf_counter()
         try:
-            resident = await container.topology2.refresh()
-            logger.info("Topology2 static refresh completed generation=%s", resident.generation)
+            residents = await topology_operation(container, "refresh")
+            logger.info("Topology2 static refresh completed generations=%s", [r.generation for r in residents])
         except Exception:
             logger.exception("Topology2 static refresh failed; previous generation retained")
         finally:
@@ -359,5 +376,8 @@ def build_telegram_application(container: Container) -> Application:
             handle_message,
         )
     )
+    for handlers in application.handlers.values():
+        for handler in handlers:
+            handler.callback = scoped_handler(container.settings, handler.callback)
     application.add_error_handler(error_handler)
     return application

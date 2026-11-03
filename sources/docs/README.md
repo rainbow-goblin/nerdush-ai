@@ -15,6 +15,11 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
+[1.1.62](releases/1.1.62.md) introduces the Evogene organization boundary,
+explicit chat bindings and separate native graph domains. See
+[organizations and network scopes](organizations.md) for configuration,
+history compatibility and the current API integration boundary.
+
 [1.1.10](releases/1.1.10.md) removes deep discovery and keeps the fping-filtered
 fast scan with the existing DNS/asset association. See
 [network discovery and DNS placement](topology-sources.md#network-discovery).

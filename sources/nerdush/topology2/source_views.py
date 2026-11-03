@@ -72,6 +72,16 @@ def origins_mapping(origins):
     return result
 
 
+def record_origins(record, field):
+    """Reuse selected-field provenance for canonical entities without a Host."""
+    branches = getattr(getattr(record, "resolution", None), "branches", {})
+    for branch, resolution in branches.items():
+        for leaf, origin in origins_mapping(resolution.origins).items():
+            path = ".".join(part for part in (("" if branch == "$record" else branch), leaf) if part)
+            if not field or path == field or path.startswith(field + ".") or field.startswith(path + "."):
+                yield from origin.get("contributors") or [origin]
+
+
 def observations(snapshot):
     """Rebuild BranchObservation views from patches, without a retained second table."""
     result = {}

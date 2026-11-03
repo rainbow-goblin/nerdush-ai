@@ -20,6 +20,7 @@ SCHEMA = Path(__file__).parents[1] / "YAML/schema.yml"
 
 def declaration_document():
     document = yaml.safe_load(SCHEMA.read_text())
+    document["identity"].pop("context", None)
     # API types exist only in this explicit offline fixture, not production.
     document["kinds"]["FixtureObject"] = {"fields": {
         name: {"type": "str"} for name in

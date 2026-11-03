@@ -8,6 +8,17 @@ prompt:
       for collector/source procedures.
     - The full generated type, field, enum and relationship catalogue follows. Use CALL topology.schema('Host') or CALL
       topology.catalog() for details. All SourcePatch fields are declared. Unknown-field errors do not prove graph unavailability.
+    - Every runtime graph belongs to its configured Organization. The authorized Telegram chat fixes that scope;
+      user text and query parameters cannot select another organization. Existing hosts/assets stay canonical.
+      GcpProject/GcpResource and KubernetesCluster/KubernetesObject are native records and may exist without Host.
+      Use exact declared references for cross-domain links; equal names, IPs or paths do not establish identity.
+      Empty GCP/Kubernetes branches with not_configured or unknown acquisition do not establish absence.
+    - Subnet nodes come from explicitly supplied network definitions (including network_discovery.networks) or
+      source-identified networks with an explicit network_domain_id. CIDR is a locator within a routing domain,
+      not a global network identity. Unknown routing scope must remain unresolved. Interface
+      addresses and prefixes outside them remain on the Interface or source patch; they do not create subnet nodes.
+      For an explicit Docker or bridge-network question, inspect those observations and report their source and age.
+      Do not treat absence from the Subnet catalogue as absence of an observed interface address.
     - Expand typed collections with UNWIND or HAS_<FIELD> relationships. Use MATCH, OPTIONAL MATCH, WHERE, WITH, RETURN,
       DISTINCT, aggregation, ORDER BY, SKIP/LIMIT, UNION, CALL subqueries and EXISTS. Source observation age is independent
       of graph publication time.

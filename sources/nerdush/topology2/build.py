@@ -392,7 +392,6 @@ def _build(
         if enrichment is None:
             from .classification import reconcile_host
             reconcile_host(snapshot, asset, declaration)
-        _subnets(snapshot, asset, declaration)
 
     return snapshot
 
@@ -448,17 +447,6 @@ def _monitoring_target(
         "checks": {description: {**detail, "kind": "checkmk_check"}
                    for description, detail in _services(name, services).items()},
     })
-
-
-def _subnets(snapshot: Snapshot, asset: str, declaration: Declaration) -> None:
-    """Derive canonical subnets from observed prefixes, without guessing NET labels."""
-
-    from .subnets import interface_subnets
-    host = snapshot.hosts[asset]
-    for name, interface in list(host.network.interfaces.items()):
-        networks = {cidr for _, _, cidr in interface_subnets(interface)}
-        if len(networks) == 1 and not interface.network_id:
-            host.network.interfaces[name] = replace(interface, network_id=next(iter(networks)))
 
 
 def _log_incomplete(snapshot: Snapshot, run: Run) -> None:

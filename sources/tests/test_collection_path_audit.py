@@ -59,7 +59,7 @@ async def test_live_audit_reuses_registered_adapters_and_source_policy(monkeypat
         redis=SimpleNamespace(close=AsyncMock()),
     )
     monkeypatch.setattr("nerdush.bootstrap.build_container", lambda settings: container)
-    monkeypatch.setattr("nerdush.config.load_settings", lambda config: object())
+    monkeypatch.setattr("nerdush.config.load_settings", lambda config: SimpleNamespace(organizations={}))
     result = await live(["alias"], Path("unused.yml"), {"ssh.hosts": '{"field":"value"}'})
     if enabled:
         assert result["checks"] == [{"host": "node", "path": "ssh.hosts", "status": "returned",

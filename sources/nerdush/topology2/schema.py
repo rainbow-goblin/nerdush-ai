@@ -140,6 +140,11 @@ class Declaration:
                 raise SchemaError(f"{name}: ipv6_only_values must map declared fields to lists")
             for field_name, spec in fields.items():
                 self._check_spec(name, field_name, spec)
+            if kind.get("acquisition_field") is not None:
+                acquisition = fields.get(kind["acquisition_field"], {}).get("type")
+                if (not kind.get("source") or acquisition not in kinds
+                        or kinds[acquisition]["fields"].get("state", {}).get("type") != "str"):
+                    raise SchemaError(f"{name}: acquisition_field requires a source and typed acquisition state")
             complete = kind.get("complete_fields", [])
             if (not isinstance(complete, list) or any(not isinstance(x, str) or x not in fields for x in complete)
                     or len(set(complete)) != len(complete)):
@@ -236,6 +241,8 @@ class Declaration:
         self._check_indexing()
         self.identity = deepcopy(document.get("identity") or {})
         self._check_identity()
+        self.reference_links = deepcopy(document.get("reference_links") or [])
+        self._check_reference_links()
         self.storage_links = deepcopy(document.get("storage_links") or [])
         self._check_storage_links()
 
@@ -586,7 +593,7 @@ class Declaration:
         """Reject unsupported MAC selection policies before registration starts."""
 
         try:
-            if not isinstance(self.identity, dict) or set(self.identity) - {"mac_anchor", "entities"}:
+            if not isinstance(self.identity, dict) or set(self.identity) - {"mac_anchor", "entities", "context"}:
                 raise ValueError("identity must declare mac_anchor and/or entities")
             policy = self.identity.get("mac_anchor", {})
             if not isinstance(policy, dict) or set(policy) - {"order", "preferred_interfaces"}:
@@ -603,8 +610,45 @@ class Declaration:
                         raise TypeError("preferred interface patterns must be strings")
                     re.compile(pattern)
             self._check_entity_identities()
+            for label, path in self.identity.get("context", {}).items():
+                if not isinstance(label, str) or not label or label.startswith("_"):
+                    raise ValueError("invalid global identity context label")
+                _, spec = self._storage_path("Snapshot", path)
+                if spec["type"].removesuffix("?") not in {"str", "int", "bool"}:
+                    raise ValueError("identity context must select a static scalar")
+                if any(label in rule["scope"] for rule in self.identity.get("entities", {}).values()):
+                    raise ValueError("entity scopes cannot override identity context")
         except (ValueError, TypeError, AttributeError, re.error) as exc:
             raise SchemaError(f"identity: {exc}") from exc
+
+    def _check_reference_links(self):
+        """Validate declared exact-reference fields against indexed canonical rows."""
+        if not isinstance(self.reference_links, list):
+            raise SchemaError("reference_links must be a list")
+        seen = set()
+        for link in self.reference_links:
+            required = {"path", "field", "relationship", "target"}
+            if (not isinstance(link, dict) or not required <= set(link) or set(link) - required - {"same_scope"}
+                    or link["path"] not in self.identity.get("entities", {})
+                    or not re.fullmatch(r"[A-Z][A-Z0-9_]*", link["relationship"])
+                    or link["relationship"].startswith("HAS_")
+                    or link["relationship"] in {"LLDP", "IN_SUBNET", "CONFIGURED_FOR", "PROVIDES_CONFIG"}):
+                raise SchemaError("invalid exact-reference relationship declaration")
+            key = tuple(link[field] for field in sorted(required))
+            if key in seen:
+                raise SchemaError("duplicate exact-reference relationship declaration")
+            seen.add(key)
+            scopes = link.get("same_scope", [])
+            available = set(self.identity["entities"][link["path"]]["scope"]) | set(self.identity.get("context", {}))
+            if not isinstance(scopes, list) or any(not isinstance(scope, str) or scope not in available for scope in scopes):
+                raise SchemaError("reference relationship requires declared identity scopes")
+            kind = "Snapshot"
+            for part in link["path"].split("."):
+                declared = self.kinds[kind]["fields"][part]["type"].removesuffix("?")
+                kind = re.sub(r"^(?:map\[str -> |list\[)(\w+)\]$", r"\1", declared)
+            if (link["target"] not in self.kinds
+                    or self.kinds[kind]["fields"].get(link["field"], {}).get("type") not in {"str", "list[str]"}):
+                raise SchemaError("reference relationship requires a declared text or text-list field and target kind")
 
     def _check_entity_identities(self) -> None:
         """Check static identity operands against canonical kinds, never Live."""

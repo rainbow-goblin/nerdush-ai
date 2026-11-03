@@ -120,12 +120,19 @@ def _summarize(result: dict) -> dict:
             "issue_codes": sorted({str(issue.get("code")) for issue in result.get("issues", [])})}
 
 
-async def live(hosts: list[str], config: Path, selectors: dict[str, str]) -> dict:
+async def live(hosts: list[str], config: Path, selectors: dict[str, str], organization=None) -> dict:
     """Exercise registered adapters for resolved hosts; never create another pipeline."""
     from nerdush.bootstrap import build_container
     from nerdush.config import load_settings
 
-    container = build_container(load_settings(config))
+    from nerdush.organization import operator_scope
+    settings = load_settings(config)
+    container = build_container(settings)
+    with operator_scope(settings, organization):
+        return await _live_scoped(hosts, selectors, container)
+
+
+async def _live_scoped(hosts, selectors, container):
     checks = []
     try:
         await container.topology2.initialize()
@@ -166,6 +173,7 @@ def main() -> int:
     """Keep collection, local archive inspection and live execution explicit."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=ROOT / "config.yml")
+    parser.add_argument("--organization", help="Configured organization for --live")
     parser.add_argument("--live", action="store_true", help="Contact configured devices (read only)")
     parser.add_argument("--host", action="append", default=[], help="Exact host; repeat for multiple")
     parser.add_argument("--selector", action="append", default=[], metavar="SOURCE.COLLECTION=VALUE")
@@ -187,7 +195,7 @@ def main() -> int:
     if args.walk_archive:
         result["walk_archive"] = audit_walk_archive(args.walk_archive)
     if args.live and result["ok"]:
-        result.update(asyncio.run(live(args.host, args.config, selectors)))
+        result.update(asyncio.run(live(args.host, args.config, selectors, args.organization)))
     print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))
     return int(not result["ok"] or any(item["status"] == "failed" for item in result.get("checks", [])))
 

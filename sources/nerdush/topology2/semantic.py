@@ -271,7 +271,6 @@ def build_semantic_indexes(snapshot: Any, *, references=None, cancel=None) -> Se
     exporters_by_path: dict[str, set[str]] = {}
     links: dict[str, SemanticLink] = {}
     subnet_attachments: dict[str, SemanticSubnetAttachment] = {}
-    subnets = []
     origins: dict[str, tuple[tuple[str, str], ...]] = {}
 
     def retain(collection, key, references, field_paths=None):
@@ -289,11 +288,7 @@ def build_semantic_indexes(snapshot: Any, *, references=None, cancel=None) -> Se
     def add_storage(host, kind, name, evidence, source_path):
         _add_storage(storage_facts, display(host), kind, name, evidence, record_type=storage_type, owner_key=host)
         retain("storage", f"{host}|{kind}|{name}", local_paths(host, source_path))
-    for _key, subnet in _items(_get(snapshot, "subnets", {})):
-        try:
-            subnets.append(ipaddress.ip_network(_text(_get(subnet, "cidr")), strict=False))
-        except ValueError:
-            continue
+    from .subnets import scoped_subnets, network_domain
 
     def add_link(local_host: str, local_port: str, neighbor: Any, evidence: str, source_paths):
         reported = _text(_get(neighbor, "reported_system") or _get(neighbor, "system"))
@@ -416,8 +411,8 @@ def build_semantic_indexes(snapshot: Any, *, references=None, cancel=None) -> Se
             if parent_name:
                 direct_children.setdefault(parent_name, set()).add(name)
 
-        # Observed interface prefixes are evidence even without a declared
-        # network_id. Keep them separate from management-address attachment.
+        # Only declared subnet roots belong in this projection. Arbitrary
+        # interface prefixes remain available on Interface and SourcePatch.
         network = _get(host, "network")
         for interface_key, interface in _items(_get(network, "interfaces", {})):
             interface_name = _text(_get(interface, "name")) or _text(interface_key)
@@ -429,9 +424,16 @@ def build_semantic_indexes(snapshot: Any, *, references=None, cancel=None) -> Se
                     cidr = str(ipaddress.ip_network(f"{address}/{prefix}", strict=False))
                 except ValueError:
                     continue
+                matches = [(key, subnet) for key, subnet in scoped_subnets(snapshot, host, interface)
+                           if _get(subnet, "cidr") == cidr]
+                explicit = _get(interface, "network_id")
+                matches = [match for match in matches if match[0] == explicit] or matches
+                if len(matches) != 1:
+                    continue
                 key = f"{name}|{interface_name}|{address}"
                 subnet_attachments[key] = subnet_type(display(name), _text(address), cidr,
-                    "interface_address_prefix", interface_name)
+                    "interface_address_prefix", interface_name,
+                    network_domain_id=_get(matches[0][1], "network_domain_id"), network_id=matches[0][0])
                 retain("subnets", key, local_paths(name, f"network.interfaces.{interface_key}.addresses.{address}.prefix"))
 
         hosted = _get(host, "hosted_on")
@@ -546,11 +548,22 @@ def build_semantic_indexes(snapshot: Any, *, references=None, cancel=None) -> Se
         except ValueError:
             parsed_address = None
         if parsed_address is not None:
-            matches = [network for network in subnets if parsed_address in network]
+            matches = []
+            for key, subnet in scoped_subnets(snapshot, host):
+                try:
+                    network = ipaddress.ip_network(_text(_get(subnet, "cidr")))
+                except ValueError:
+                    continue
+                if parsed_address in network:
+                    matches.append((key, subnet, network))
             if matches:
-                selected = max(matches, key=lambda network: network.prefixlen)
-                subnet_attachments[name] = subnet_type(display(name), address, str(selected), "checkmk_address")
-                retain("subnets", name, local_paths(name, "checkmk_address"))
+                prefix = max(row[2].prefixlen for row in matches)
+                matches = [row for row in matches if row[2].prefixlen == prefix]
+                if len(matches) == 1:
+                    key, subnet, selected = matches[0]
+                    subnet_attachments[name] = subnet_type(display(name), address, str(selected), "checkmk_address",
+                        network_domain_id=network_domain(snapshot, host), network_id=key)
+                    retain("subnets", name, local_paths(name, "checkmk_address"))
 
     dependencies: dict[str, SemanticDependency] = {}
     descendants: dict[str, tuple[str, ...]] = {}

@@ -1,4 +1,4 @@
-"""Derive observed subnet records before indexing and reuse the edge operands."""
+"""Read interface prefixes without promoting every local link into a network."""
 from ipaddress import ip_network
 
 from .query_common import member
@@ -17,35 +17,40 @@ def interface_subnets(interface):
         yield address, prefix, cidr
 
 
-def materialize(snapshot, declaration, *, cancel=None):
-    """Keep independent root identities and add missing observed records.
+def network_domain(snapshot, host=None, interface=None):
+    """Read explicit routing context without inferring it from an address."""
+    return (member(interface, "network_domain_id") or member(host, "network_domain_id")
+            or member(snapshot, "network_domain_id"))
 
-    Remove only records owned by this derived projection. Independent root
-    networks survive without Host observations, including discovered networks.
+
+def scoped_subnets(snapshot, host=None, interface=None):
+    domain = network_domain(snapshot, host, interface)
+    reference = member(interface, "network_id")
+    for key, subnet in snapshot.subnets.items():
+        if domain is None and member(snapshot, "organization") is not None:
+            # A direct configured reference may bind an interface even when
+            # routing context was not reported. An IP prefix alone cannot.
+            if key != reference:
+                continue
+        elif member(subnet, "network_domain_id") != domain:
+            continue
+        yield key, subnet
+
+
+def materialize(snapshot, declaration, *, cancel=None):
+    """Retain only configured network roots in the public subnet catalogue.
+
+    Interface addresses remain queryable on their owner (and in source patches).
+    Operator networks come from network_discovery.networks. Old discovered
+    roots in a restored dump are removed too: they have no source identity that
+    can distinguish a Docker bridge from a configured external network.
     """
-    from .class_factory import factory_for
     from .indexes import check_cancel
 
     if 'subnets' not in declaration.kinds['Snapshot']['fields'] or 'Subnet' not in declaration.kinds:
         return {}
-    result = dict(snapshot.subnets)
-    previous = getattr(getattr(snapshot, 'indexes', None), 'observed_subnets', {})
-    for key, record in previous.items():
-        if result.get(key) is record:
-            del result[key]
-    known = {member(record, 'cidr') for record in result.values()}
-    record_type = factory_for(declaration).classes['Subnet']
-    observed = {}
-    for host in snapshot.hosts.values():
-        for interface in (member(member(host, 'network'), 'interfaces') or {}).values():
-            check_cancel(cancel)
-            for _, _, cidr in interface_subnets(interface):
-                if cidr not in known:
-                    key = cidr
-                    while key in result:
-                        key = 'observed:' + key
-                    result[key] = record_type(cidr=cidr, declaration='discovered')
-                    observed[key] = result[key]
-                    known.add(cidr)
+    result = {key: record for key, record in snapshot.subnets.items()
+              if member(record, 'declaration') == 'configured'
+              or member(record, 'native_id') and member(record, 'network_domain_id')}
+    check_cancel(cancel)
     snapshot.subnets = result
-    return observed

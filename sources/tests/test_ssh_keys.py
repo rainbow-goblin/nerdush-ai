@@ -90,3 +90,31 @@ def test_configured_key_directory_is_secured_before_clients_start(tmp_path, monk
     monkeypatch.setattr(bootstrap.RedisClients, "build", start_clients)
     with pytest.raises(ClientsStarted):
         bootstrap.build_container(settings)
+
+
+def test_all_organization_key_directories_are_secured_before_clients_start(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from nerdush import bootstrap
+
+    sources = {}
+    keys = []
+    for owner in ("first", "second"):
+        directory = tmp_path / owner
+        directory.mkdir()
+        key = directory / "configured-key"
+        key.write_text("-----BEGIN OPENSSH PRIVATE KEY-----\n")
+        key.chmod(0o644)
+        keys.append(key)
+        sources[owner] = SimpleNamespace(topology=SimpleNamespace(juniper_netconf_private_key_file=str(key)))
+    settings = SimpleNamespace(organizations=dict.fromkeys(sources), for_organization=sources.__getitem__, redis=object())
+
+    class ClientsStarted(Exception):
+        pass
+
+    def start_clients(_settings):
+        assert all(stat.S_IMODE(key.stat().st_mode) == 0o600 for key in keys)
+        raise ClientsStarted
+
+    monkeypatch.setattr(bootstrap.RedisClients, "build", start_clients)
+    with pytest.raises(ClientsStarted):
+        bootstrap.build_container(settings)

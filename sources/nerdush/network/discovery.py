@@ -30,7 +30,13 @@ class NetworkDiscoveryService:
     NMAP_PROFILE = "fast-v3"
 
     # Initialize NetworkDiscoveryService from the supplied settings and collaborators.
-    def __init__(self, redis_client: Any, settings: NetworkDiscoverySettings) -> None:
+    def __init__(self, redis_client: Any, settings: NetworkDiscoverySettings, *, organization_id: str | None = None) -> None:
+        from nerdush.organization import cache_key
+        domain = (json.dumps(sorted((item.id, item.network_domain_id) for item in settings.networks))
+                  if any(item.network_domain_id for item in settings.networks) else None)
+        self.FPING_CACHE_PREFIX = cache_key(type(self).FPING_CACHE_PREFIX, owner=organization_id, domain=domain)
+        self.NMAP_CACHE_PREFIX = cache_key(type(self).NMAP_CACHE_PREFIX, owner=organization_id, domain=domain)
+        self.CACHE_PREFIX = self.FPING_CACHE_PREFIX
         self.redis = redis_client
         self.settings = settings
         self.networks = {item.id: item for item in settings.networks}

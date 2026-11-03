@@ -1,4 +1,4 @@
-version: 29
+version: 30
 
 # Old Port field paths remain readable aliases of the same owner's exact
 # Interface entry. Different identities/contexts and unequal observations
@@ -1102,6 +1102,7 @@ host_classification:
 # MAC is a fallback after a valid UUID/serial. Interface order is evidence,
 # while a MAC's numerical value and monitoring state never define "first".
 identity:
+  context: {organization_id: organization.id}
   mac_anchor:
     order: [snmp_index, natural_name]
     preferred_interfaces:
@@ -1109,6 +1110,43 @@ identity:
   # Exact entity references address canonical records. Locator normalization is
   # explicit per namespace; a lookup never merges records with equal evidence.
   entities:
+    organization:
+      key: [id]
+      scope: {}
+      stability: native
+      locators: {name: {fields: [name], normalize: exact}}
+    organization.network_domains:
+      key: [id]
+      scope: {}
+      stability: native
+      locators: {name: {fields: [name, id], normalize: exact}}
+    gcp.projects:
+      key: [project_number]
+      scope: {}
+      stability: native
+      locators:
+        name: {fields: [name, project_id], normalize: exact}
+        number: {fields: [project_number], normalize: exact}
+    gcp.resources:
+      key: [full_name, native_id]
+      scope: {}
+      stability: native
+      locators:
+        name: {fields: [name, full_name], normalize: exact}
+        project: {fields: [project_id], normalize: exact}
+    kubernetes.clusters:
+      key: [id]
+      scope: {}
+      stability: native
+      locators: {name: {fields: [name, id], normalize: exact}}
+    kubernetes.clusters.objects:
+      key: [uid]
+      scope: {cluster_id: kubernetescluster.id}
+      stability: native
+      locators:
+        name: {fields: [name], normalize: exact}
+        namespace: {fields: [namespace], normalize: exact}
+        kind: {fields: [kind], normalize: exact}
     hosts:
       key: [asset]
       scope: {}
@@ -1136,11 +1174,21 @@ identity:
         mac: {fields: [mac, permanent_mac], normalize: mac}
     subnets:
       key: [key]
-      scope: {}
+      scope: {network_domain_id: network_domain_id}
       stability: generation
       locators:
         name: {fields: [name, network_id], normalize: exact}
         cidr: {fields: [cidr], normalize: exact}
+
+# Exact links reuse the generation-local entity index. No name/IP joins.
+reference_links:
+  - {path: gcp.resources, field: host_reference, relationship: REPRESENTS_HOST, target: Host}
+  - {path: gcp.resources, field: project_reference, relationship: IN_PROJECT, target: GcpProject}
+  - {path: gcp.resources, field: parent_reference, relationship: RESOURCE_PARENT, target: GcpResource}
+  - {path: kubernetes.clusters, field: gcp_reference, relationship: HOSTED_ON, target: GcpResource}
+  - {path: kubernetes.clusters.objects, field: host_reference, relationship: REPRESENTS_HOST, target: Host}
+  - {path: kubernetes.clusters.objects, field: owner_references, relationship: OWNED_BY, target: KubernetesObject, same_scope: [cluster_id]}
+  - {path: kubernetes.clusters.objects, field: node_reference, relationship: SCHEDULED_ON, target: KubernetesObject, same_scope: [cluster_id]}
 
 indexing:
   version: 1
@@ -1162,6 +1210,14 @@ indexing:
   - iso8601
   - enum
   scopes:
+  - organization
+  - organization.network_domains
+  - gcp
+  - gcp.projects
+  - gcp.resources
+  - kubernetes
+  - kubernetes.clusters
+  - kubernetes.clusters.objects
   - hosts
   - hosts.os
   - hosts.timezone
@@ -1702,7 +1758,7 @@ kinds:
       placements: {type: 'map[str -> SemanticPlacement]', description: "Explicit and evidence-backed guest placement relations."}
       dependencies: {type: 'map[str -> SemanticDependency]', description: "Transitive Checkmk parent-tree dependencies with paths."}
       links: {type: 'map[str -> SemanticLink]', description: "Deduplicated LLDP observations with exact local/remote endpoint evidence."}
-      subnets: {type: 'map[str -> SemanticSubnetAttachment]', description: "Checkmk addresses mapped to the most specific declared subnet."}
+      subnets: {type: 'map[str -> SemanticSubnetAttachment]', description: "Checkmk addresses and interface prefixes mapped only to declared subnet roots."}
 
   SemanticHost:
     description: "Canonical aggregation dimensions for one registered host."
@@ -1846,11 +1902,14 @@ kinds:
       cidr: {type: str, required: true, constructor_required: true, description: Subnet prefix established by an observed interface prefix or configured subnet membership.}
       source: {type: str, required: true, constructor_required: true, description: 'Derivation basis for attachment, not the collector name; prefer attachment_basis.'}
       interface: {type: str, default: '', description: "Interface name for observed address-prefix evidence; empty for management address."}
+      network_domain_id: {type: str, description: Routing domain of the retained subnet attachment.}
+      network_id: {type: str, description: Exact declared subnet record key.}
 
   Host:
     description: "An asset with validated hardware evidence; keyed by a generation-unique hash, distinct from monitoring-only targets."
     key: {form: asset_id, pattern: '^asset:sha256:[0-9a-f]{64}$'}
     fields:
+      network_domain_id: {type: str, description: Explicit organization-local routing domain; equal addresses in other domains do not establish membership.}
       asset:            {type: str, required: true, pattern: '^asset:sha256:[0-9a-f]{64}$', description: "Graph-local asset:sha256 key; a collision is rehashed with fresh random salt.", constructor_required: true}
       name:             {type: str, required: true, description: "Primary registered host name; additional observations may appear in aliases.", constructor_required: true}
       aliases:          {type: 'list[str]', description: "Additional observed names associated with this same identified asset."}
@@ -2399,6 +2458,7 @@ kinds:
   Interface:
     description: "Canonical network interface with addresses, link state, MTU, capacity and optional subnet reference. Hardware Port adds driver/PCI/optics and may expose shared link fields as compatibility aliases. Corresponding observations require the same Host, exact virtual .key and identity context. Names/MACs alone do not establish identity; physical and per-family/logical MTUs remain distinct."
     fields:
+      network_domain_id: {type: str, description: Explicit organization-local routing domain; equal addresses in other domains do not establish membership.}
       permanent_mac: {type: mac, repair: none, description: "Explicit permanent hardware MAC from the source, distinct from the source's current observed mac."}
       unprefixed_addresses: {type: 'list[ip]', description: "Addresses explicitly reported without a known prefix; no CIDR or subnet is invented."}
       source_context:
@@ -2617,9 +2677,11 @@ kinds:
 
   Subnet:
     address_family_field: cidr
-    description: "Configured or discovered IP network, keyed by network identifier."
+    description: "Explicitly supplied IP network, keyed by network identifier. Interface prefixes alone do not declare a Subnet."
     key: {form: network_id}
     fields:
+      network_domain_id: {type: str, description: Explicit organization-local routing domain; equal addresses in other domains do not establish membership.}
+      native_id: {type: str, description: Native source network ID when discovered; an interface prefix alone supplies none.}
       network_id: {type: str, description: Network identifier from operator configuration.}
       name: {type: str, description: Operator-configured network name.}
       cidr:         {type: ip_network, required: true, description: "Canonical IPv4/IPv6 subnet CIDR.", constructor_required: true}
@@ -3913,11 +3975,112 @@ kinds:
       issues: {type: 'list[str]', description: "Retained normalization, source or metric quality issues; absence of an issue does not establish source completeness."}
 
 
+  Organization:
+    description: Internal organization boundary in Nerdush; not a Google Cloud organization resource.
+    fields:
+      resolution: {type: Resolution, description: Common selected-field origins and retained conflicts; native fields use the $record branch.}
+      id: {type: str, required: true, description: Immutable configured organization identifier.}
+      name: {type: str, required: true, description: Organization display name.}
+      description: {type: text, description: Operator description.}
+      domains: {type: 'list[str]', description: Declared organization domains; not observed DNS bindings.}
+      labels: {type: 'map[str -> str]', description: Operator attributes.}
+      network_domains: {type: 'map[str -> NetworkDomain]', default: {}, description: Independent routing and address spaces owned by this organization.}
+      sources: {type: 'map[str -> ResourceEvidence]', default: {}, description: Source-owned metadata and typed raw extensions.}
+  NetworkDomain:
+    description: An explicitly identified routing scope; equal CIDRs in different domains are not the same network.
+    fields:
+      id: {type: str, required: true, description: Organization-local immutable routing-domain identifier.}
+      name: {type: str, description: Display name.}
+      kind: {type: enum, values: [lan, vrf, vpc, overlay, unknown], description: Operator or source-declared network domain type.}
+      labels: {type: 'map[str -> str]', description: Additional operator attributes.}
+  DomainAcquisition:
+    description: Acquisition state of an optional domain; lack of a configured source does not assert absence.
+    fields_from: {kind: SourceMetadata, exclude: []}
+    fields:
+      state: {type: str, default: not_configured, description: Explicit source acquisition state.}
+
+  ResourceEvidence:
+    description: Source evidence for organization and native resources using the common raw, metadata and coverage contracts.
+    fields_from: {kind: SourceEvidence, exclude: [patch]}
+    fields: {}
+  GcpDomain:
+    acquisition_field: acquisition
+    source: gcp
+    description: Native Google Cloud resources; no infrastructure copy and no inference of source coverage from empty collections.
+    fields:
+      projects: {type: 'map[str -> GcpProject]', default: {}, description: Projects keyed by source-local record key.}
+      resources: {type: 'map[str -> GcpResource]', default: {}, description: Native resources including provider organizations, folders, instances, VPCs and GKE clusters.}
+      acquisition: {type: DomainAcquisition, construct: true, description: Coverage acquisition status; no collector is enabled by declaring this domain.}
+  GcpProject:
+    source: gcp
+    description: Google Cloud project with numeric native identity independent of its display name.
+    fields:
+      resolution: {type: Resolution, description: Common selected-field origins and retained conflicts; native fields use the $record branch.}
+      project_number: {type: str, description: Native project number retained as exact text.}
+      project_id: {type: str, description: Source project ID, distinct from display name and number.}
+      name: {type: str, description: Display name.}
+      labels: {type: 'map[str -> str]', description: Reported project labels.}
+      sources: {type: 'map[str -> ResourceEvidence]', default: {}, description: Sanitized source contributions and provenance.}
+  GcpResource:
+    source: gcp
+    description: Native cloud object; full name is a locator and native_id distinguishes recreation when supplied. It does not require a Host.
+    fields:
+      resolution: {type: Resolution, description: Common selected-field origins and retained conflicts; native fields use the $record branch.}
+      full_name: {type: str, description: Service-qualified full resource name from the provider.}
+      native_id: {type: str, description: Provider immutable object ID; missing ID yields a generation-bound reference.}
+      asset_type: {type: str, description: Provider resource type.}
+      name: {type: str, description: Display or short source name; not a global identity.}
+      project_id: {type: str, description: Native owning project ID if applicable.}
+      location: {type: str, description: Provider region, zone or location when reported.}
+      labels: {type: 'map[str -> str]', description: Reported resource labels.}
+      network_domain_id: {type: str, description: Explicit organization-local routing domain when applicable.}
+      host_reference: {type: str, description: Evidence-backed exact entity reference to a canonical Host, never an inferred name/IP match.}
+      project_reference: {type: str, description: Exact entity reference to the owning GcpProject.}
+      parent_reference: {type: str, description: Exact entity reference to the native parent resource.}
+      sources: {type: 'map[str -> ResourceEvidence]', default: {}, description: Sanitized source contributions and provenance.}
+  KubernetesDomain:
+    acquisition_field: acquisition
+    source: kubernetes
+    description: Native Kubernetes inventory independent of the underlying infrastructure or cloud provider.
+    fields:
+      clusters: {type: 'map[str -> KubernetesCluster]', default: {}, description: Clusters keyed by configured immutable cluster ID.}
+      acquisition: {type: DomainAcquisition, construct: true, description: Acquisition status; an empty collection does not prove absence.}
+  KubernetesCluster:
+    source: kubernetes
+    description: A configured cluster identity; endpoint, context name and namespace are not global identity anchors.
+    fields:
+      resolution: {type: Resolution, description: Common selected-field origins and retained conflicts; native fields use the $record branch.}
+      id: {type: str, required: true, description: Immutable cluster incarnation ID; allocate a new ID if the cluster is recreated.}
+      name: {type: str, description: Display name.}
+      gcp_reference: {type: str, description: Optional exact GcpResource reference for the provider's cluster resource.}
+      objects: {type: 'map[str -> KubernetesObject]', default: {}, description: Native objects retained independently of Host inventory.}
+      sources: {type: 'map[str -> ResourceEvidence]', default: {}, description: Sanitized source contributions and provenance.}
+  KubernetesObject:
+    source: kubernetes
+    description: Kubernetes API object identified by cluster and UID; names and namespaces are locators. Pods and Nodes remain distinct objects.
+    fields:
+      resolution: {type: Resolution, description: Common selected-field origins and retained conflicts; native fields use the $record branch.}
+      uid: {type: str, description: Native metadata.uid; recreation with the same name is a different object.}
+      api_version: {type: str, description: Reported API group/version, not an identity discriminator.}
+      kind: {type: str, description: Native Kubernetes kind such as Node, Pod, Namespace or Deployment.}
+      name: {type: str, description: Native metadata.name.}
+      namespace: {type: str, description: Native namespace; absent for cluster-scoped objects.}
+      resource_version: {type: str, description: Source resourceVersion; not a wall-clock observation time.}
+      labels: {type: 'map[str -> str]', description: Reported labels; values do not prove placement.}
+      host_reference: {type: str, description: Optional exact Host reference supported by identity evidence.}
+      owner_references: {type: 'list[str]', description: Exact entity references resolved from native owner UIDs within this cluster.}
+      node_reference: {type: str, description: Exact KubernetesObject reference to the scheduling Node when independently resolved.}
+      sources: {type: 'map[str -> ResourceEvidence]', default: {}, description: Sanitized source contributions and provenance; never retain Secrets or credential payloads.}
+
   # Generated root and diagnostic shapes; runtime_fields are not query roots.
   Snapshot:
     description: 'The unified topology2 graph: resident static records, collection diagnostics and lookup indexes.
       Virtual Live is requested through owners.'
     fields:
+      organization: {type: Organization, description: Canonical owner; absent only for legacy unscoped snapshots.}
+      network_domain_id: {type: str, description: Explicit default routing domain of the configured infrastructure sources.}
+      gcp: {type: GcpDomain, construct: true, description: Native Google Cloud branch.}
+      kubernetes: {type: KubernetesDomain, construct: true, description: Native Kubernetes branch.}
       hosts:
         type: map[str -> Host]
         description: Identified assets keyed by a generation-unique asset hash.
@@ -3928,7 +4091,7 @@ kinds:
         default: {}
       subnets:
         type: map[str -> Subnet]
-        description: IP networks keyed by network identifier.
+        description: Explicit network roots keyed by network identifier; other interface prefixes remain on interfaces and source patches.
         default: {}
       dns_lookups:
         type: map[str -> DnsLookup]

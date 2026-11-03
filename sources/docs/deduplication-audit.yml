@@ -1,9 +1,9 @@
 purpose: documentation_only_not_runtime_policy
-schema_version: 29
-captured_graph: nerdush-graph2-20261026T005120Z.zip
-types: 134
-fields: 1288
-contract_sha256: 643e44e560af650d6a87951f6b853c124fbbbbc5ddf979496f678a3af96698ab
+schema_version: 30
+captured_graph: nerdush-graph2-20261101T173530Z.zip
+types: 144
+fields: 1372
+contract_sha256: f4c03d858087f3a39f1bad74a3dbe4f885380b8342da121f671145c371efa42a
 reviewed_links:
 - owners: hosts
   source: hardware.ports
@@ -29,23 +29,23 @@ groups:
     reason: Canonical object attributes retain component identity, scope and units. RAM modules, flash, controller
       disks and OS disks are distinct objects even when strings or capacities coincide.
   network:
-    reason: Port and Aggregate share equal declared Interface fields. Physical, logical and family MTUs, current and
-      permanent MACs, observed routes and subnet declarations keep separate meanings.
+    reason: Port and Aggregate share equal declared Interface fields. Physical, logical and family MTUs, current
+      and permanent MACs, observed routes and subnet declarations keep separate meanings.
   monitoring_binding:
-    reason: These are service/component locators for lazy observations; a filesystem check or disk activity item does
-      not establish one-to-one hardware disk identity.
+    reason: These are service/component locators for lazy observations; a filesystem check or disk activity item
+      does not establish one-to-one hardware disk identity.
   captured_observation:
-    reason: NETCONF/LLDP/ARP/FDB/VLAN/LACP/optical observations retain source, device/RE, member, lane, instance and
-      collection context. Consolidated values may summarize several observations.
+    reason: NETCONF/LLDP/ARP/FDB/VLAN/LACP/optical observations retain source, device/RE, member, lane, instance
+      and collection context. Consolidated values may summarize several observations.
   configuration:
-    reason: Configured intent remains on its provider and is separate from observed state and DNS answers. Equal pf01/pf02
-      records are independent observations. Firewall/NAT/aliases remain passive.
+    reason: Configured intent remains on its provider and is separate from observed state and DNS answers. Equal
+      pf01/pf02 records are independent observations. Firewall/NAT/aliases remain passive.
   dns:
     reason: DnsLookup is one resolver/question/time; DnsResolution is a union/association; DnsNameBinding belongs
       to one unique asset. Only equal address/lookup-key fields share a resolution. TTL and coverage remain independent.
   source_evidence:
-    reason: Raw captures, per-collector normalized patches, selected canonical values, conflicts and provenance serve
-      different purposes. They retain independent identity and are not rebound into canonical evidence.
+    reason: Raw captures, per-collector normalized patches, selected canonical values, conflicts and provenance
+      serve different purposes. They retain independent identity and are not rebound into canonical evidence.
   live_observation:
     reason: Lazy time-scoped observations, not static capacities. Values from different checks or collection times
       remain distinct; no live read is performed during static compaction.
@@ -56,11 +56,15 @@ groups:
     reason: Acquisition/coverage/gap records describe particular attempts or selectors. Repeated error labels are
       not duplicate inventory or proof of completeness.
   reference_container:
-    reason: Containers and indexes retain object references, asset-key sets or lookup keys. Owner-local virtual keys
-      are query context and not extra stored record fields.
+    reason: Containers and indexes retain object references, asset-key sets or lookup keys. Owner-local virtual
+      keys are query context and not extra stored record fields.
   semantic_projection:
-    reason: All public semantic types are generated from schema.yml. Equal direct facts use declared references; normalized
-      dimensions, counts, parsed NFS fields, graph paths and consolidated evidence remain derived.
+    reason: All public semantic types are generated from schema.yml. Equal direct facts use declared references;
+      normalized dimensions, counts, parsed NFS fields, graph paths and consolidated evidence remain derived.
+  organization_native:
+    reason: Organization and network-domain identity delimit ownership and routing. Native cloud/API objects retain
+      their own lifecycle independently of Host assets; only exact typed references connect them. Equal names, CIDRs
+      and UIDs across scopes are not duplicate inventory.
 reviewed:
   Address:
     group: network
@@ -569,6 +573,7 @@ reviewed:
     - machine_type
     - name
     - network
+    - network_domain_id
     - os
     - platform
     - reported_checkmk_address
@@ -623,6 +628,7 @@ reviewed:
     - mtu
     - mtu_by_family
     - name
+    - network_domain_id
     - network_id
     - oper_status
     - parent
@@ -1364,6 +1370,8 @@ reviewed:
     - host
     - interface
     - key
+    - network_domain_id
+    - network_id
     - observed_address
     - source
   SemanticView:
@@ -1477,10 +1485,14 @@ reviewed:
     - component_report
     - dns_lookups
     - dns_resolutions
+    - gcp
     - hosts
     - identity_references
     - key
+    - kubernetes
     - monitoring_targets
+    - network_domain_id
+    - organization
     - runs
     - semantic
     - skipped_hosts
@@ -1571,6 +1583,7 @@ reviewed:
     - machine_type
     - name
     - network
+    - network_domain_id
     - os
     - platform
     - reported_checkmk_address
@@ -1635,6 +1648,8 @@ reviewed:
     - dns_servers
     - key
     - name
+    - native_id
+    - network_domain_id
     - network_id
   SystemDisk:
     group: inventory
@@ -1752,3 +1767,106 @@ reviewed:
     - key
     - options
     - options_reported
+  Organization:
+    group: organization_native
+    fields:
+    - description
+    - domains
+    - id
+    - key
+    - labels
+    - name
+    - network_domains
+    - resolution
+    - sources
+  NetworkDomain:
+    group: organization_native
+    fields:
+    - id
+    - key
+    - kind
+    - labels
+    - name
+  DomainAcquisition:
+    group: diagnostic
+    fields:
+    - adapter
+    - attempted_at
+    - content_hash
+    - key
+    - observed_at
+    - reason
+    - state
+  ResourceEvidence:
+    group: source_evidence
+    fields:
+    - coverage
+    - key
+    - metadata
+    - raw
+  GcpDomain:
+    group: reference_container
+    fields:
+    - acquisition
+    - key
+    - projects
+    - resources
+  GcpProject:
+    group: organization_native
+    fields:
+    - key
+    - labels
+    - name
+    - project_id
+    - project_number
+    - resolution
+    - sources
+  GcpResource:
+    group: organization_native
+    fields:
+    - asset_type
+    - full_name
+    - host_reference
+    - key
+    - labels
+    - location
+    - name
+    - native_id
+    - network_domain_id
+    - parent_reference
+    - project_id
+    - project_reference
+    - resolution
+    - sources
+  KubernetesDomain:
+    group: reference_container
+    fields:
+    - acquisition
+    - clusters
+    - key
+  KubernetesCluster:
+    group: organization_native
+    fields:
+    - gcp_reference
+    - id
+    - key
+    - name
+    - objects
+    - resolution
+    - sources
+  KubernetesObject:
+    group: organization_native
+    fields:
+    - api_version
+    - host_reference
+    - key
+    - kind
+    - labels
+    - name
+    - namespace
+    - node_reference
+    - owner_references
+    - resolution
+    - resource_version
+    - sources
+    - uid
