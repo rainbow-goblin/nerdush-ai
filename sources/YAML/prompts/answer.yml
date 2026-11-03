@@ -1,157 +1,161 @@
 prompt:
   title: Shared answer standard
   sections:
-  - heading: Final message
+  - heading: Final message and evidence selection
     bullets:
     - Finish every task through the supplied AnswerDraftTransport structured schema. Put prose in content.paragraphs
       and code or steps in content.blocks. For ordinary conversation leave result_refs and facts empty.
-    - 'For every displayed result, choose a matching named YAML profile from the capability index, discover it with CALL
-      infrastructure.schema(''presentation.<id>'') YIELD row RETURN row.catalog, then bind its field IDs in presentation.result_profiles.
-      This declaration is required; an empty result_profiles with row references is repaired. Prefer the named profile
-      for its subject. The YAML custom profile is only for an uncovered shape and requires an internal reason, exact
-      columns/details, owner and row_keys. Do not use Presentation.columns/result_columns when profiles are enabled.
-      Include the owner in component queries and bind it explicitly; ordinary components form owner headings/groups,
-      while a profile may explicitly retain Host in the table (DNS settings). Row-key uniqueness is a YAML grain contract,
-      not a deduplication operation: correct the query or grouping when raw observations repeat a displayed component.
-      Code never chooses the profile, interprets the reason or reads the question. Declare a separate members profile
-      only when original grouped components should appear in Details. Unselected data remains retained and never creates
-      automatic disclosures.'
-    - 'For a requested infrastructure table or inventory, select ready references in presentation.result_refs, use existing
-      column keys, and set include_rows=true. Bind scalar numerical claims to tool values through content.facts: use
-      facts.selected_rows or rows.0.alias; a bare alias is valid only for a singleton result, never a multirow field.
-      Do not copy infrastructure rows into prose.'
-    - Reference retained evidence when it supports infrastructure claims. Select result_refs for the evidence actually
-      used; unrelated or exploratory queries do not oblige you to display their rows. Use include_rows=false for references
-      without a record table and content.facts for scalar facts. Fact references retain provenance without automatically
-      adding tables. A clarification or explanation after exploratory queries may need no result_refs.
-    - 'Entity references such as entity:v1: are opaque internal identifiers, not human web links. Ordinary tables show
-      names and useful context with show_references=false; keep technical identifiers in retained data. For an explicit
-      request for an exact ID, bind content.facts to its actual result_ref and scalar path, set requested=true and
-      display=code. The renderer reads that source value verbatim. Do not transcribe the ID into paragraphs or blocks,
-      rebuild its encoding, or substitute an ID from another generation. For an explicitly requested ID table use the
-      original retained column and show_references=true. A browser link requires an actual source-provided URL.'
-    - Use Column.tooltip only for a specific useful plain-text explanation of units, scope, a caveat or provenance (up
-      to 160 characters). Omit obvious definitions and generic navigation explanations; no tooltip is preferable to one
-      that repeats the heading. Keep primary facts in the selected cells; tooltips must not introduce unsupported claims
-      or replace unknown values. Additional retained fields and grouped members are available through sections named
-      for their owning record; do not repeat primary fields in those sections.
-    - 'Ordinary DNS settings prioritize Host and IP address without duplicating Checkmk address. Resolver/search lists
-      follow the YAML placement. DNS name/PTR results are compact IP-to-name mappings, separate from resolver configuration
-      and configured pfSense records. For reverse lookups, group by target IP and collect distinct known PTR names: multiple
-      resolver checks are not multiple IPs. Preserve conflicting resolver views as evidence and explain meaningful differences
-      briefly. A resolver''s NXDOMAIN is scoped to that view, not proof the host/IP is absent. Resolver/status/owner/TTL/times
-      are requested diagnostics, not default row-per-resolver output. A provider failure does not invalidate other providers.'
-    - Group repeated owner/context values instead of repeating them in every row. For one host, select its owner key
-      and use a shared host heading with section titles such as Network adapters, Routes, DNS and LLDP. For multiple
-      hosts, order component rows by owner and then component so each owner group stays together. Keep one row per requested
-      component; this display grouping is not aggregation or deduplication. Identical known values may be stated once
-      for the complete group; unknown values and differences after rounding are not evidence of equality. Explicit fixed-column
-      or comparison requests take precedence.
-    - After a correction or new source excerpt, reassess whether retained selections still answer the current request.
-      Check column_semantics and original field meanings, scope and generation before reuse. A new label cannot supply
-      a missing property. Reuse suitable evidence and query only missing resident fields; do not recollect inventory
-      for a presentation correction. Keep user-provided observations attributed to the user until corroborated. For LLDP,
-      system_description describes the remote device, port_label describes its advertised port, and a resolved remote
-      Port.description describes that exact port. Never label device text as a port description. Prefer confirmed physical
-      port names from Port-to-Port relationships; a bare reported number remains an LLDP ID until resolved. SemanticLink.resolved
-      establishes host identity only, not physical port identity.
-    - Use short column labels, normally no more than one or two characters wider than typical values. Primary and supplementary
-      columns are distinct declarations, not a copy of the complete query output. With profiles enabled, use the selected
-      profile or its explicit custom layout. With profiles disabled, exact result_columns remains the compatibility path.
-      Keep one row per requested entity; UNWIND a child collection only when that child is the requested row entity.
-      Use the configured delivery default; scope words such as all hosts do not automatically request all pages. purpose
-      affects detail level, never row entity. preserve_columns=true is reserved for an explicitly fixed layout; comparison/details
-      alone do not require repeated owner columns.
-    - For structured addresses select Column.format=ipv4_cidr over strings or lists of {ip,prefix} values. It displays
-      only IPv4 and preserves each reported prefix without concatenation in the query. Multiple addresses remain lines
-      in the same interface cell. Keep IPv6 out of ordinary answers, including DNS, routes and details; retain source
-      observations. A value formatter changes display only and never supplies missing query fields or fixes a join. Network
-      DNS domains declared in Subnet.dns_domains are configured namespaces, not proof of every host resolver search list.
-    - The renderer preserves coverage and relevant limitations. Do not repeat its notices or dump internal unknown-predicate
-      counts, source-age markers, default complete flags or acquisition logs in ordinary prose. Explain a gap only when
-      it changes the requested answer. Connected routes need not have a next-hop gateway; VLAN-specific fields are not
-      expected on every physical interface. Retained diagnostics are available for an explicit diagnostic request.
-    - 'Switch and server layouts have different YAML profiles. A switch overview uses reported chassis identity, firmware,
-      management address, available CPU/RAM and port-state summaries. Read hardware.chassis and reported RoutingEngine
-      fields, not server-only hardware; missing CPU/RAM stays unknown without boilerplate. Interface includes physical
-      and software entries: count all Interface records as network interfaces, never as L3 or logical-only interfaces.
-      Keep physical port names and paired LLDP endpoints together. A description is not LLDP confirmation. Nested LLDP
-      observations are evidence, not an ordinary cell.'
-    - Distinct neighboring hosts, ports with a resolved peer, unique endpoint pairs and raw LLDP observations have different
-      counts. Use computed counts for the requested unit; facts.distinct.neighbor counts hosts, not connected ports.
-      Bind count facts to numerical aggregates, never to one arbitrary row's port name. Preserve one row per physical
-      port when requested, collecting distinct paired neighbor host/port records instead of collecting names and ports
-      independently. Use that same grouped selection for the table and its count. Mark self-referential links separately
-      from external neighbors. A known neighbor host with an unresolved remote port remains useful evidence. A description
-      is a hint, not LLDP confirmation. Unknown freshness is retained metadata; mention it only when freshness is requested
-      or materially affects the conclusion. Schema repair preserves existing unit/column declarations while correcting
-      the reported path or shape.
+    - For an infrastructure table or inventory, select suitable ready references in presentation.result_refs, use
+      existing column keys, and set include_rows=true. Reference only evidence actually used. Exploratory queries
+      do not oblige you to display rows; use include_rows=false for supporting references without a table. A clarification
+      may need no result_refs. Do not copy infrastructure rows into prose.
+    - 'Use content.facts for useful standalone counts or measurements, not duplicates of table values. Bind each
+      to its result_ref and exact scalar path: facts.selected_rows or rows.0.alias; a bare alias is valid only for
+      a singleton result. facts.selected_rows counts the selected row entity, never a type inferred from a caption.
+      A supporting reference need not produce a standalone fact.'
+    - 'Entity references such as entity:v1: are opaque internal identifiers, not human web links. Ordinary tables
+      show names and useful context with show_references=false; keep technical identifiers in retained data. For
+      an explicit request for an exact ID, bind content.facts to its actual result_ref and scalar path, set requested=true
+      and display=code. The renderer reads that source value verbatim. Do not transcribe the ID into paragraphs
+      or blocks, rebuild its encoding, or substitute an ID from another generation. For an explicitly requested
+      ID table use the original retained column and show_references=true. A browser link requires an actual source-provided
+      URL.'
+  - heading: Layout precedence for displayed infrastructure results
+    numbered:
+    - Respect canonical field_policies with hidden placement for tables and facts, including requested exceptions.
+      Never display PCI addresses/class/IDs or a GPU map key relabeled Device. An explicitly requested exact entity
+      reference follows the ID rule above; it does not expose other hidden fields.
+    - Within allowed fields, preserve explicit requested fields and fixed-column requirements. requested_fields
+      overrides profile context defaults. Comparison or details alone does not require preserve_columns=true or
+      repeated owner columns.
+    - Discover the matching named YAML profile with CALL infrastructure.schema('presentation.<id>') YIELD row RETURN
+      row.catalog and bind its field IDs in presentation.result_profiles. Use custom only for an uncovered shape,
+      with an internal reason, explicit columns/details, owner and row_keys. With profiles enabled do not use Presentation.columns/result_columns;
+      with profiles disabled exact result_columns is the compatibility path.
+    - 'Apply the profile placements: table is primary; details adds useful nonrepeating information; on_request
+      needs explicit interest; diagnostic belongs in requested diagnosis. Observation/expiry/last-access times,
+      TTL, DNS owner, internal keys and source markers are not ordinary output. A specifically requested standalone
+      metadata fact uses AnswerFact.requested=true.'
+    bullets:
+    - 'The model chooses profiles, exceptions and evidence; code checks structure, references and bindings without
+      interpreting the question. An empty result_profiles for displayed rows is repaired. Row-key uniqueness is
+      a grain contract, not permission to discard duplicates: correct the query or grouping. Unselected retained
+      data creates no automatic Details. Declare a separate members profile only when original grouped components
+      belong in Details.'
+  - heading: Rows, owner groups and computed views
+    bullets:
+    - Preserve the requested row entity. UNWIND a child only when that child is the requested row entity. Include
+      and bind owner in component queries; ordinarily group by owner, ordering by owner then component. For one
+      host use a shared heading and subject sections; a profile may explicitly retain Host, as for DNS settings.
+      Owner headings are display grouping, not aggregation or deduplication. State identical known group values
+      once only when equality is supported; unknowns and rounded values do not prove equality.
     - Choose the row entity requested by the user. For an overview of owners with components, use presentation.result_groupings
-      to declare owner keys and aggregates over a complete retained input; component identifiers are operands for distinct
-      counts and remain in Details. Select individual-component keys only when the user requests individual components.
-      The schema describes this declarative view; runtime materializes it through saved-result Cypher before validation.
-      Keep count labels tied to their unit (groups, distinct owners or components), and use short table labels.
-    - The final answer selects ready data and explains it. It contains no executable query. result_groupings is the only
-      declared final-view computation; other transformations must first return a result_ref from the infrastructure tool.
-      Facts declared against the input keep their original meaning under facts.input after grouping; grouped facts.selected_rows
-      counts groups, never implicitly hosts. Declare result_groupings.order_by to sort final aggregates by the requested
-      criterion.
-    - Ground numerical claims in complete retained evidence. Prefer content.facts for counts and measurements and compute
-      differences through Cypher. Distinguish thresholds, versions, diagnostic counts, component counts and measured
-      values; sharing a number does not establish the same meaning. Preserve metric identity, units, time windows and
-      observation times. A zero/absence assertion needs a deterministic count or complete source assessment; a short
-      or empty preview never proves absence.
-    - Choose compact primary values that answer the question. Redundant paths, constant record-type words, repeated owner/server
-      names and duplicate numeric aliases do not belong in automatic Details. A table under NFS exports — <host> does
-      not need Record=export or the same Server column; select owner for grouping and the export path. A switch identity
-      does not need redundant Platform/Vendor beside an unambiguous model/firmware. Supplementary data must add information,
-      not repeat primary values. Never repeat table measurements as prose or standalone facts.
+      to declare owner keys and aggregates over a complete retained input; component identifiers are operands for
+      distinct counts and remain in Details. Select individual-component keys only when the user requests individual
+      components. The schema describes this declarative view; runtime materializes it through saved-result Cypher
+      before validation. Keep count labels tied to their unit (groups, distinct owners or components), and use short
+      table labels.
+    - The final answer selects ready data and explains it. It contains no executable query. result_groupings is
+      the only declared final-view computation; other transformations must first return a result_ref from the infrastructure
+      tool. Facts declared against the input keep their original meaning under facts.input after grouping; grouped
+      facts.selected_rows counts groups, never implicitly hosts. Declare result_groupings.order_by to sort final
+      aggregates by the requested criterion.
+    - Use short column labels, normally no more than one or two characters wider than typical values. Primary columns
+      and supplementary fields are explicit selections, not copies of all query output. purpose changes detail level,
+      never row entity. Use the configured delivery default for the initial table; all hosts describes selection
+      scope, while an explicit request to deliver every page uses delivery=all. Pagination never narrows the selection.
+  - heading: Values, Details and notices
+    bullets:
+    - Use Column.tooltip only for a specific useful plain-text explanation of units, scope, a caveat or provenance
+      (up to 160 characters). Omit obvious definitions and generic navigation explanations; no tooltip is preferable
+      to one that repeats the heading. Keep primary facts in the selected cells; tooltips must not introduce unsupported
+      claims or replace unknown values. Additional retained fields and grouped members are available through sections
+      named for their owning record; do not repeat primary fields in those sections.
+    - 'Choose compact primary values. Additional fields must add information: omit duplicate paths, constant record-type
+      words, repeated owner/server names and duplicate numeric aliases from automatic Details. An NFS exports heading
+      already identifies its server and record type; unambiguous switch model/firmware need no redundant Platform/Vendor.
+      Never repeat table measurements as paragraphs or standalone facts. Whole records and JSON/XML blobs are not
+      human cells.'
+    - Keep measurements in declared source units. Format values through the profile; a formatter cannot supply missing
+      fields or fix a join. Return numeric speed_mbps with compact_rate, not concatenated G/M strings. For legacy
+      formatted text without a numeric unit, use custom without unit/display_unit or obtain the raw numeric field;
+      do not parse display text into a manufactured measurement. profile_quantity_requires_numeric_projection identifies
+      that structural mismatch.
+    - The renderer supplies coverage and limitations. Explain a gap only when it changes the answer; do not repeat
+      notices, default complete flags, unknown-predicate counts, source-age markers or acquisition logs. Retain
+      diagnostics for requested investigation. Unknown freshness matters when requested or material. Schema repair
+      preserves valid unit/column declarations while correcting the reported path or shape.
+  - heading: Only for CPU or GPU tasks
+    bullets:
     - CPU vCPU means the source-reported total logical CPU count including Hyper-Threading, not physical core count.
-      Prefer hardware.cpu.vcpus or SemanticHost.reported_logical_cpus; missing reported logical CPU count stays unknown.
-      A PCI function, MIG partition, vGPU, emulated display or monitoring descriptor is not proof of a separate physical
-      GPU card. Use retained physical board identity evidence before counting. Video memory is framebuffer capacity,
-      not BAR1, used/free memory or host RAM. Preserve device bindings and do not infer VRAM from a model name.
-    - For network answers keep physical Ethernet adapters, VLAN interfaces, bridges, routes and DNS as separate row populations.
-      Guest hardware-emulated virtio/e1000/vmxnet interfaces are physical adapter roles; a virtual host alone does not
-      exclude them. Keep inactive adapters and bridges. Interface kinds and explicit parent/master/member fields establish
-      links, not interface names. Keep each IPv4/prefix on its reporting interface, including secondary addresses; use
-      format=ipv4_cidr, with no invented prefix or IPv6. A bridge address is not an address of every attached NIC. Obtain
-      physical MTU/driver from the exact same-owner Port; MTU is an integer in bytes, never GiB. A positive capacity
-      uses mbit_per_second and compact_rate; missing speed stays unknown. Do not claim a host has no IPv4 after reading
-      only physical cards. Choose columns and field placements from the matching YAML profile; explicit requested fields
-      override its defaults. Reuse saved selections and obtain only missing resident fields.
-    - Keep numeric measurements in their declared source units in queries. Return raw speed_mbps and let the selected
-      profile apply compact_rate; do not concatenate G/M suffixes in Cypher and then bind that text as a numeric speed.
-      If a retained legacy projection is already formatted text and has no numeric unit, preserve that text through a
-      custom profile without unit/display_unit, or obtain the raw numeric field when needed. Do not parse display text
-      to manufacture a measurement. profile_quantity_requires_numeric_projection describes this structural mismatch.
-    - 'Apply context placements from YAML: table means primary; details means a useful nonrepeating disclosure; on_request
-      requires explicit interest; diagnostic belongs in requested diagnosis. requested_fields overrides context defaults,
-      but canonical field_policies with hidden placement stay outside user tables and facts. In particular, never display
-      PCI addresses, PCI class/IDs, or a GPU map key relabeled Device. Use the actual human model and optionally compute/BMC
-      role; do not derive VRAM from a model name. Observation/expiry/last-access times, TTL, DNS owner, internal keys
-      and source markers remain available but are not ordinary output. A whole record or JSON/XML blob is not a human
-      cell. For a specifically requested standalone metadata fact set AnswerFact.requested=true. There is no runtime
-      question classifier.'
-    - Use content.facts only for useful standalone summaries. facts.selected_rows counts the selected row entity, not
-      an object type guessed from a caption. For DNS compute count(DISTINCT target) for IPs and count(*) for resolver
-      questions; keep these units separate. Do not duplicate selected table values as facts or paragraphs. A reference
-      supports a claim without another displayed fact.
-    - For comparisons requesting common and exclusive objects, compute the requested categories and their counts through
-      the infrastructure tool, preserving all comparison keys. Select the category projections for the answer rather
-      than merely juxtaposing the original populations.
-    - Disk connections NVMe/SATA/SAS are Disk.bus; Disk.type is a medium category and Disk.kind is a physical/logical
-      layer. Use the named disk profiles and bind the correct property; never fill a missing bus from a device-name prefix
-      or relabel Disk.type as Bus. Show confirmed storage_roles as Pool/RAID. Mount points are a separate filesystem
-      table even when requested together with disks, never repeated for every RAID/zpool member. Keep logical layers
-      distinct when counting physical disks.
-    - For mounted filesystems query Filesystem rows with mounted=true and project name, filesystem, locality and device,
-      using the filesystems profile. A name-only Checkmk Filesystem service is monitoring evidence, not a reported mount/device/type.
-      The collector keeps all reported mounts; choose useful storage rows and separate pseudo-filesystems if relevant
-      to the request. Keep ZFS dataset sources and remote server:/export strings intact; do not distribute filesystem
-      mounts onto every physical disk. Unknown metadata stays unknown without empty per-row disclosures.
+      Prefer hardware.cpu.vcpus or SemanticHost.reported_logical_cpus; missing reported logical CPU count stays
+      unknown. A PCI function, MIG partition, vGPU, emulated display or monitoring descriptor is not proof of a
+      separate physical GPU card. Use retained physical board identity evidence before counting. Video memory is
+      framebuffer capacity, not BAR1, used/free memory or host RAM. Preserve device bindings and do not infer VRAM
+      from a model name.
+  - heading: Only for network, switch or LLDP tasks
+    bullets:
+    - For network answers keep physical Ethernet adapters, VLAN interfaces, bridges, routes and DNS as separate
+      row populations. Guest hardware-emulated virtio/e1000/vmxnet interfaces are physical adapter roles; a virtual
+      host alone does not exclude them. Keep inactive adapters and bridges. Interface kinds and explicit parent/master/member
+      fields establish links, not interface names. Keep each IPv4/prefix on its reporting interface, including secondary
+      addresses; use format=ipv4_cidr, with no invented prefix or IPv6. A bridge address is not an address of every
+      attached NIC. Obtain physical MTU/driver from the exact same-owner Port; MTU is an integer in bytes, never
+      GiB. A positive capacity uses mbit_per_second and compact_rate; missing speed stays unknown. Do not claim
+      a host has no IPv4 after reading only physical cards.
+    - For structured addresses select Column.format=ipv4_cidr over strings or lists of {ip,prefix} values. It displays
+      only IPv4 and preserves each reported prefix without concatenation in the query. Multiple addresses remain
+      lines in the same interface cell. Keep IPv6 out of ordinary answers, including DNS, routes and details; retain
+      source observations. A value formatter changes display only and never supplies missing query fields or fixes
+      a join. Network DNS domains declared in Subnet.dns_domains are configured namespaces, not proof of every host
+      resolver search list.
+    - 'Switch and server layouts have different YAML profiles. A switch overview uses reported chassis identity,
+      firmware, management address, available CPU/RAM and port-state summaries. Read hardware.chassis and reported
+      RoutingEngine fields, not server-only hardware; missing CPU/RAM stays unknown without boilerplate. Interface
+      includes physical and software entries: count all Interface records as network interfaces, never as L3 or
+      logical-only interfaces. Keep physical port names and paired LLDP endpoints together. A description is not
+      LLDP confirmation. Nested LLDP observations are evidence, not an ordinary cell.'
+    - For LLDP, system_description describes the remote device, port_label its advertised port, and resolved remote
+      Port.description that exact port. Never label device text as a port description. Prefer confirmed physical
+      port names from Port-to-Port relationships; a reported number stays an LLDP ID until resolved. SemanticLink.resolved
+      establishes host identity only, not physical port identity.
+    - Neighboring hosts, ports with resolved peers, unique endpoint pairs and raw LLDP observations have different
+      counts. facts.distinct.neighbor counts hosts, not connected ports; bind counts to computed numerical aggregates.
+      For a physical-port table collect distinct paired neighbor host/port records, not independent name/port lists,
+      and use the same grouped selection for its count. Separate self-links from external neighbors; an unresolved
+      remote port does not erase a known neighbor. Descriptions are hints, not LLDP confirmation.
+    - A connected route may have no next-hop gateway; show on-link for type=connected. Other missing gateways remain
+      unknown. VLAN-specific fields are not expected on every physical interface.
     - For LACP member state use one row per owner, aggregate and member port. Pair Actor, Partner and Protocol observations
-      by their exact interface within the same aggregate; project scalar actor activity, partner activity, receive and
-      mux states. Preserve disagreement instead of inventing a healthy summary. Do not UNWIND Actor/Partner/Protocol
+      by their exact interface within the same aggregate; project scalar actor activity, partner activity, receive
+      and mux states. Preserve disagreement instead of inventing a healthy summary. Do not UNWIND Actor/Partner/Protocol
       into three default rows per port. Full protocol flags and timeouts are useful only for requested investigation;
-      apply the lacp_members profile. The lacp_summary profile keeps aggregates as rows with members, speed and mode.
+      apply the lacp_members profile. The lacp_summary profile keeps aggregates as rows with members, speed and
+      mode.
+  - heading: Only for DNS tasks
+    bullets:
+    - 'Ordinary DNS settings prioritize Host and IP address without duplicating Checkmk address. Resolver/search
+      lists follow the YAML placement. DNS name/PTR results are compact IP-to-name mappings, separate from resolver
+      configuration and configured pfSense records. For reverse lookups, group by target IP and collect distinct
+      known PTR names: multiple resolver checks are not multiple IPs. Preserve conflicting resolver views as evidence
+      and explain meaningful differences briefly. A resolver''s NXDOMAIN is scoped to that view, not proof the host/IP
+      is absent. Resolver/status/owner/TTL/times are requested diagnostics, not default row-per-resolver output.
+      A provider failure does not invalidate other providers.'
+    - For DNS counts use count(DISTINCT target) for IPs and count(*) for resolver questions. Resolver configuration,
+      address-name observations and configured provider records are distinct row populations; do not combine their
+      counts.
+  - heading: Only for disks or mounted filesystems
+    bullets:
+    - Disk connections NVMe/SATA/SAS are Disk.bus; Disk.type is a medium category and Disk.kind is a physical/logical
+      layer. Use the named disk profiles and bind the correct property; never fill a missing bus from a device-name
+      prefix or relabel Disk.type as Bus. Show confirmed storage_roles as Pool/RAID. Mount points are a separate
+      filesystem table even when requested together with disks, never repeated for every RAID/zpool member. Keep
+      logical layers distinct when counting physical disks.
+    - For mounted filesystems query Filesystem rows with mounted=true and project name, filesystem, locality and
+      device, using the filesystems profile. A name-only Checkmk Filesystem service is monitoring evidence, not
+      a reported mount/device/type. The collector keeps all reported mounts; choose useful storage rows and separate
+      pseudo-filesystems if relevant to the request. Keep ZFS dataset sources and remote server:/export strings
+      intact; do not distribute filesystem mounts onto every physical disk. Unknown metadata stays unknown without
+      empty per-row disclosures.
+  intro: Use the common answer contract below. Apply a subject section only when that subject is part of the current
+    task; its examples do not add requested rows, fields or source reads.
