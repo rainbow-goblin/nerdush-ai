@@ -346,3 +346,21 @@ groups and freshness assessments. This representation policy has no arbitrary
 size threshold; metadata remains available through the same scoped result.
 Freshness status uses evidence selected by the result, not unrelated retained
 origins. Detailed stale notices retain both host and check identity.
+
+## Monitoring acquisition after a stale observation
+
+Problem, native collection and metric readers request fresh Checkmk observations. If the
+measurement remains stale or unknown, the acquisition layer executes the
+applicable `refresh` bindings from the existing collector catalogue. Bindings
+select fixed response columns and refer to native collection/component roles;
+they do not interpret user text. Shared host methods are deduplicated and all
+declared attempts finish before an unresolved refresh is returned.
+
+Source dependencies expose `refresh_summary`, `refresh_evidence_result_ref`,
+`refresh_previous_result_ref`, and, when available,
+`refresh_current_evidence_result_ref`. Current context rows contain `host`,
+`collection`, `record`, and `check_rows` referring to the original problem rows.
+This context is evidence for the model to inspect, not proof that every requested
+metric was supplied. Fresh direct measurements do not replace Checkmk states,
+acknowledgements, downtime, or timestamps. The full history retains unsuccessful
+methods; a current source view retains only its selected fresh origins.

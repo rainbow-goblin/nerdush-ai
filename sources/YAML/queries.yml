@@ -113,7 +113,7 @@ queries:
   # Fixed read-only critical reports filter at the source, including monitoring-only objects.
   actionable_services:
     table: services
-    columns: [host_name, description, state, plugin_output, last_state_change, last_check]
+    columns: [host_name, description, state, plugin_output, last_state_change, last_check, check_command]
     filters: [state = 2, state_type = 1, acknowledged = 0, scheduled_downtime_depth = 0]
     order_by: [host_name, description]
   actionable_hosts:
@@ -123,7 +123,7 @@ queries:
     order_by: [name]
   actionable_services_host:
     table: services
-    columns: [host_name, description, state, plugin_output, last_state_change, last_check]
+    columns: [host_name, description, state, plugin_output, last_state_change, last_check, check_command]
     filters: [host_name = $name, state = 2, state_type = 1, acknowledged = 0, scheduled_downtime_depth = 0]
     order_by: [host_name, description]
   actionable_hosts_host:
@@ -136,6 +136,7 @@ queries:
     columns:
     - host_name
     - description
+    - check_command
     - state
     - plugin_output
     - last_state_change
@@ -150,6 +151,7 @@ queries:
     columns:
     - host_name
     - description
+    - check_command
     - state
     - plugin_output
     - last_state_change
@@ -190,6 +192,7 @@ queries:
     columns:
     - host_name
     - description
+    - check_command
     - state
     - plugin_output
     - last_state_change
@@ -204,6 +207,7 @@ queries:
     columns:
     - host_name
     - description
+    - check_command
     - state
     - plugin_output
     - last_state_change
@@ -244,6 +248,7 @@ queries:
     columns:
     - host_name
     - description
+    - check_command
     - state
     - plugin_output
     - last_state_change
@@ -261,6 +266,7 @@ queries:
     columns:
     - host_name
     - description
+    - check_command
     - state
     - plugin_output
     - last_state_change

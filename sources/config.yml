@@ -738,6 +738,7 @@ agent:
       topology: 86400
       livestatus: 300
       ssh: 300
+      snmp_netconf: 300
       ansible_facts: 86400
       netconf: 86400
       snmp: 86400

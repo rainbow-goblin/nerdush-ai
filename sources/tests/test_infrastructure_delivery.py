@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from nerdush.agent.infrastructure_tool import register_infrastructure_tool
+from nerdush.agent.infrastructure_delivery import referenced_observation_delivery
 from nerdush.agent.paging import estimate_tokens
 from nerdush.agent.tool_execution import _model_delivery
 from nerdush.config import ToolLoggingSettings, load_settings
@@ -17,6 +18,25 @@ from nerdush.tool_runtime import remember_entry, tool_request_scope
 def settings(monkeypatch):
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "123456:test-token")
     return load_settings(Path(__file__).parents[1] / "config.yml").agent
+
+
+def test_method_history_is_referenced_without_losing_current_evidence_or_canonical_trace(settings):
+    result = settings.interface_standard.normalize_result({'source': 'livestatus', 'result_ref': 'saved',
+        'rows': [{'host': 'node1', 'last_check': 1}], 'source_dependencies': [{
+            'result_ref': 'native', 'refresh_summary': {'methods_exhausted': True},
+            'refresh_current_evidence_result_ref': 'current',
+            'refresh_attempts': [{'source': 'ssh', 'issues': [{'code': 'source_failed'}]}]}]})
+    original = json.dumps(result)
+    delivered, changed = referenced_observation_delivery(original,
+        SimpleNamespace(interface_standard=settings.interface_standard))
+    assert changed
+    view = json.loads(delivered)['source_dependencies'][0]
+    assert view['refresh_current_evidence_result_ref'] == 'current'
+    assert view['refresh_summary']['methods_exhausted'] is True
+    assert view['refresh_attempt_count'] == 1 and 'refresh_attempts' not in view
+    assert view['refresh_attempts_reference']['result_ref'] == 'saved'
+    assert view['refresh_attempts_reference']['path'] == 'source_dependencies[0].refresh_attempts'
+    assert json.loads(original)['source_dependencies'][0]['refresh_attempts'][0]['issues'][0]['code'] == 'source_failed'
 
 
 @pytest.mark.parametrize("large_metadata", [False, True])

@@ -53,6 +53,15 @@ def referenced_observation_delivery(payload: str, state) -> tuple[str, bool]:
                                                  for value in assessed.values())),
             'reference': {**reference, 'path': 'observations.assessments'},
         }
+    targets = [('', decoded), *[(f'source_dependencies[{index}].', item)
+        for index, item in enumerate(decoded.get('source_dependencies', [])) if isinstance(item, dict)]]
+    for prefix, item in targets:
+        attempts = item.get('refresh_attempts')
+        if isinstance(attempts, list) and attempts:
+            item['refresh_attempt_count'] = len(attempts)
+            item['refresh_attempts_reference'] = {**reference, 'path': prefix + 'refresh_attempts',
+                'instruction': policy['acquisition_reference_instruction']}
+            del item['refresh_attempts']
     return json.dumps(decoded, ensure_ascii=False, default=str), True
 
 
