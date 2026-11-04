@@ -19,7 +19,7 @@ from nerdush.topology2.query_language import select_rows
 from nerdush.topology2.query_results import restore
 
 from .adapters import GraphAdapter, LiveAdapter
-from .monitoring import read_problems
+from .monitoring import read_problems, refresh_problems
 from .planning import capability_paths, native_safe, parse, plan, unified_schema
 from .results import cell_freshness, get_path, merge_sources, nest_fields, set_path
 
@@ -121,6 +121,14 @@ class InfrastructureQueryService:
                 if catalog is None:
                     raise QueryError("presentation_profiles_unavailable")
                 catalog = catalog.describe(target.partition(".")[2])
+                # The model selected this profile. Return its declared query
+                # context in the same discovery read; do not interpret a question.
+                linked = catalog.get('query_guides', [])
+                guides = getattr(self.declaration, 'query_guides', {})
+                if set(linked) - set(guides):
+                    raise QueryError('unknown_profile_query_guide:' + ','.join(sorted(set(linked) - set(guides))))
+                if linked:
+                    catalog['query_guides'] = {name: guides[name] for name in linked}
             elif target == "problems":
                 catalog = {"collection": target, "fields_by_source": {"checkmk": self.protocol["problem_fields"]}}
             elif target in self.graph.schema.kinds:
@@ -198,7 +206,9 @@ class InfrastructureQueryService:
             host=request.host)
         if result.get("error"):
             return self._failure(issue(result.get("source", "checkmk"), "source_failed", str(result["error"])), attempts=["checkmk"])
-        result["source_attempts"] = ["checkmk"]
+        if getattr(self.graph.observation_policy, 'refresh_stale_live', False):
+            result = await refresh_problems(self, result, scope=scope)
+        result.setdefault("source_attempts", ["checkmk"])
         result["availability"] = "present" if result["rows"] else "absent" if result.get("query_complete") else "unknown"
         result["coverage"] = {"objects": "complete" if result.get("query_complete") else "partial",
                               "fields": "complete", "predicates": "complete", "scope": "monitoring_problems"}
@@ -346,6 +356,7 @@ class InfrastructureQueryService:
             return self._retain(result, scope)
         inputs, contexts, source_refs, input_adapters = [], [], [], []
         for adapter in candidates:
+            acquisition_freshness = request.freshness
             fields = capability_paths(descriptions[adapter.name], compiled.dependencies)
             identity_projection = capability_paths(descriptions[adapter.name], identity_fields)
             if not fields and compiled.dependencies and not (population == "union" and not adapter.requires_target):
@@ -356,6 +367,10 @@ class InfrastructureQueryService:
                 fields = refresh if self.enabled(adapter.name) and identities else missing
                 if not fields:
                     continue
+                # A stale/missing measurement selected for collection must not
+                # be satisfied from the backend's longer-lived cache again.
+                if refresh:
+                    acquisition_freshness = 'live'
             if not self.enabled(adapter.name):
                 if fields:
                     issues.append(issue(adapter.name, "source_disabled", "Source is disabled by configuration", stage="plan", fields=list(fields)))
@@ -372,7 +387,7 @@ class InfrastructureQueryService:
             with progress_operation("collecting_evidence", source=adapter.name, operation=request.path):
                 try:
                     result = await adapter.read(request.path, projection, identities=identities or None,
-                        filters=(), time_range=request.time_range, freshness=request.freshness, scope=scope,
+                        filters=(), time_range=request.time_range, freshness=acquisition_freshness, scope=scope,
                         **({'options': request.options} if request.options else {}))
                 except (OSError, ValueError, QueryError) as exc:
                     issues.append(issue(adapter.name, "source_failed", str(exc), error=str(exc)))

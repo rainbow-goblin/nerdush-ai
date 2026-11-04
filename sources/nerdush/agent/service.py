@@ -866,13 +866,15 @@ class AgentService(E0Nodes):
                         request_origin=request_origin,
                     )
                 logger.info("Agent request completed request_id=%s", request_id)
-                success = True
+                success = self.request_timings.answer_status(request_id) != 'failed'
+                if not success:
+                    failure_type = 'answer_contract_failed'
                 self._publish_progress(
                     progress_callback,
                     ProgressEvent.create(
                         request_id=request_id,
                         phase="completed",
-                        status="completed",
+                        status="completed" if success else "failed",
                     ),
                 )
                 return answer

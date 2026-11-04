@@ -103,6 +103,37 @@ def render(agent, graph, draft, language="en"):
                          declaration=agent.settings.e0_declaration,language=language)
 
 
+def test_cpu_profile_rejects_a_monitoring_group_as_processor(runtime):
+    agent, _, _, graph = runtime
+    draft, _ = draft_for(agent, graph, [{'host': 'alpha', 'group': 'check_mk'}],
+                         'server_summary', {'F0001': 'host', 'F0003': 'group'},
+                         column_semantics={'group': {'kind': 'Host', 'field': 'groups'}})
+    with pytest.raises(QueryError, match='profile_field_source_mismatch:F0003'):
+        render(agent, graph, draft)
+
+
+def test_ram_profile_converts_bytes_to_whole_gib_without_model_metadata(runtime):
+    agent, _, _, graph = runtime
+    rows = [{'host': 'alpha', 'ram_bytes': 824633720832},
+            {'host': 'beta', 'ram_bytes': 1099511627776}]
+    original = deepcopy(rows)
+    draft, ref = draft_for(agent, graph, rows, 'server_summary',
+                           {'F0001': 'host', 'F0006': 'ram_bytes'})
+    answer = render(agent, graph, draft)
+    assert '768 GiB' in answer and '1024 GiB' in answer
+    assert '824633720832' not in answer and '1099511627776' not in answer
+    assert graph.result(ref, scope='profiles')['rows'] == original
+
+
+async def test_profile_discovery_includes_its_existing_query_guide(runtime):
+    agent, _, _, _ = runtime
+    result = await agent.infrastructure_service.query(
+        "CALL infrastructure.schema('presentation.gpu_inventory') YIELD row RETURN row.catalog AS catalog",
+        scope='profiles')
+    text = str(result)
+    assert 'gpu_query_patterns' in text and "component_class='compute_gpu'" in text
+
+
 def test_catalog_covers_all_reviewed_cells_with_distinct_authorship():
     catalog=DisplayCatalog.load(ROOT/'YAML/presentation/profiles.yml')
     fields={key:spec for profile in catalog.profiles.values() for key,spec in profile.fields.items()}

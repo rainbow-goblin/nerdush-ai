@@ -281,6 +281,12 @@ class E0Nodes:
                 else "",
             ),
             (
+                'previous_delivery',
+                self.settings.e0_declaration.runtime_messages['previous_delivery'].format(
+                    data=json.dumps(state.get('request_origin', {}).get('previous_delivery', {}), ensure_ascii=False))
+                if state.get('request_origin', {}).get('previous_delivery') else '',
+            ),
+            (
                 "previous_execution_provenance",
                 self.settings.e0_declaration.runtime_messages[
                     "previous_execution_provenance"

@@ -47,6 +47,7 @@ class DisplayProfile(BaseModel):
     preserve_columns: bool | None = None
     row_keys: list[str] = Field(default_factory=list)
     owner_heading: bool = False
+    query_guides: list[str] = Field(default_factory=list)
 
 
 class SelectionPolicy(BaseModel):

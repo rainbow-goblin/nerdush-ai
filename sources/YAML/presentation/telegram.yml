@@ -15,6 +15,7 @@ templates:
   observations.note: "{source}: {text}"
   observations.failure: "{source}: {label} — {reason}"
   observations.target_stale: "{target}: {source} — {label} ({age})"
+  observations.check_target: "{target} / {check}"
   observations.stale: "{source}: {label} ({age})"
   observations.unknown_filter: "{label}: {count}"
   observations.selection: "{matched_label}: {matched}; {selected_label}: {selected}"

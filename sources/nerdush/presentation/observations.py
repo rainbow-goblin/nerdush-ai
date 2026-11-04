@@ -42,6 +42,9 @@ def observation_notes(result, formats, language, *, diagnosis=False):
         target = row.get(
             "host", row.get("host_name", row.get("target", row.get("name", "")))
         )
+        check = row.get('service', row.get('check'))
+        if target and isinstance(check, str) and check:
+            target = formats.render('observations.check_target', target=target, check=check)
         for key in inherited_evidence(contract, index, ""):
             if target:
                 targets.setdefault(key, set()).add(str(target))

@@ -340,3 +340,19 @@ by `a.key` and `a.prefix`. The catalogue also retains storage_type for typed map
 `infra.inCidr(a.key,...)`. IN_SUBNET traverses legacy network_id and each observed
 address/prefix attachment, with original attachment evidence. IPv4 and IPv6 are
 supported; an unknown prefix establishes no subnet membership.
+
+
+## Retained handles and delivery in 1.1.64
+
+A retained result advertises its canonical `result_ref` and a shorter `result_handle`
+(`r:` followed by twelve hex digits). Copy either exact value into result procedures
+or final selections. Handles are scope-bound, survive an archived selection and
+never trigger fuzzy UUID recovery. Metadata is queryable with
+`CALL topology.result($ref,{metadata:true}) YIELD row RETURN row.metadata`.
+The model-facing observation envelope references that full retained metadata;
+its absence from the preview does not mean missing source evidence.
+
+`presentation.start_row` is an explicit delivery offset over the complete selected
+rows. For a continuation of the same view use the committed previous delivery
+count and keep the full selection and stable ordering. It does not change source
+cardinality or replace paging with a sliced result.

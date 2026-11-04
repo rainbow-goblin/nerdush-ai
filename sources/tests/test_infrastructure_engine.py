@@ -231,6 +231,23 @@ async def test_targeted_remote_fills_nested_gap_before_calculation(settings):
     assert result["source_attempts"] == ["cache", "ssh"]
     assert remote.calls[0][1]["identities"][0]["canonical_name"] == "node1"
     assert "hardware.ram" in remote.calls[0][0]
+    assert remote.calls[0][1]['freshness'] == 'live'
+
+
+async def test_auto_refresh_bypasses_backend_cache_for_stale_measurement(settings):
+    class FreshRemote(Remote):
+        async def read(self, *args, **kwargs):
+            result = await super().read(*args, **kwargs)
+            result['source_observed_at'] = datetime.now(UTC).isoformat()
+            return result
+    remote = FreshRemote(2048)
+    service = engine(settings, [Host('node1', 'asset:node1', {'ram': 512})],
+                     priority=('cache', 'ssh'), adapters=(remote,))
+    service.adapters['cache'] = Captured()
+    result = await service._query_legacy(
+        'GET hosts\nHost: node1\nColumns: hardware.ram', scope='turn')
+    assert remote.calls[0][1]['freshness'] == 'live'
+    assert result['rows'][0]['hardware.ram'] == 2048
 
 
 @pytest.mark.asyncio

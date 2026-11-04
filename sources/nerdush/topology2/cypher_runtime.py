@@ -854,6 +854,17 @@ class Executor:
 
     def column_metadata(self, expression, frame):
         """Carry measurement identity through aliases, never through display labels."""
+        if expression.op == 'map':
+            fields = {key: self.column_metadata(value, frame) for key, value in expression.args}
+            return {'record_fields': fields,
+                    'source_backed': any(value.get('source_backed') for value in fields.values())}
+        if expression.op in {'slice', 'index'}:
+            source = self.column_metadata(expression.args[0], frame)
+            if expression.op == 'index' and expression.args[1].op == 'literal':
+                key = expression.args[1].value
+                if isinstance(key, str):
+                    return source.get('record_fields', {}).get(key, {})
+            return source
         if expression.op in {"call", "aggregate"} and str(expression.value).lower() == "count":
             argument = expression.args[0]
             if argument.op != "star":
@@ -890,6 +901,8 @@ class Executor:
                 return metadata
             parent = expression.args[0]
             result = self.column_metadata(parent, frame)
+            if expression.value in result.get('record_fields', {}):
+                return result['record_fields'][expression.value]
             if result.get('temporal_type') in {'datetime','date','duration','duration.between'}:
                 result = dict(result)
                 unit = ('second' if expression.value in {'seconds', 'totalSeconds'} else
@@ -1264,7 +1277,9 @@ class Executor:
                                 raise QueryError("UNWIND_requires_list")
                             for value in values:
                                 self.budget.check()
-                                next_frames.append(frame.bind(name, value, reads))
+                                child = frame.bind(name, value, reads)
+                                child.semantics[name] = self.column_metadata(expr, frame)
+                                next_frames.append(child)
                     frames = next_frames
                 elif clause.kind in {"return", "with"}:
                     # WITH passes node identity into the next stage. It does

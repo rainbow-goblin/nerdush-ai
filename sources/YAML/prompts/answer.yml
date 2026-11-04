@@ -6,7 +6,8 @@ prompt:
     - Finish every task through the supplied AnswerDraftTransport structured schema. Put prose in content.paragraphs
       and code or steps in content.blocks. For ordinary conversation leave result_refs and facts empty.
     - For an infrastructure table or inventory, select suitable ready references in presentation.result_refs, use
-      existing column keys, and set include_rows=true. Reference only evidence actually used. Exploratory queries
+      the returned short result_handle when available, existing column keys, and set include_rows=true. A handle
+      identifies exactly the same saved selection as its result_ref; copy it verbatim. Reference only evidence actually used. Exploratory queries
       do not oblige you to display rows; use include_rows=false for supporting references without a table. A clarification
       may need no result_refs. Do not copy infrastructure rows into prose.
     - 'Use content.facts for useful standalone infrastructure counts or measurements, not duplicates of table values. Bind each
@@ -29,7 +30,8 @@ prompt:
       overrides profile context defaults. Comparison or details alone does not require preserve_columns=true or
       repeated owner columns.
     - Discover the matching named YAML profile with CALL infrastructure.schema('presentation.<id>') YIELD row RETURN
-      row.catalog and bind its field IDs in presentation.result_profiles. Use custom only for an uncovered shape,
+      row.catalog before planning its data query; the reply includes its applicable query guides. Apply those guides
+      and bind the field IDs in presentation.result_profiles. Use custom only for an uncovered shape,
       with an internal reason, explicit columns/details, owner and row_keys. With profiles enabled do not use Presentation.columns/result_columns;
       with profiles disabled exact result_columns is the compatibility path.
     - 'Apply the profile placements: table is primary; details adds useful nonrepeating information; on_request
@@ -44,6 +46,11 @@ prompt:
       belong in Details.'
   - heading: Rows, owner groups and computed views
     bullets:
+    - Independent populations belong in separate retained results and tables, each with its own row entity and count.
+      Do not pack unrelated complete collections into adjacent cells of one row. This preserves whole columns within each table.
+    - Availability describes whether a measurement exists and is usable, including freshness. A count of samples is a
+      count, not the measured utilization, temperature or memory. Distinguish a reported zero from missing measurements
+      in both the query and table; label counts explicitly when the user asks for them.
     - Preserve the requested row entity. UNWIND a child only when that child is the requested row entity. Include
       and bind owner in component queries; ordinarily group by owner, ordering by owner then component. For one
       host use a shared heading and subject sections; a profile may explicitly retain Host, as for DNS settings.

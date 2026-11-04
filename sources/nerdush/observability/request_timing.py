@@ -67,6 +67,12 @@ class RequestTimingRegistry:
                 item.answer_contract = {"completion_status": completion_status,
                                         "answer_repairs": answer_repairs, "rendered_rows": rendered_rows}
 
+    def answer_status(self, request_id: str) -> str | None:
+        """Read the technical answer outcome for this exact active request."""
+        with self._lock:
+            item = self._active.get(request_id)
+            return item.answer_contract.get('completion_status') if item is not None else None
+
     # Produce recent for request diagnostics.
     def recent(self, limit: int = 10) -> tuple[RequestTiming, ...]:
         if limit < 1:

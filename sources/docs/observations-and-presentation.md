@@ -329,3 +329,20 @@ and must preserve that target's meaning. Generated query catalogues and both
 query executors consume the same declaration. CI enforces the structural
 contract; maintainers review meaning and runtime evaluations check model use.
 There is no separate dictionary owner or synchronization process.
+
+
+## Refresh and model delivery in 1.1.64
+
+`observations.refresh_stale_live` enables same-fact refresh attempts for stale
+monitoring rows through the existing source engine. Auto collection of stale or
+missing fields forces the selected backend to bypass its cache. Actual measurement
+time must meet the freshness policy before replacement. An unchanged source
+check, source failure or unavailable capability remains an explicit refresh gap.
+This does not reschedule a Checkmk check or turn an independent measurement into
+a new Checkmk state. Original observations and refresh references remain retained.
+
+Model delivery references the full observations instead of repeating all origin
+groups and freshness assessments. This representation policy has no arbitrary
+size threshold; metadata remains available through the same scoped result.
+Freshness status uses evidence selected by the result, not unrelated retained
+origins. Detailed stale notices retain both host and check identity.

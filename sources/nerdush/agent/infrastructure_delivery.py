@@ -10,11 +10,50 @@ from __future__ import annotations
 import json
 import logging
 from copy import deepcopy
+from collections import Counter
 
 from nerdush.agent.paging import estimate_tokens
 from nerdush.agent.budget_middleware import ModelInputBudgetExceeded
 
 logger = logging.getLogger(__name__)
+
+
+def referenced_observation_delivery(payload: str, state) -> tuple[str, bool]:
+    """Deliver one retained provenance reference, never duplicate its full graph.
+
+    This is a representation policy, independent of model-window size. No source
+    rows or canonical evidence are removed; metadata remains queryable by ref.
+    """
+    standard = state.interface_standard
+    if standard is None:
+        return payload, False
+    policy = standard.document['model_delivery']
+    if policy.get('observation_delivery') != 'reference':
+        return payload, False
+    decoded = json.loads(payload)
+    observations = decoded.get('observations', {})
+    if not decoded.get('result_ref') or not observations.get('groups'):
+        return payload, False
+    reference = {'result_ref': decoded['result_ref'], 'options': {'metadata': True}}
+    selection = {key: value for key, value in observations.get('selection', {}).items()
+                 if key != 'evidence_ids'}
+    decoded['observations'] = {
+        'schema': observations.get('schema'), 'selection': selection,
+        'columns': observations.get('columns', {}),
+        'origin_count': len(observations['groups']), 'reference_only': True,
+        'reference': {**reference, 'path': 'observations'},
+        'instruction': policy['observation_reference_instruction'],
+    }
+    freshness = decoded.get('freshness', {})
+    assessed = freshness.get('by_evidence', {})
+    if assessed:
+        decoded['freshness'] = {
+            **{key: value for key, value in freshness.items() if key != 'by_evidence'},
+            'evidence_group_counts': dict(Counter(value.get('freshness', 'unknown')
+                                                 for value in assessed.values())),
+            'reference': {**reference, 'path': 'observations.assessments'},
+        }
+    return json.dumps(decoded, ensure_ascii=False, default=str), True
 
 
 def projection_shape(rows, graph_value_schema=None):
@@ -154,7 +193,8 @@ def retained_result_delivery(payload: str, entry, state, *, available_tokens: in
                 candidate["diagnostics"][-1]["value"]["columns"][key] = shape
                 if fits(candidate):
                     envelope = candidate
-    entry.model_result_complete = bool(envelope["preview"]["complete"] and not metadata_reduced)
+    entry.model_result_complete = bool(envelope["preview"]["complete"] and not metadata_reduced
+                                       and not envelope.get('observations', {}).get('reference_only'))
     logger.info("INFRASTRUCTURE_PREVIEW request_id=%s result_ref=%s retained_rows=%s original_preview_rows=%s delivered_rows=%s metadata_reduced=%s available_tokens=%s",
                 getattr(state, "request_id", None), decoded.get("result_ref"), preview.get("total_rows"),
                 len(decoded.get("rows", [])), len(envelope["rows"]), metadata_reduced, available_tokens)

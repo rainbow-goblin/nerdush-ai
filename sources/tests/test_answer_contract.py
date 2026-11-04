@@ -76,7 +76,7 @@ async def test_repair_exhaustion_reports_failure_without_selecting_intermediate_
     assert "not the requested contract" not in answer and not answer.tables and not answer.result_refs
     assert all(f"host-{index:02d}" not in answer for index in range(78))
     summary = agent.request_timings.thread_summary("regression:failed")
-    assert summary["failed"] == 0  # Turn persistence succeeded; assembly did not.
+    assert summary["failed"] == 1  # A persisted failure notice is not a successful answer.
     assert summary["contract_failed"] == 1
     assert summary["last_answer_contract"]["completion_status"] == "failed"
     assert len(model._seen) == 4

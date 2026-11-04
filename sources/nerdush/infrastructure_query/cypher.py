@@ -447,7 +447,9 @@ class CypherRequest:
         trusted = bool(result.get("source_backed", result.get("source_attempts")))
         for kind_spec in inferred.kinds.values():
             for field_name, field_spec in kind_spec['fields'].items():
-                field_spec.setdefault('column_semantics', {}).update(source_backed=trusted,field=field_name)
+                metadata = field_spec.setdefault('column_semantics', {})
+                metadata.setdefault('source_backed', trusted)
+                metadata.setdefault('field', field_name)
         for column, metadata in result.get("column_semantics", {}).items():
             kind_spec = inferred.kinds[label]
             path = column.split('.') if clause.data[0]=='infrastructure.collection' else [column]

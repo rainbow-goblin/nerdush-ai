@@ -18,7 +18,7 @@ def selection_catalog(service, scope: str) -> list[dict]:
     """Describe ready projections for repair; preview sizes are deliberately absent."""
     results = {ref: item[2] for ref, item in service.results.items() if item[1] == scope}
     results.update(service.inherited_results.get(scope, {}))
-    return [{"result_ref": ref, "columns": result.get("columns", []),
+    return [{"result_ref": ref, 'result_handle': result.get('result_handle'), "columns": result.get("columns", []),
              "record_fields": sorted(projected_keys(result) - set(result.get("columns", []))),
              "measurement_columns": {key: value["measurement"] for key, value in projected_semantics(result).items()
                                      if value.get("measurement")},
@@ -64,6 +64,9 @@ def validate_answer(draft, service, *, scope: str) -> list[str]:
             selections[ref] = service.result(ref, scope=scope)
         except QueryError:
             errors.append("unknown_result_ref:" + ref)
+    offset = getattr(draft.presentation, 'start_row', None)
+    if offset is not None and offset > sum(len(selections[ref].get('rows', [])) for ref in row_refs if ref in selections):
+        errors.append('presentation_start_row_exceeds_selection')
     for ref in {*draft.presentation.result_columns, *draft.presentation.result_titles,
                 *getattr(draft.presentation, "result_profiles", {})}:
         if ref not in row_refs:

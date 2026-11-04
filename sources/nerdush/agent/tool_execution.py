@@ -80,6 +80,10 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
     available = state.model_input_remaining_tokens
     ratio = state.chars_per_token
     target = min(available, state.model_tool_result_target_tokens or available)
+    metadata_referenced = False
+    if entry.name == 'query_infrastructure':
+        from .infrastructure_delivery import referenced_observation_delivery
+        payload, metadata_referenced = referenced_observation_delivery(payload, state)
 
     def account(delivered):
         cost = estimate_tokens(delivered, chars_per_token=ratio) + 32
@@ -87,7 +91,7 @@ def _model_delivery(payload: str, entry, *, origin: str) -> str:
         return delivered
 
     if estimate_tokens(payload, chars_per_token=ratio) + 32 <= target:
-        entry.model_result_complete = True
+        entry.model_result_complete = not metadata_referenced
         return account(payload)
 
     if entry.name == "query_infrastructure":

@@ -983,6 +983,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         ):
             if session_revision != runtime.session_revision(conversation_id):
                 return
+            previous_reply = runtime.pending_reply(conversation_id)
+            previous_delivery = previous_reply.selection_delivery() if previous_reply else {}
             runtime.clear_reply(conversation_id)
             pending_forwards = runtime.take_pending_forwards(conversation_id)
             explicit_reply_to_forward = bool(
@@ -1034,6 +1036,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                                     progress_callback=activity.publish,
                                     request_origin={
                                         "channel": "telegram",
+                                        "previous_delivery": previous_delivery,
                                         "chat_id": update.effective_chat.id,
                                         "user_id": update.effective_user.id,
                                         "message_id": getattr(
@@ -1052,6 +1055,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                                 progress_callback=activity.publish,
                                 request_origin={
                                     "channel": "telegram",
+                                    "previous_delivery": previous_delivery,
                                     "chat_id": update.effective_chat.id,
                                     "user_id": update.effective_user.id,
                                     "message_id": getattr(

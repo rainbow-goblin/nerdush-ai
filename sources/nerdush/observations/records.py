@@ -25,6 +25,7 @@ class ObservationSettings(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     freshness_max_age_seconds: dict[str, float | None] = Field(default_factory=dict)
+    refresh_stale_live: bool = False
 
     @field_validator("freshness_max_age_seconds")
     @classmethod

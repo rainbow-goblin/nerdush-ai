@@ -24,6 +24,23 @@ from test_infrastructure_engine import settings as settings
 from test_topology2_query import environment as environment
 
 
+def test_advertised_short_result_handles_are_exact_and_scope_isolated(environment):
+    from nerdush.topology2.query_common import QueryError
+    graph = environment[0]
+    graph.begin_scope('handles')
+    report = graph.retain_report({'rows': [{'route': '192.0.2.0/24'}], 'query_complete': True}, scope='handles')
+    handle = report['result_handle']
+    retained = graph.result(report['result_ref'], scope='handles')
+    assert graph.result(handle, scope='handles') is retained
+    with pytest.raises(QueryError):
+        graph.result(handle, scope='different-session')
+    with pytest.raises(QueryError):
+        graph.result(report['result_ref'][:-1], scope='handles')
+    graph.begin_scope('follow-up', inherited={handle: retained}, primary_refs=[handle])
+    assert graph.result(handle, scope='follow-up') == retained
+    assert graph.result(report['result_ref'], scope='follow-up') == retained
+
+
 def test_compact_discovery_preserves_meaning_and_separate_namespaces(profile_runtime):
     agent, _, _, graph = profile_runtime
     index = compact_index(agent.infrastructure_service, GraphSchema(graph.schema))
