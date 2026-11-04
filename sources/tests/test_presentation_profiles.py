@@ -399,7 +399,7 @@ def test_profile_owner_binding_does_not_depend_on_host_alias_or_caption(runtime)
         'F0004':'logical','F0006':'installed'},column_semantics={'installed':{'unit':'byte'}})
     answer=render(agent,graph,draft)
     assert answer.tables[0].owner_column==0
-    assert answer.tables[0].rows==2 and answer.tables[0].headers==('Host','CPU','vCPU','RAM')
+    assert answer.tables[0].rows==2 and answer.tables[0].headers==('Host','vCPU','RAM','CPU')
     pending=PendingReply.parse(answer,chunk_size=3900,page_rows=10,width_chars=64,
                               formats=agent.settings.e0.presentation.message_formats)
     text='\n'.join(page.text for page in pending.pages(10))
