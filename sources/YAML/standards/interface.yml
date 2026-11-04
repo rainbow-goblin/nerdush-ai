@@ -132,9 +132,12 @@ model_answer:
   description: Final explanation and selection of retained infrastructure results.
 model_delivery:
   encoding: json
+  observation_delivery: reference
+  observation_reference_instruction: Full observation groups and cell lineage remain in this result. Use topology.result with metadata=true and project the needed observation fields; these references do not indicate missing measurements.
   fields:
   - schema
   - result_ref
+  - result_handle
   - execution_status
   - availability
   - query_complete
@@ -191,6 +194,11 @@ model_delivery:
   - default_evidence_ids
   - assessments
   - selection
+  - columns
+  - reference
+  - reference_only
+  - origin_count
+  - instruction
   origin_fields:
   - evidence_id
   - parent_evidence_id
@@ -324,6 +332,12 @@ schemas:
         type: string
         enum: display_unit
         nullable: true
+      decimal_places:
+        type: integer
+        nullable: true
+        ge: 0
+        le: 12
+        description: Explicit display precision for a quantity. Zero displays whole units; calculations and retained source values remain exact.
       format:
         type: string
         enum: value_format
@@ -491,6 +505,11 @@ schemas:
         nullable: true
         ge: 1
         description: Explicit number of rows per presentation page when requested; null uses the configured page size. It does not limit the retained query selection. Combine delivery=page with a complete result_ref and stable row order.
+      start_row:
+        type: integer
+        nullable: true
+        ge: 0
+        description: Number of already shown table rows to skip in this delivery. For a next-page follow-up over the same complete selection use previous_delivery.shown. It does not slice, recollect or change the retained selection or its total.
       preserve_columns:
         type: boolean
         default: answer.presentation.preserve_columns

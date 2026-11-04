@@ -66,6 +66,16 @@ class GraphQueryService:
             return inherited[primary[0]]
         if reference in inherited:
             return inherited[reference]
+        # Accept only an exact handle advertised by a retained result, never
+        # fuzzy repair or prefix matching of a model-transcribed UUID.
+        aliases = [item[2] for item in self.results.values()
+                   if item[1] == scope and (scope in self.active_scopes or time.monotonic() < item[0])
+                   and item[2].get('result_handle') == reference]
+        aliases.extend(value for value in inherited.values()
+                       if reference in {value.get('result_handle'), value.get('result_ref')})
+        unique = {value.get('result_ref'): value for value in aliases}
+        if len(unique) == 1:
+            return next(iter(unique.values()))
         if (
             entry is None
             or entry[1] != scope
@@ -132,15 +142,20 @@ class GraphQueryService:
         discarded = {key for key in replace_refs if key in self.results and self.results[key][1] == scope}
         if self.retention_count(scope) - len(discarded) >= self.limits.max_retained_results:
             raise QueryError("result_retention_limit")
-        for key in discarded:
-            del self.results[key]
+        self.discard_results(discarded, scope=scope)
         reference = "topology2:" + uuid4().hex
-        retained = {**result, "result_ref": reference}
+        retained = {**result, "result_ref": reference, 'result_handle': 'r:' + reference.split(':', 1)[1][:12]}
         self.results[reference] = (time.monotonic() + self.limits.cursor_ttl_seconds, scope, retained)
         return preview_observations({**retained, "rows": retained["rows"][:self.limits.page_size],
                 "total_rows": len(retained["rows"]),
                 "preview_complete": len(retained["rows"]) <= self.limits.page_size},
                 0, min(len(retained["rows"]), self.limits.page_size))
+
+    def discard_results(self, references, *, scope: str) -> None:
+        """Release consumed private inputs without touching another request's data."""
+        for reference in references:
+            if reference in self.results and self.results[reference][1] == scope:
+                del self.results[reference]
 
     def release(self, scope: str) -> None:
         """Drop all selections once the owning turn has been persisted."""

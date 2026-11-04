@@ -212,7 +212,7 @@ class _Values:
                 return "<br>".join(addresses) if addresses else self.compact(None)
             except (ValueError, TypeError):
                 self.diagnostics.append(self.formats.label("observations.invalid_display_unit", self.language).format(label=column.label))
-                return self.compact(None)
+                return self.compact(value, summarize=False)
         if getattr(column, "format", None) in {"integer", "timestamp", "duration"} and value is not None:
             try:
                 raw = value.get("decimal") if isinstance(value, dict) else value
@@ -231,7 +231,7 @@ class _Values:
                 return datetime.fromtimestamp(float(number), ZoneInfo(formatting["timezone"])).strftime(formatting["pattern"])
             except (InvalidOperation, ValueError, TypeError, OverflowError, OSError, KeyError):
                 self.diagnostics.append(self.formats.label("observations.invalid_display_unit", self.language).format(label=column.label))
-                return self.compact(None)
+                return self.compact(value, summarize=False)
         source_unit = semantic.get("unit")
         registry = self.settings.quantity_units
         if column.unit is None and source_unit in registry:
@@ -270,7 +270,9 @@ class _Values:
                         )
                     amount = quantity / _BYTE_FACTORS[unit]
                     rounded = format(amount, "." + str(self.precision.get(
-                        column.key, self.settings.quantity_decimal_places)) + "f")
+                        column.key, getattr(column, 'decimal_places', None)
+                        if getattr(column, 'decimal_places', None) is not None
+                        else self.settings.quantity_decimal_places)) + "f")
                     rounded = (
                         rounded.rstrip("0").rstrip(".") if "." in rounded else rounded
                     )
@@ -305,7 +307,9 @@ class _Values:
                     if not amount.is_finite():
                         raise InvalidOperation
                     rendered = format(amount, '.' + str(self.precision.get(
-                        column.key, self.settings.quantity_decimal_places)) + 'f')
+                        column.key, getattr(column, 'decimal_places', None)
+                        if getattr(column, 'decimal_places', None) is not None
+                        else self.settings.quantity_decimal_places)) + 'f')
                     if amount and Decimal(rendered)==0:
                         rendered = format(amount, 'f')
                     if '.' in rendered:
@@ -522,8 +526,10 @@ def _render_rows(
     for c in columns:
         if c.unit != "bytes":
             continue
-        for precision in range(values.settings.quantity_decimal_places,
-                               max(values.settings.quantity_decimal_places, values.settings.quantity_max_decimal_places) + 1):
+        declared_precision = getattr(c, 'decimal_places', None)
+        first = values.settings.quantity_decimal_places if declared_precision is None else declared_precision
+        last = max(first, values.settings.quantity_max_decimal_places) if declared_precision is None else first
+        for precision in range(first, last + 1):
             values.precision[c.key] = precision
             rendered = {}
             for row in rows:
@@ -534,6 +540,8 @@ def _render_rows(
             if not any(len(raws) > 1 for raws in rendered.values()):
                 break
         else:
+            if declared_precision is not None:
+                continue
             values.exact_columns.add(c.key)
     if presentation.purpose in values.formats.table_rendering.preserve_columns_purposes:
         constants = ()

@@ -47,6 +47,7 @@ class DisplayProfile(BaseModel):
     preserve_columns: bool | None = None
     row_keys: list[str] = Field(default_factory=list)
     owner_heading: bool = False
+    query_guides: list[str] = Field(default_factory=list)
 
 
 class SelectionPolicy(BaseModel):
@@ -210,6 +211,17 @@ def _scalar_shape(value, *, sequences=True):
             or sequences and all(_scalar_shape(v) and not isinstance(v, (list, tuple)) for v in value))
 
 
+def _source_identities(metadata):
+    """Follow declared expression operands, not labels or observed values."""
+    identities = set()
+    if metadata.get('kind') and metadata.get('field'):
+        identities.add(metadata['kind'] + '.' + metadata['field'])
+    for operand in metadata.get('operands', []):
+        if isinstance(operand, dict):
+            identities.update(_source_identities(operand))
+    return identities
+
+
 def profile_columns(selection, catalog, rows, keys, *, purpose, language, column_type, metadata=None):
     """Resolve declared field slots; arbitrary query aliases require explicit bindings."""
     metadata = metadata or {}
@@ -287,9 +299,10 @@ def profile_columns(selection, catalog, rows, keys, *, purpose, language, column
             continue
         key = bindings[field_id]
         origin = metadata.get(key, {})
-        identity = origin.get("kind", "") + "." + origin.get("field", "")
-        if field.sources and origin.get("kind") and origin.get("field") and identity not in field.sources:
-            raise QueryError("profile_field_source_mismatch:" + field_id + ":expected=" + ",".join(field.sources) + ":actual=" + identity)
+        identities = _source_identities(origin)
+        if field.sources and (identities - set(field.sources) or origin.get('aggregation') and not identities):
+            actual = ','.join(sorted(identities)) or str(origin.get('aggregation'))
+            raise QueryError("profile_field_source_mismatch:" + field_id + ":expected=" + ",".join(field.sources) + ":actual=" + actual)
         style = field.column
         if style.get('display_unit') == 'compact_rate':
             for row in rows:

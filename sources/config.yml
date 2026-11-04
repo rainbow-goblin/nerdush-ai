@@ -732,6 +732,7 @@ agent:
     # Only declared non-null source operands with equivalent semantics qualify.
     predicate_pushdown_enabled: true
   observations:
+    refresh_stale_live: true
     # Tolerance for source measurements; cache retention is configured independently.
     freshness_max_age_seconds:
       topology: 86400

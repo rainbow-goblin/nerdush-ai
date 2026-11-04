@@ -49,10 +49,11 @@ def test_oversized_result_retains_standard_metadata_without_missing_tools(settin
         assert envelope["coverage"]["objects"] == "complete"
         assert envelope["freshness"]["status"] == "stale"
         assert envelope["preview"]["total_rows"] == 20 and envelope["preview"]["complete"] is False
-        assert envelope["observations"]["groups"]
-        for origin in envelope["observations"]["groups"].values():
-            assert origin["source"] == "ssh"
-            assert origin["source_observed_at"] == "2026-10-01T12:00:00+00:00"
+        assert envelope['observations']['reference_only']
+        assert envelope['observations']['origin_count'] == count
+        assert envelope['observations']['reference'] == {
+            'result_ref': 'saved-result', 'options': {'metadata': True}, 'path': 'observations'}
+        assert json.loads(entry.payload)['observations']['groups'] == groups
         assert "read_evidence_parts" not in delivered and "evidence-parts-v1" not in delivered
         assert estimate_tokens(delivered, chars_per_token=3) <= state.model_input_available_tokens
         settings.interface_standard.query_result_model.model_validate(envelope)

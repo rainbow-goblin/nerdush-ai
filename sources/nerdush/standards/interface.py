@@ -532,9 +532,13 @@ class InterfaceStandard:
         coverage.setdefault("scope", result.get("query_scope", result.get("path")))
         assessments = observations.get("assessments", {}) if isinstance(observations, dict) else {}
         by_evidence = assessments.get("by_evidence", {})
-        states = {item.get("freshness", "unknown") for item in by_evidence.values() if isinstance(item, dict)}
+        from nerdush.observations.lineage import selected_evidence
+        selected = selected_evidence(observations, len(rows), rows=rows)
+        selected_assessments = {reference: by_evidence[reference] for reference in selected
+                                if reference in by_evidence and isinstance(by_evidence[reference], dict)}
+        states = {item.get('freshness', 'unknown') for item in selected_assessments.values()}
         freshness = "mixed" if len(states) > 1 else next(iter(states), "unknown")
-        result.setdefault("freshness", {"status": freshness, "by_evidence": by_evidence,
+        result.setdefault("freshness", {"status": freshness, "by_evidence": selected_assessments,
                                          "evaluated_at": assessments.get("evaluated_at")})
         total = result.get("total_rows", result.get("row_count", len(rows)))
         offset = result.get("preview_offset", result.get("offset", 0))

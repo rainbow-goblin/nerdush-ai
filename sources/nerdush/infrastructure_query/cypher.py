@@ -447,7 +447,9 @@ class CypherRequest:
         trusted = bool(result.get("source_backed", result.get("source_attempts")))
         for kind_spec in inferred.kinds.values():
             for field_name, field_spec in kind_spec['fields'].items():
-                field_spec.setdefault('column_semantics', {}).update(source_backed=trusted,field=field_name)
+                metadata = field_spec.setdefault('column_semantics', {})
+                metadata.setdefault('source_backed', trusted)
+                metadata.setdefault('field', field_name)
         for column, metadata in result.get("column_semantics", {}).items():
             kind_spec = inferred.kinds[label]
             path = column.split('.') if clause.data[0]=='infrastructure.collection' else [column]
@@ -881,7 +883,7 @@ class CypherRequest:
         attach(result, self.service.graph.observation_policy, static_cells)
         observations.setdefault("selection", {})["evidence_ids"] = list(dict.fromkeys(selection_ids))
         observations["assessments"] = assess_groups(observations["groups"])
-        used = selected_evidence(observations, len(frames))
+        used = selected_evidence(observations, len(frames), rows=result['rows'])
         assessed = {key: value for key, value in observations["assessments"]["by_evidence"].items() if key in used}
         statuses = {value["freshness"] for value in assessed.values()}
         result["freshness"] = {"status": next(iter(statuses)) if len(statuses) == 1 else "mixed" if statuses else "unknown",

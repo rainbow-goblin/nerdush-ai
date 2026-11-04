@@ -160,6 +160,7 @@ tools:
       include_answer:
         description: Include the search provider's short answer.
 runtime_messages:
+  previous_delivery: 'COMMITTED PREVIOUS DELIVERY: {data}. These are actually sent rows, not a model preview. Decide whether the user requests continuation of the same selection. For that continuation reuse the complete retained result, stable order, start_row=shown and the requested page_size; do not select the first rows again or recollect data. A new scope or transformation may require a different selection.'
   user_context: |-
     Configured context for this requester and the selected organization:
     {data}
@@ -221,6 +222,8 @@ runtime_messages:
   answer_repair: 'The final answer contract failed: {errors}
 
     Ready retained selections (complete rows are available to the renderer): {results}
+
+    Use an advertised short result_handle wherever a result_ref is required. Copy it exactly; it identifies the same retained selection. Never reconstruct, shorten or guess a UUID.
 
     Correct the final structured answer using the supplied schema. Keep useful prose and specific gaps.
 
@@ -749,8 +752,12 @@ query_guides:
     RETURN m.client_host AS client,m.reported_server AS server,m.remote_path AS remote_path,m.local_mount_path AS local_mount
     ORDER BY client,server,remote_path,local_mount
 
-    Add the requested client/server/export predicates before RETURN. Filter exact reported_server or, when available,
-    resolved_server_host for the requested server; always display the reported server name/IP. Bind nfs_mounts with
+    Add the requested client/server/export predicates before RETURN. Resolve a requested server through topology.resolveIdentity
+    with kind Host, preserving its aliases and addresses. A literal short-name filter alone cannot select mounts reported
+    by FQDN or IP. For unresolved mount authorities use the existing identity index and retained DNS name/IP observations;
+    preserve conflicting or ambiguous candidates. A null resolved_server_host is unresolved, not a non-match. Establish
+    identity coverage before claiming zero clients; report unresolved candidates separately when it cannot be established.
+    Always display the reported server name/IP. Bind nfs_mounts with
     client, server, remote_path and local_mount. Every observed local mount is a separate row, including several local
     mounts of the same server/export. Do not collect local paths into one cell or group this per-mount view by server/export.
     The YAML profile places each client above its table, including one-row client groups, and preserves Server / Remote path /

@@ -103,6 +103,55 @@ def render(agent, graph, draft, language="en"):
                          declaration=agent.settings.e0_declaration,language=language)
 
 
+def test_cpu_profile_rejects_a_monitoring_group_as_processor(runtime):
+    agent, _, _, graph = runtime
+    draft, _ = draft_for(agent, graph, [{'host': 'alpha', 'group': 'check_mk'}],
+                         'server_summary', {'F0001': 'host', 'F0003': 'group'},
+                         column_semantics={'group': {'kind': 'Host', 'field': 'groups'}})
+    with pytest.raises(QueryError, match='profile_field_source_mismatch:F0003'):
+        render(agent, graph, draft)
+
+
+def test_component_count_cannot_be_relabelled_as_cpu_model_or_ram(runtime):
+    agent, _, _, graph = runtime
+    for field in ('F0003', 'F0006'):
+        draft, _ = draft_for(agent, graph, [{'samples': 2}], 'server_summary', {field: 'samples'},
+            column_semantics={'samples': {'unit': 'count', 'derived': True,
+                                         'aggregation': {'function': 'count', 'kind': 'Cpu'}}})
+        with pytest.raises(QueryError, match='profile_field_source_mismatch:' + field):
+            render(agent, graph, draft)
+
+
+def test_ram_quantity_requires_a_scalar_projection(runtime):
+    agent, _, _, graph = runtime
+    draft, _ = draft_for(agent, graph, [{'ram': [824633720832, 1099511627776]}],
+                         'server_summary', {'F0006': 'ram'})
+    with pytest.raises(QueryError, match='profile_requires_scalar_projection:F0006'):
+        render(agent, graph, draft)
+
+
+def test_ram_profile_converts_bytes_to_whole_gib_without_model_metadata(runtime):
+    agent, _, _, graph = runtime
+    rows = [{'host': 'alpha', 'ram_bytes': 824633720832},
+            {'host': 'beta', 'ram_bytes': 1099511627776}]
+    original = deepcopy(rows)
+    draft, ref = draft_for(agent, graph, rows, 'server_summary',
+                           {'F0001': 'host', 'F0006': 'ram_bytes'})
+    answer = render(agent, graph, draft)
+    assert '768 GiB' in answer and '1024 GiB' in answer
+    assert '824633720832' not in answer and '1099511627776' not in answer
+    assert graph.result(ref, scope='profiles')['rows'] == original
+
+
+async def test_profile_discovery_includes_its_existing_query_guide(runtime):
+    agent, _, _, _ = runtime
+    result = await agent.infrastructure_service.query(
+        "CALL infrastructure.schema('presentation.gpu_inventory') YIELD row RETURN row.catalog AS catalog",
+        scope='profiles')
+    text = str(result)
+    assert 'gpu_query_patterns' in text and "component_class='compute_gpu'" in text
+
+
 def test_catalog_covers_all_reviewed_cells_with_distinct_authorship():
     catalog=DisplayCatalog.load(ROOT/'YAML/presentation/profiles.yml')
     fields={key:spec for profile in catalog.profiles.values() for key,spec in profile.fields.items()}
@@ -334,7 +383,7 @@ def test_server_and_switch_mtu_have_different_display_without_changing_data(runt
     selection=draft.presentation.result_profiles[ref]
     selection.requested_fields=['F0012','F0014']
     answer=render(agent,graph,draft)
-    assert answer.tables[0].headers==('Interface','Speed','MTU','MAC')
+    assert answer.tables[0].headers==('Interface','Speed','MAC','MTU')
     assert '9000' in answer and 'GiB' not in answer
     assert graph.result(ref,scope='profiles')==original
     draft,_=draft_for(agent,graph,rows,'switch_active_ports',{'F0191':'arbitrary_nic','F0193':'capacity','F0194':'frame'},column_semantics=metadata)
@@ -350,7 +399,7 @@ def test_profile_owner_binding_does_not_depend_on_host_alias_or_caption(runtime)
         'F0004':'logical','F0006':'installed'},column_semantics={'installed':{'unit':'byte'}})
     answer=render(agent,graph,draft)
     assert answer.tables[0].owner_column==0
-    assert answer.tables[0].rows==2 and answer.tables[0].headers==('Host','CPU','vCPU','RAM')
+    assert answer.tables[0].rows==2 and answer.tables[0].headers==('Host','vCPU','RAM','CPU')
     pending=PendingReply.parse(answer,chunk_size=3900,page_rows=10,width_chars=64,
                               formats=agent.settings.e0.presentation.message_formats)
     text='\n'.join(page.text for page in pending.pages(10))

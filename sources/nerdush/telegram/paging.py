@@ -448,6 +448,7 @@ class PendingReply:
     created: float = field(default_factory=monotonic)
     expires: float = 0
     request_id: str | None = None
+    result_refs: tuple[str, ...] = ()
     message_ids: list[int] = field(default_factory=list)
     fragments: list[Page] = field(default_factory=list)
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
@@ -620,7 +621,7 @@ class PendingReply:
                 else:
                     packed.append(unit)
             units = packed
-        return cls(
+        reply = cls(
             units=units,
             language=language or response_language(text),
             chunk_size=chunk_size,
@@ -631,8 +632,24 @@ class PendingReply:
             delivery_policy=delivery_policy if delivery_policy is not None else DeliveryPolicy(),
             delivery=getattr(text, "delivery", "page"),
             observation_contexts=getattr(text, "observation_contexts", ()),
+            result_refs=tuple(getattr(text, 'result_refs', ())),
             observation_diagnosis=getattr(text, "presentation", {}).get("purpose") in {"diagnosis", "details"}
         )
+        offset = getattr(text, 'presentation', {}).get('start_row') or 0
+        if offset > reply.total:
+            raise ValueError('presentation_start_row_exceeds_selection')
+        skipped = 0
+        while skipped < offset and reply.position < len(reply.units):
+            skipped += reply.weight(reply.units[reply.position])
+            reply.position += 1
+        return reply
+
+    def selection_delivery(self) -> dict:
+        """Expose the committed delivery cursor; interpretation stays with the model."""
+        if not self.result_refs or not self.tabular:
+            return {}
+        return {'result_refs': list(self.result_refs), 'shown': self.shown,
+                'total': self.total, 'remaining': self.remaining, 'page_size': self.page_rows}
 
     @property
     def tabular(self) -> bool:

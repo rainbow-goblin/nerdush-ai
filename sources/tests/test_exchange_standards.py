@@ -174,6 +174,13 @@ def test_result_normalization_preserves_compact_per_cell_lineage():
     assert original["observations"] == observation
     assert result["freshness"]["status"] == "mixed"
     assert result["coverage"]["matched"] == 1
+    assert set(result['freshness']['by_evidence']) == {'a', 'b'}
+    # Once every returned column explicitly uses the new observation, the old
+    # retained origin is no longer evidence of this selection's freshness.
+    original['observations']['row_overrides']['0']['cells']['name'] = {'evidence_ids': ['b']}
+    refreshed = standard.normalize_result(original)
+    assert refreshed['freshness']['status'] == 'fresh'
+    assert 'a' in refreshed['observations']['groups']
 
 
 def test_failed_source_cannot_establish_absence():

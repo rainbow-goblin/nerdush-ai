@@ -24,6 +24,16 @@ def evaluate(environment, text, parameters=None):
     return executor.result(executor.run(query))
 
 
+def test_measurement_metadata_survives_collect_map_slice_and_unwind(environment):
+    result = evaluate(environment,
+        'MATCH (h:Host) WITH collect({host:h.name,ram:h.hardware.memory.usable_bytes}) AS rows '
+        'UNWIND rows[0..2] AS item RETURN item.host AS host,item.ram AS ram')
+    assert len(result['rows']) == 2
+    assert result['column_semantics']['ram']['kind'] == 'Memory'
+    assert result['column_semantics']['ram']['field'] == 'usable_bytes'
+    assert result['column_semantics']['ram']['unit'] in {'byte', 'bytes'}
+
+
 @pytest.mark.parametrize("query", [
     "MATCH (i:Interface) RETURN keys(i.addresses) AS addresses",
     "RETURN keys([1,2]) AS addresses",
@@ -189,6 +199,18 @@ def service(environment, settings):
     return InfrastructureQueryService(graph, None, repository, priority=("cache",), enabled=lambda _: True,
         standard=settings.agent.interface_standard, settings=settings.agent.infrastructure_query,
         declaration=settings.agent.e0_declaration)
+
+
+async def test_measurement_metadata_survives_a_retained_map_collection(service):
+    first = await service.query(
+        'MATCH (h:Host) WITH collect({host:h.name,ram:h.hardware.memory.usable_bytes}) AS rows '
+        'RETURN rows[0..2] AS first_five', scope='turn')
+    second = await service.query(
+        'CALL topology.result($ref) YIELD row UNWIND row.first_five AS item '
+        'RETURN item.host AS host,item.ram AS ram', parameters={'ref': first['result_ref']}, scope='turn')
+    metadata = service.result(second['result_ref'], scope='turn')['column_semantics']['ram']
+    assert metadata['kind'] == 'Memory' and metadata['field'] == 'usable_bytes'
+    assert metadata['unit'] in {'byte', 'bytes'}
 
 
 @pytest.mark.asyncio

@@ -137,6 +137,19 @@ def engine(settings, hosts, live=None, *, aliases=None, failures=None, adapters=
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('source', ['checkmk', 'cache'])
+async def test_internal_collection_returns_complete_rows_without_retaining_a_preview(settings, source):
+    hosts = [Host(f'node{index}', f'asset:node{index}', {'ram': 512}) for index in range(3)]
+    live = Live([{'name': host.name, 'state': 0, 'last_check': datetime.now(UTC).timestamp()}
+                 for host in hosts]) if source == 'checkmk' else None
+    service = engine(settings, hosts, live, priority=(source,), page_size=1)
+    result = await service._query_legacy('GET hosts\nColumns: name', scope='turn', retain_result=False)
+    assert {row['name'] for row in result['rows']} == {host.name for host in hosts}
+    assert 'result_ref' not in result and not service.graph.results
+    assert result['observations']['groups']
+
+
+@pytest.mark.asyncio
 async def test_union_is_formed_before_filter_statistics_and_limit(settings):
     live = Live([{"name": "node2", "state": 2, "last_check": datetime.now(UTC).timestamp()}])
     service = engine(settings, [Host("node1", "asset:node1", {"ram": 512}, state=0)], live)
@@ -231,6 +244,26 @@ async def test_targeted_remote_fills_nested_gap_before_calculation(settings):
     assert result["source_attempts"] == ["cache", "ssh"]
     assert remote.calls[0][1]["identities"][0]["canonical_name"] == "node1"
     assert "hardware.ram" in remote.calls[0][0]
+    assert remote.calls[0][1]['freshness'] == 'live'
+
+
+@pytest.mark.parametrize('value', [512, 2048])
+async def test_auto_refresh_bypasses_backend_cache_for_stale_measurement(settings, value):
+    class FreshRemote(Remote):
+        async def read(self, *args, **kwargs):
+            result = await super().read(*args, **kwargs)
+            result['source_observed_at'] = datetime.now(UTC).isoformat()
+            return result
+    remote = FreshRemote(value)
+    service = engine(settings, [Host('node1', 'asset:node1', {'ram': 512})],
+                     priority=('cache', 'ssh'), adapters=(remote,))
+    service.adapters['cache'] = Captured()
+    result = await service._query_legacy(
+        'GET hosts\nHost: node1\nColumns: hardware.ram', scope='turn')
+    assert remote.calls[0][1]['freshness'] == 'live'
+    assert result['rows'][0]['hardware.ram'] == value
+    from nerdush.infrastructure_query.results import cell_freshness
+    assert cell_freshness(service.result(result['result_ref'], scope='turn'), 0, 'hardware.ram') == 'fresh'
 
 
 @pytest.mark.asyncio

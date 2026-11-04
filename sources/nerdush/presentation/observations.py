@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from nerdush.observations.adapters import resolve_origin
-from nerdush.observations.lineage import inherited_evidence, selected_evidence
+from nerdush.observations.lineage import row_evidence, selected_evidence
 from nerdush.presentation.records import record_view
 
 
@@ -11,7 +11,7 @@ def observation_notes(result, formats, language, *, diagnosis=False):
     """Group repeated metadata and show exceptions compactly outside data columns."""
     contract = result.get("observations", {})
     groups = contract.get("groups", {})
-    used = selected_evidence(contract, len(result.get("rows", [])))
+    used = selected_evidence(contract, len(result.get("rows", [])), rows=result.get('rows', []))
     notes, stale, unknown_sources = [], {}, set()
     if result.get("selection_reuse"):
         notes.append(formats.label("observations.previous_selection", language))
@@ -42,7 +42,10 @@ def observation_notes(result, formats, language, *, diagnosis=False):
         target = row.get(
             "host", row.get("host_name", row.get("target", row.get("name", "")))
         )
-        for key in inherited_evidence(contract, index, ""):
+        check = row.get('service', row.get('check'))
+        if target and isinstance(check, str) and check:
+            target = formats.render('observations.check_target', target=target, check=check)
+        for key in row_evidence(contract, index, result.get('rows', [])[index]):
             if target:
                 targets.setdefault(key, set()).add(str(target))
         for cell in override.get("cells", {}).values():

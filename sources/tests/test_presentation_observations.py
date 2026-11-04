@@ -33,3 +33,16 @@ def test_predicate_counters_are_retained_but_displayed_only_during_diagnosis():
     assert observation_notes(result,formats,'en')==[]
     assert '41' in ' '.join(observation_notes(result,formats,'en',diagnosis=True))
     assert result['observations']['selection']['unknown_filter_inputs']==41
+
+
+def test_stale_notice_identifies_the_check_instead_of_only_its_host():
+    from datetime import UTC, datetime, timedelta
+    from nerdush.observations.adapters import normalize_result
+    from nerdush.observations.records import ObservationSettings
+    now = datetime.now(UTC)
+    result = normalize_result({'source': 'livestatus', 'rows': [
+        {'host': 'alpha', 'service': 'Agent', 'last_check': now.timestamp() - 10},
+        {'host': 'alpha', 'service': 'Inventory', 'last_check': (now - timedelta(hours=13)).timestamp()}]},
+        ObservationSettings(freshness_max_age_seconds={'livestatus': 300}))
+    notes = ' '.join(observation_notes(result, default_message_formats(), 'en', diagnosis=True))
+    assert 'alpha / Inventory' in notes and 'alpha / Agent' not in notes

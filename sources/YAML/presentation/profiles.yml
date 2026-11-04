@@ -7,7 +7,7 @@ source:
   approved_predictions: 428
   importance_and_priority: Approved trial suggestions, not independently supplied user ratings.
   reviewed_field_count: 676
-  feedback_on: '2026-10-27'
+  feedback_on: '2026-11-04'
 placements:
   table: Primary columns of this context.
   details: Readable row disclosure, with only these declared fields.
@@ -159,6 +159,7 @@ profiles:
     section: Серверы
     example_context: CPU, ОС и память
     source_table: Q001-G01
+    query_guides: [canonical_inventory_and_quantities, entity_identity]
     fields:
       F0001:
         binding_keys: [host, owner]
@@ -189,12 +190,13 @@ profiles:
           compact: true
       F0003:
         binding_keys: [cpu, cpu_model]
+        sources: [Cpu.model, SemanticHost.cpu_model, SemanticHost.canonical_cpu_model]
         labels:
           ru: CPU
           en: CPU
         observed_label: Процессор
         importance: high
-        priority: 2
+        priority: 3
         placement: table
         assessment: user
         note: Главная характеристика в этом контексте.
@@ -228,6 +230,8 @@ profiles:
           compact: true
       F0006:
         binding_keys: [ram, installed_bytes]
+        sources: [Memory.installed_bytes, SemanticHost.installed_memory_bytes]
+        scalar_only: true
         labels:
           ru: RAM
           en: RAM
@@ -239,8 +243,13 @@ profiles:
         note: Главная характеристика в этом контексте.
         column:
           compact: true
+          unit: bytes
+          display_unit: GiB
+          decimal_places: 0
       F0007:
         binding_keys: [usable_bytes]
+        sources: [Memory.usable_bytes, SemanticHost.usable_memory_bytes]
+        scalar_only: true
         labels:
           ru: Доступно RAM
           en: Usable RAM
@@ -252,6 +261,9 @@ profiles:
         note: Дополнительное поле по прямому запросу.
         column:
           compact: true
+          unit: bytes
+          display_unit: GiB
+          decimal_places: 0
   q001_g02:
     labels:
       ru: CPU, ОС и память · раскрывающиеся детали
@@ -291,6 +303,7 @@ profiles:
     section: Сеть
     example_context: node1 — физические сетевые адаптеры
     source_table: Q002-G01
+    query_guides: [network_query_patterns]
     fields:
       F0705:
         labels:
@@ -302,8 +315,8 @@ profiles:
         - ipv4_cidr
         observed_label: IPv4
         importance: high
-        priority: 5
-        placement: on_request
+        priority: 2
+        placement: table
         assessment: runtime_feedback
         note: Requested scalar field retained by the shared presentation contract.
         column:
@@ -329,7 +342,7 @@ profiles:
           en: Speed
         observed_label: Скорость
         importance: high
-        priority: 2
+        priority: 3
         placement: table
         assessment: user
         note: Главная характеристика в этом контексте.
@@ -344,7 +357,7 @@ profiles:
           en: MTU
         observed_label: MTU, байт
         importance: medium
-        priority: 4
+        priority: 6
         placement: on_request
         assessment: user
         note: Дополнительное поле по прямому запросу.
@@ -358,7 +371,7 @@ profiles:
           en: Driver
         observed_label: Драйвер
         importance: medium
-        priority: 4
+        priority: 7
         placement: on_request
         assessment: user
         note: Дополнительное поле по прямому запросу.
@@ -384,7 +397,7 @@ profiles:
           ru: Линк
         observed_label: Link
         importance: high
-        priority: 2
+        priority: 5
         placement: table
         assessment: user_feedback
         note: ''
@@ -1280,6 +1293,7 @@ profiles:
     section: Серверы
     example_context: GPU-устройства по хостам
     source_table: Q007-G01
+    query_guides: [gpu_query_patterns]
     fields:
       F0078:
         labels:
@@ -1817,6 +1831,7 @@ profiles:
     section: Хранилища
     example_context: node1 — файловые системы (инвентарный снимок)
     source_table: Q010-G01
+    query_guides: [filesystem_query_patterns]
     fields:
       F0703:
         labels:
@@ -2062,6 +2077,7 @@ profiles:
     section: Сеть
     example_context: node1 и node2 — физические адаптеры
     source_table: Q013-G01
+    query_guides: [network_query_patterns]
     fields:
       F0119:
         binding_keys: [interface, adapter]
@@ -2332,6 +2348,7 @@ profiles:
     section: Сеть
     example_context: Настройки DNS — node1
     source_table: Q016-G01
+    query_guides: [dns_presentation]
     fields:
       F0137:
         binding_keys: [host, owner]
@@ -2397,6 +2414,7 @@ profiles:
     section: Сеть
     example_context: Адреса и DNS-имена по интерфейсам — node1
     source_table: Q016-G02
+    query_guides: [dns_presentation]
     fields:
       F0140:
         binding_keys: [interface]
@@ -5438,6 +5456,7 @@ profiles:
     section: Хранилища
     example_context: Объявленные NFS-экспорты
     source_table: Q034-G01
+    query_guides: [nfs_export_query_patterns]
     fields:
       F0352:
         labels:
@@ -5566,6 +5585,7 @@ profiles:
     section: Серверы
     example_context: NFS-хранилища, подключённые гостями
     source_table: Q036-G02
+    query_guides: [nfs_mount_query_patterns]
     fields:
       F0359:
         labels:
@@ -5699,6 +5719,7 @@ profiles:
     section: Мониторинг
     example_context: Загрузка GPU
     source_table: Q038-G01
+    query_guides: [gpu_query_patterns, component_metrics]
     fields:
       F0368:
         labels:
@@ -5720,9 +5741,9 @@ profiles:
         observed_label: GPU (PCI)
         importance: medium
         priority: 4
-        placement: hidden
+        placement: on_request
         assessment: approved_prediction
-        note: 'User feedback 2026-10-26: no PCI identifiers or class/ID in user tables or disclosures.'
+        note: PCI address is available on explicit request; omit it from ordinary GPU overviews.
         column:
           compact: true
       F0370:
@@ -5765,6 +5786,7 @@ profiles:
     section: Мониторинг
     example_context: Видеопамять
     source_table: Q038-G03
+    query_guides: [gpu_query_patterns, component_metrics]
     fields:
       F0372:
         labels:
@@ -5843,6 +5865,7 @@ profiles:
     section: Мониторинг
     example_context: Температура GPU
     source_table: Q038-G05
+    query_guides: [gpu_query_patterns, component_metrics]
     fields:
       F0377:
         labels:
@@ -5864,9 +5887,9 @@ profiles:
         observed_label: GPU (PCI)
         importance: medium
         priority: 4
-        placement: hidden
+        placement: on_request
         assessment: approved_prediction
-        note: 'User feedback 2026-10-26: no PCI identifiers or class/ID in user tables or disclosures.'
+        note: PCI address is available on explicit request; omit it from ordinary GPU overviews.
         column:
           compact: true
       F0379:
@@ -6224,6 +6247,7 @@ profiles:
     section: Серверы
     example_context: Аппаратные NVIDIA GPU
     source_table: Q045-G01
+    query_guides: [gpu_query_patterns]
     fields:
       F0400:
         labels:
@@ -6257,9 +6281,9 @@ profiles:
         observed_label: PCI-адрес
         importance: medium
         priority: 4
-        placement: hidden
+        placement: on_request
         assessment: approved_prediction
-        note: 'User feedback 2026-10-26: no PCI identifiers or class/ID in user tables or disclosures.'
+        note: PCI address is available on explicit request; omit it from ordinary GPU overviews.
         column:
           compact: true
       F0403:
@@ -7368,6 +7392,7 @@ profiles:
     section: Хранилища
     example_context: One observed NFS mount per row, grouped by client host. Keep reported server, remote path and local mount path separate and complete; never collect local paths into a cell.
     source_table: Q058-G01
+    query_guides: [nfs_mount_query_patterns]
     preserve_columns: true
     owner_heading: true
     row_keys: [F0479, F0481, F0482, F0480]
@@ -8851,6 +8876,7 @@ profiles:
     section: Хранилища
     example_context: 'NFS: ограничения и параметры — node1 — recorded NFS exports'
     source_table: Q070-G01
+    query_guides: [nfs_export_query_patterns]
     fields:
       F0578:
         labels:
@@ -10262,7 +10288,7 @@ field_policies:
   '*.complete':
     placement: on_request
   Gpu.pci_address:
-    placement: hidden
+    placement: on_request
   Gpu.key:
     placement: hidden
   Gpu.class_name:
@@ -10278,11 +10304,11 @@ field_policies:
   Gpu.subsystem_device_id:
     placement: hidden
   SemanticGpu.pci_address:
-    placement: hidden
+    placement: on_request
   SemanticGpu.key:
     placement: hidden
   GpuLive.pci_address:
-    placement: hidden
+    placement: on_request
   Port.admin_status:
     placement: on_request
   Port.source_context:
@@ -10354,7 +10380,7 @@ field_policies:
       en: IP address
       ru: IP-адрес
   '*.pci_address':
-    placement: hidden
+    placement: on_request
   '*.class_id':
     placement: hidden
   '*.device_id':
