@@ -314,7 +314,8 @@ async def test_bounded_empty_syslog_is_unknown_in_explicit_host_time_scope(setti
 
 
 @pytest.mark.asyncio
-async def test_native_conditional_aggregate_is_executed_at_source(settings):
+@pytest.mark.parametrize("refresh", [False, True])
+async def test_native_aggregate_reads_observation_inputs_when_refresh_is_enabled(settings, refresh):
     class Monitoring(Live):
         async def query(self, query):
             if query.startswith("GET columns"):
@@ -327,9 +328,11 @@ async def test_native_conditional_aggregate_is_executed_at_source(settings):
 
     live = Monitoring()
     service = engine(settings, [], live, priority=("checkmk",))
+    service.graph.observation_policy = settings.agent.observations.model_copy(update={"refresh_stale_live": refresh})
     result = await service._query_legacy("GET services\nStats: state = 2", scope="turn")
     assert result["rows"] == [{"state = 2": 0}] and result["coverage"]["objects"] == "complete"
-    assert live.calls[-1] == "GET services\nStats: state = 2"
+    assert live.calls[-1] == ("GET services\nColumns: state last_check" if refresh
+                               else "GET services\nStats: state = 2")
     empty = await service._query_legacy("GET services\nColumns: name", scope="turn")
     assert empty["availability"] == "absent" and empty["coverage"]["objects"] == "complete"
 

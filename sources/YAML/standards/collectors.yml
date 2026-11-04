@@ -504,7 +504,7 @@ sources:
       linux_cpu:
         identity: host
         refresh:
-          roles: [cpu]
+          roles: [cpu, inventory]
           columns: [name, data]
           values: [data]
         operation: linux_cpu
@@ -548,7 +548,7 @@ sources:
       linux_hardware:
         identity: host
         refresh:
-          roles: [gpu, sensor]
+          roles: [gpu, sensor, inventory]
           columns: [name, data]
           values: [data]
         operation: linux_hardware
@@ -633,7 +633,7 @@ sources:
       linux_memory:
         identity: host
         refresh:
-          roles: [memory]
+          roles: [memory, inventory]
           columns: [name, data]
           values: [data]
         operation: linux_memory
@@ -657,7 +657,7 @@ sources:
       linux_network:
         identity: host
         refresh:
-          roles: [interface]
+          roles: [interface, inventory]
           columns: [name, data]
           values: [data]
         operation: linux_network
@@ -761,7 +761,7 @@ sources:
       linux_storage:
         identity: host
         refresh:
-          roles: [disk_io, filesystem, storage_status]
+          roles: [disk_io, filesystem, storage_status, inventory]
           columns: [name, data]
           values: [data]
         operation: linux_storage
@@ -785,7 +785,7 @@ sources:
       linux_system:
         identity: host
         refresh:
-          roles: [hosts, cpu]
+          roles: [hosts, cpu, inventory]
           columns: [name, data]
           values: [data]
         operation: linux_system
@@ -849,7 +849,7 @@ sources:
       linux_zfs:
         identity: host
         refresh:
-          roles: [storage_status]
+          roles: [storage_status, inventory]
           columns: [name, data]
           values: [data]
         operation: linux_zfs
@@ -1029,7 +1029,7 @@ sources:
       pfsense_interfaces:
         identity: host
         refresh:
-          roles: [interface]
+          roles: [interface, inventory]
           columns: [name, data]
           values: [data]
         operation: pfsense_interfaces
@@ -1130,7 +1130,7 @@ sources:
       pfsense_summary:
         identity: host
         refresh:
-          roles: [services]
+          roles: [services, inventory]
           columns: [name, data]
           values: [data]
         operation: pfsense_summary
@@ -1153,7 +1153,7 @@ sources:
       pfsense_system:
         identity: host
         refresh:
-          roles: [hosts]
+          roles: [hosts, inventory]
           columns: [name, data]
           values: [data]
         operation: pfsense_system
@@ -1770,6 +1770,10 @@ sources:
           table: Junos routing table; defaults to inet.0.
       junos_chassis:
         identity: host
+        refresh:
+          roles: [inventory]
+          columns: [name, data]
+          values: [data]
         operation: junos_chassis
         description: Existing read-only netconf chassis operation; nested original
           response, with source observation evidence.
@@ -1815,7 +1819,7 @@ sources:
       junos_environment:
         identity: host
         refresh:
-          roles: [sensor, sensor_group, gpu]
+          roles: [sensor, sensor_group, gpu, inventory]
           columns: [name, data]
           values: [data]
         operation: junos_environment
@@ -1907,7 +1911,7 @@ sources:
       junos_interfaces:
         identity: host
         refresh:
-          roles: [interface]
+          roles: [interface, inventory]
           columns: [name, data]
           values: [data]
         operation: junos_interfaces
@@ -2175,7 +2179,7 @@ sources:
       junos_routing_engine:
         identity: host
         refresh:
-          roles: [cpu, memory]
+          roles: [cpu, memory, inventory]
           columns: [name, data]
           values: [data]
         operation: junos_routing_engine
@@ -2223,7 +2227,7 @@ sources:
       junos_storage:
         identity: host
         refresh:
-          roles: [filesystem, disk_io, storage_status]
+          roles: [filesystem, disk_io, storage_status, inventory]
           columns: [name, data]
           values: [data]
         operation: junos_storage
@@ -2249,7 +2253,7 @@ sources:
       junos_system:
         identity: host
         refresh:
-          roles: [hosts, services]
+          roles: [hosts, services, inventory]
           columns: [name, data]
           values: [data]
         operation: junos_system

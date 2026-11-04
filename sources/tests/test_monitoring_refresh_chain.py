@@ -90,8 +90,10 @@ def wired(settings, *, linux=None, netconf=None, disabled=(), native_fresh=False
           count=1, command='check_mk-cpu_loads', platform='linux', hosts=('node1',)):
     """Use shipped source declarations and the production engine/retention stack."""
     checkmk = Checkmk(native_fresh=native_fresh, count=count, command=command, hosts=hosts)
+    sources = settings.agent.context_broker.collector_sources
     service = engine(settings, [Host(host, 'asset:' + host, {'ram': 512}) for host in hosts], checkmk,
-        priority=('cache', 'checkmk', 'snmp_netconf', 'ssh'), enabled=lambda source: source not in disabled)
+        priority=('cache', 'checkmk', 'snmp_netconf', 'ssh'),
+        enabled=lambda source: source not in disabled and getattr(sources, source, False))
     async def identity(selector):
         service.repository.resolutions.append(selector)
         canonical = selector.split('.', 1)[0]
@@ -103,6 +105,7 @@ def wired(settings, *, linux=None, netconf=None, disabled=(), native_fresh=False
     service.repository.resolve_host_identity = identity
     service.repository.reader.run = checkmk.run
     service.repository.reader.catalogue.components = default_catalogue().components
+    service.repository.reader.catalogue.collection = default_catalogue().collection
     catalogue = yaml.safe_load((Path(__file__).parents[1] / 'YAML/standards/collectors.yml').read_text())
     for source, backend, instance in [('ssh', 'linux', linux), ('snmp_netconf', 'netconf', netconf)]:
         if instance is not None:
@@ -137,10 +140,14 @@ async def test_failed_and_stale_methods_are_followed_by_actual_fresh_source_read
     assert result['rows'][0]['last_check'] == checkmk.rows[0]['last_check']
     current = service.result(acquisition['refresh_current_evidence_result_ref'], scope='turn')
     assert current['refresh_context_only'] is True
-    assert current['freshness']['status'] == 'fresh'
+    assert settings.agent.interface_standard.normalize_result(current)['freshness']['status'] == 'fresh'
     assert current['rows'][0]['record']['data']['load_average']['1m'] == 0.0
     assert {row['collection'] for row in current['rows']} == {'linux_system'}
     assert current['refresh_history_result_ref'] == acquisition['refresh_evidence_result_ref']
+    outcomes = {attempt['collection']: attempt['outcome'] for attempt in current['refresh_attempts']
+                if attempt['role'] == 'direct_source_context'}
+    assert outcomes['linux_cpu'] == 'stale' and outcomes['linux_system'] == 'fresh_context'
+    assert outcomes['linux_checkmk_agent'] == 'source_failed'
     measured = observe_value(current, 0, 'record.data')
     assert all(resolve_origin(current['observations']['groups'], ref).freshness()[0] == 'fresh'
                for ref in measured.evidence_ids)
@@ -186,7 +193,7 @@ async def test_source_switch_is_respected_and_skipped_methods_have_reasons(setti
     assert not linux.calls
     history = service.result(acquisition['refresh_evidence_result_ref'], scope='turn')
     skipped = [attempt for attempt in history['refresh_attempts'] if attempt.get('role') == 'direct_source_context']
-    assert len(skipped) == 3
+    assert {'linux_checkmk_agent', 'linux_cpu', 'linux_system'} <= {attempt['collection'] for attempt in skipped}
     assert all(any(issue['code'] == 'source_disabled' for issue in attempt['issues']) for attempt in skipped)
     assert acquisition['refresh_summary']['without_current_context_rows'] == [0]
 
@@ -204,7 +211,8 @@ async def test_netconf_reads_are_attempted_and_platform_mismatches_do_not_open_s
 
 async def test_shared_check_population_reuses_host_method_reads(settings):
     linux = Backend()
-    service, _ = wired(settings, linux=linux, count=70)
+    service, checkmk = wired(settings, linux=linux, count=70)
+    checkmk.rows[1]['host_name'] = 'node1'
     _, acquisition = await public_problems(service)
     assert len(linux.calls) == 3
     assert acquisition['refresh_summary']['direct_context_rows'] == list(range(70))
@@ -265,7 +273,7 @@ async def test_metric_fleet_keeps_complete_inputs_and_constant_diagnostic_retent
     current = service.result(dependency['refresh_current_evidence_result_ref'], scope='turn')
     assert len(current['rows']) == len(hosts)
     assert all(row['record']['data']['load_average']['1m'] == 0.0 for row in current['rows'])
-    assert current['freshness']['status'] == 'fresh'
+    assert settings.agent.interface_standard.normalize_result(current)['freshness']['status'] == 'fresh'
     assert len(service.graph.results) <= 5
 
 
@@ -285,3 +293,51 @@ async def test_same_logical_collection_tries_each_provider_exactly_once(settings
     assert current['rows'][0]['record']['data']['load_average']['1m'] == 0.0
     attempts = [attempt for attempt in current['refresh_attempts'] if attempt['role'] == 'direct_source_context']
     assert {attempt['source'] for attempt in attempts} == {'ssh', 'snmp_netconf'}
+
+
+@pytest.mark.parametrize('reported', [True, False])
+async def test_missing_metric_acquires_declared_readers_even_with_fresh_native_check(settings, reported):
+    linux = Backend()
+    service, checkmk = wired(settings, linux=linux, native_fresh=True)
+    for row in checkmk.rows:
+        row['last_check'] = datetime.now(UTC).timestamp()
+        row['description'] = 'CPU load' if reported else 'unrelated check'
+        row['perf_data'] = 'load15=0.5;;;;'
+    response = await service.query("CALL infrastructure.metrics(['load1'],{hosts:['node1'],freshness:'live'}) "
+                                   "YIELD row RETURN row.host AS host,row.load1 AS load1", scope='turn')
+    assert not response.get('error'), response.get('issues')
+    result = service.result(response['result_ref'], scope='turn')
+    assert result['rows'] == [{'host': 'node1', 'load1': None}]
+    assert {call[1] for call in linux.calls} == {'cpu', 'system'}
+    dependency = next(item for item in result['source_dependencies'] if 'refresh_summary' in item)
+    assert dependency['refresh_summary']['stale_checkmk_rows'] == []
+    assert dependency['refresh_summary']['current_context_hosts'] == ['node1']
+    current = service.result(dependency['refresh_current_evidence_result_ref'], scope='turn')
+    assert any(row['record']['data'].get('load_average', {}).get('1m') == 0.0 for row in current['rows'])
+
+
+async def test_native_filter_cannot_hide_stale_input_from_acquisition(settings):
+    linux = Backend()
+    service, _ = wired(settings, linux=linux)
+    response = await service._query_legacy('GET services\nHost: node1\nColumns: state\nFilter: state = 1', scope='turn')
+    assert response['rows'] == []
+    assert {call[1] for call in linux.calls} == {'checkmk_agent', 'cpu', 'system'}
+    assert response['refresh_summary']['stale_checkmk_rows'] == [0]
+    current = service.result(response['refresh_current_evidence_result_ref'], scope='turn')
+    assert current['rows']
+
+
+async def test_inventory_uses_its_own_cadence_and_all_declared_inventory_readers(settings):
+    linux = Backend()
+    service, checkmk = wired(settings, linux=linux, command='check_mk_active-cmk_inv!args')
+    checkmk.rows[0]['last_check'] = datetime.now(UTC).timestamp() - 13 * 3600
+    response = await service.query("CALL infrastructure.problems({severity:'all',actionable:false}) YIELD row RETURN row", scope='turn')
+    assert not response.get('error'), response.get('issues')
+    assert not linux.calls and not checkmk.calls, 'daily inventory is not a stale one-minute check'
+    assert not any('refresh_summary' in item for item in response.get('source_dependencies', []))
+    checkmk.rows[0]['last_check'] = datetime.now(UTC).timestamp() - 25 * 3600
+    _, acquisition = await public_problems(service)
+    assert {call[1] for call in linux.calls} == {'checkmk_agent', 'cpu', 'hardware', 'memory', 'network', 'storage', 'system', 'zfs'}
+    assert acquisition['refresh_summary']['stale_checkmk_rows'] == [0]
+    current = service.result(acquisition['refresh_current_evidence_result_ref'], scope='turn')
+    assert all(row['check_rows'] == [0] for row in current['rows'])

@@ -11,7 +11,7 @@ import json
 from datetime import UTC, datetime
 
 from nerdush.agent.progress import progress_operation
-from nerdush.observations.adapters import assess_groups, compose_observations, normalize_result
+from nerdush.observations.adapters import assess_groups, compose_observations, normalize_result, resolve_origin
 from nerdush.observations.lineage import inherited_evidence, row_evidence
 from .results import cell_freshness
 
@@ -42,7 +42,7 @@ def problem_row(item, kind, observed):
             **({'check_command': item['check_command']} if 'check_command' in item else {})}
 
 
-def direct_refresh_plans(service, original, pending, *, collection=None):
+async def direct_refresh_plans(service, original, pending, *, collection=None, requested_roles=None):
     """Route source check IDs through existing component and collector declarations.
 
     These are source-protocol capabilities, not classifications of user questions
@@ -51,21 +51,34 @@ def direct_refresh_plans(service, original, pending, *, collection=None):
     """
     catalogue = getattr(getattr(service.repository, 'reader', None), 'catalogue', None)
     components = getattr(catalogue, 'components', {})
+    providers = [(source, adapter.refresh_plans) for source in service.priority
+                 if (adapter := service.adapters.get(source)) is not None and hasattr(adapter, 'refresh_plans')]
+    if not providers:
+        return []
+    selectors = list(dict.fromkeys([*(requested_roles or {}), *[
+        original['rows'][index].get('host_name', original['rows'][index].get('name')) for index in pending]]))
+    names = {}
+    for selector in selectors:
+        identity = await service.resolve_identity(selector)
+        names[selector] = identity['canonical_name'] if identity.get('status') == 'verified' else selector
     roles_by_host = {}
+    for host in requested_roles or {}:
+        roles_by_host[names[host]] = {}
+    requested = {}
+    for host, roles in (requested_roles or {}).items():
+        requested.setdefault(names[host], set()).update(roles)
     for index in pending:
         row = original['rows'][index]
         roles = {collection or row['kind']}
         command = str(row.get('check_command') or '').split('!', 1)[0]
         roles.update(name for name, spec in components.items() if command in spec['commands'])
-        roles_by_host.setdefault(row.get('host_name', row.get('name')), {})[index] = roles
+        roles.update(name for name, spec in getattr(catalogue, 'collection', {}).items()
+                     if command in spec.get('check_commands', []))
+        roles_by_host.setdefault(names[row.get('host_name', row.get('name'))], {})[index] = roles
     plans = {}
-    for source in service.priority:
-        adapter = service.adapters.get(source)
-        discover = getattr(adapter, 'refresh_plans', None)
-        if discover is None:
-            continue
+    for source, discover in providers:
         for host, row_roles in roles_by_host.items():
-            roles = set().union(*row_roles.values())
+            roles = set().union(*row_roles.values(), requested.get(host, set()))
             for plan in discover(roles):
                 key = (host, source, plan['collection'])
                 entry = plans.setdefault(key, {**plan, 'host': host, 'for_rows': []})
@@ -90,9 +103,9 @@ async def read_refresh_plan(service, plan, *, scope):
         source_names=(plan['source'],), refresh_observations=False)
 
 
-async def collect_direct_context(service, original, pending, *, scope, collection=None):
+async def collect_direct_context(service, original, pending, *, scope, collection=None, requested_roles=None):
     """Finish all declared methods and retain source data without semantic verdicts."""
-    plans = direct_refresh_plans(service, original, pending, collection=collection)
+    plans = await direct_refresh_plans(service, original, pending, collection=collection, requested_roles=requested_roles)
     outcomes = await asyncio.gather(*(read_refresh_plan(service, plan, scope=scope) for plan in plans),
                                     return_exceptions=True)
     inputs, attempts, fresh, covered = [], [], {}, set()
@@ -105,10 +118,21 @@ async def collect_direct_context(service, original, pending, *, scope, collectio
         positions = [position for position, row in enumerate(outcome['rows'])
                      if all(row.get(column) is not None and cell_freshness(outcome, position, column) == 'fresh'
                             for column in plan['values'])]
+        codes = {entry.get('code') for entry in outcome.get('issues', [])}
+        states = {cell_freshness(outcome, position, column) for position, row in enumerate(outcome['rows'])
+                  for column in plan['values'] if row.get(column) is not None}
+        status = ('fresh_context' if positions else next((code for code in (
+            'source_disabled', 'collector_backend_unavailable', 'not_applicable', 'source_failed') if code in codes),
+            'stale' if 'stale' in states else 'unknown_time' if states else 'missing_values'))
+        contract = outcome['observations']
+        observed = sorted({value for position, row in enumerate(outcome['rows']) for column in plan['values']
+            for reference in inherited_evidence(contract, position, column)
+            if (value := resolve_origin(contract['groups'], reference).source_observed_at) is not None})
         source = len(inputs)
         inputs.append(outcome)
         attempts.append({**plan, 'role': 'direct_source_context',
                          'source_attempts': outcome.get('source_attempts', []), 'fresh_rows': positions,
+                         'outcome': status, 'observation_times': observed,
                          'issues': outcome.get('issues', []), 'query_complete': outcome.get('query_complete')})
         if positions:
             fresh[source] = positions
@@ -182,16 +206,16 @@ def retain_refresh_evidence(service, inputs, attempts, *, scope, selected=None, 
     return service.graph.retain_report(report, scope=scope)['result_ref']
 
 
-async def refresh_native_context(service, result, *, collection, scope):
+async def refresh_native_context(service, result, *, collection, scope, requested_roles=None):
     """Use the same acquisition chain for selected native collections/metrics."""
     original = normalize_result(result, service.graph.observation_policy)
     observed = service.protocol['source_capabilities']['checkmk']['observation_fields'][collection]
     pending = [index for index in range(len(original['rows']))
                if cell_freshness(original, index, observed) != 'fresh']
-    if not pending:
+    if not pending and not requested_roles:
         return {}
     acquired, attempts, fresh, covered = await collect_direct_context(service, original, pending,
-        scope=scope, collection=collection)
+        scope=scope, collection=collection, requested_roles=requested_roles)
     previous = service.graph.retain_report(original, scope=scope)['result_ref']
     native = {'host': None, 'collection': collection, 'role': 'checkmk_observation',
               'for_rows': pending, 'source_attempts': original.get('source_attempts', []),
@@ -199,6 +223,11 @@ async def refresh_native_context(service, result, *, collection, scope):
     inputs, methods = [original, *acquired], [native, *attempts]
     metadata = {'refresh_previous_result_ref': previous,
                 'refresh_summary': acquisition_summary(pending, covered)}
+    if requested_roles:
+        current_hosts = {attempts[source]['host'] for source in fresh}
+        metadata['refresh_summary'].update(requested_context_hosts=sorted(requested_roles),
+            current_context_hosts=sorted(current_hosts),
+            without_current_context_hosts=sorted(set(requested_roles) - current_hosts))
     history = retain_refresh_evidence(service, inputs, methods, scope=scope, metadata=metadata)
     metadata['refresh_evidence_result_ref'] = history
     for attempt in methods:

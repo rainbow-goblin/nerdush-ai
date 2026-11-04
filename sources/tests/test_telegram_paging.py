@@ -428,7 +428,7 @@ def test_live_crit_filters_two_queries_at_source_without_graph_query(settings):
             requests.append(lines)
             if lines[0] == "GET services":
                 # A logical monitoring-only host must also be included.
-                return [["monitoring-only", "Filesystem /", 2, "used 95%", 0, 0]]
+                return [["monitoring-only", "Filesystem /", "check_mk-df", 2, "used 95%", 0, 0]]
             return [["down-host", 1, "ping failed", 0, 0]]
         container.topology2 = SimpleNamespace(reader=reader)
         service = engine(settings, [], Live())

@@ -63,7 +63,8 @@ async def read_metrics(service, names, *, hosts, freshness, scope, result_refs=N
     acquired = [(None, service.result(ref, scope=scope)) for ref in dict.fromkeys(result_refs or [])]
     refresh_fields = []
     native_adapter = service.adapters.get('checkmk')
-    if not result_refs and not components and native_adapter is not None and service.enabled('checkmk') and freshness != 'snapshot':
+    if (not result_refs and not components and native_adapter is not None and service.enabled('checkmk')
+            and freshness != 'snapshot' and (hosts is None or hosts)):
         try:
             description = await native_adapter.describe('services')
         except (ValueError, OSError, QueryError):
@@ -87,6 +88,7 @@ async def read_metrics(service, names, *, hosts, freshness, scope, result_refs=N
             result = service.result(result["result_ref"], scope=scope)
         acquired.append((host, result))
     dependencies = [dependency for _, result in acquired for dependency in refresh_dependencies(result)]
+    native = None
     if acquired and not result_refs:
         # Retain the complete native metric inputs once for this acquisition,
         # rather than spending a result slot (plus refresh reports) per host.
@@ -101,10 +103,6 @@ async def read_metrics(service, names, *, hosts, freshness, scope, result_refs=N
                                            if key in result}} for host, result in acquired])
         native = compose_observations(native, native_inputs,
             [[(source, position)] for source, result in enumerate(native_inputs) for position in range(len(result['rows']))])
-        if freshness != 'snapshot' and getattr(service.graph.observation_policy, 'refresh_stale_live', False):
-            native.update(await refresh_native_context(service, native, collection='services', scope=scope))
-        retained = service._retain(native, scope)
-        dependencies.extend(refresh_dependencies(retained) or [{'result_ref': retained['result_ref']}])
     for host, result in acquired:
         source_index = len(inputs)
         inputs.append(result)
@@ -204,6 +202,26 @@ async def read_metrics(service, names, *, hosts, freshness, scope, result_refs=N
         if unavailable:
             issues.append({"source": "retained", "code": "metric_inputs_missing_targets", "stage": "project",
                            "message": ", ".join(sorted(unavailable))})
+    if native is not None:
+        if freshness != 'snapshot' and getattr(service.graph.observation_policy, 'refresh_stale_live', False):
+            requested_roles = {}
+            for target, metric_coverage in coverage.items():
+                roles = set()
+                for metric, detail in metric_coverage.items():
+                    if detail['status'] == 'present':
+                        continue
+                    binding = chosen[metric][1].performance
+                    if hasattr(binding, 'component'):
+                        roles.add(binding.component)
+                    else:
+                        roles.update(name for name, spec in catalogue.components.items()
+                                     if any(rule.get('metric') == binding.metric for rule in spec['fields'].values()))
+                if roles:
+                    requested_roles[target] = roles
+            native.update(await refresh_native_context(service, native, collection='services', scope=scope,
+                                                       requested_roles=requested_roles))
+        retained = service._retain(native, scope)
+        dependencies.extend(refresh_dependencies(retained) or [{'result_ref': retained['result_ref']}])
     complete = bool(inputs) and all(result.get("query_complete") for result in inputs) and not issues
     metadata = {metric: {'unit': definition.unit, 'source_backed': bool(trusted_inputs) and all(trusted_inputs),
                         "measurement": {"metric": definition.performance.metric, "semantic_field": key,

@@ -26,6 +26,15 @@ class ObservationSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     freshness_max_age_seconds: dict[str, float | None] = Field(default_factory=dict)
     refresh_stale_live: bool = False
+    source_command_max_age_seconds: dict[str, dict[str, float | None]] = Field(default_factory=dict)
+
+    @field_validator("source_command_max_age_seconds")
+    @classmethod
+    def valid_command_tolerances(cls, sources):
+        """Native command IDs distinguish characteristics with different schedules."""
+        for commands in sources.values():
+            cls.positive_tolerance(commands)
+        return sources
 
     @field_validator("freshness_max_age_seconds")
     @classmethod

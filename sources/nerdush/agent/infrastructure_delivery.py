@@ -32,18 +32,20 @@ def referenced_observation_delivery(payload: str, state) -> tuple[str, bool]:
         return payload, False
     decoded = json.loads(payload)
     observations = decoded.get('observations', {})
-    if not decoded.get('result_ref') or not observations.get('groups'):
+    if not decoded.get('result_ref'):
         return payload, False
     reference = {'result_ref': decoded['result_ref'], 'options': {'metadata': True}}
-    selection = {key: value for key, value in observations.get('selection', {}).items()
-                 if key != 'evidence_ids'}
-    decoded['observations'] = {
-        'schema': observations.get('schema'), 'selection': selection,
-        'columns': observations.get('columns', {}),
-        'origin_count': len(observations['groups']), 'reference_only': True,
-        'reference': {**reference, 'path': 'observations'},
-        'instruction': policy['observation_reference_instruction'],
-    }
+    changed = bool(observations.get('groups'))
+    if changed:
+        selection = {key: value for key, value in observations.get('selection', {}).items()
+                     if key != 'evidence_ids'}
+        decoded['observations'] = {
+            'schema': observations.get('schema'), 'selection': selection,
+            'columns': observations.get('columns', {}),
+            'origin_count': len(observations['groups']), 'reference_only': True,
+            'reference': {**reference, 'path': 'observations'},
+            'instruction': policy['observation_reference_instruction'],
+        }
     freshness = decoded.get('freshness', {})
     assessed = freshness.get('by_evidence', {})
     if assessed:
@@ -58,11 +60,12 @@ def referenced_observation_delivery(payload: str, state) -> tuple[str, bool]:
     for prefix, item in targets:
         attempts = item.get('refresh_attempts')
         if isinstance(attempts, list) and attempts:
+            changed = True
             item['refresh_attempt_count'] = len(attempts)
             item['refresh_attempts_reference'] = {**reference, 'path': prefix + 'refresh_attempts',
                 'instruction': policy['acquisition_reference_instruction']}
             del item['refresh_attempts']
-    return json.dumps(decoded, ensure_ascii=False, default=str), True
+    return (json.dumps(decoded, ensure_ascii=False, default=str), True) if changed else (payload, False)
 
 
 def projection_shape(rows, graph_value_schema=None):

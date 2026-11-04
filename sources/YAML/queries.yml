@@ -324,6 +324,7 @@ collection:
     required: false
   inventory:
     query: all_inventory
+    check_commands: [check_mk_active-cmk_inv]
     mode: inventory
     key: name
     payload: mk_inventory

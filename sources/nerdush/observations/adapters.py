@@ -18,7 +18,8 @@ def resolve_origin(groups: dict, key: str) -> Origin:
     if "parent_evidence_id" in value:
         parent = resolve_origin(groups, value["parent_evidence_id"])
         return replace(
-            parent, evidence_id=key, source_observed_at=value["source_observed_at"]
+            parent, evidence_id=key, source_observed_at=value["source_observed_at"],
+            freshness_max_age_seconds=value.get("freshness_max_age_seconds", parent.freshness_max_age_seconds)
         )
     return Origin(**value)
 
@@ -75,14 +76,19 @@ def normalize_result(result: dict, policy: ObservationSettings | None = None) ->
             timestamp(row.get("last_check")) if source == "livestatus" else None
         )
         if checked:
-            if checked not in times:
+            command = str(row.get("check_command") or "").split("!", 1)[0]
+            tolerances = policy.source_command_max_age_seconds.get(source, {})
+            tolerance = tolerances.get(command, origin.freshness_max_age_seconds)
+            characteristic = (checked, tolerance)
+            if characteristic not in times:
                 reference = "obs:" + uuid4().hex
                 groups[reference] = {
                     "parent_evidence_id": origin.evidence_id,
                     "source_observed_at": checked,
+                    **({"freshness_max_age_seconds": tolerance} if command in tolerances else {}),
                 }
-                times[checked] = reference
-            override["evidence_ids"] = [times[checked]]
+                times[characteristic] = reference
+            override["evidence_ids"] = [times[characteristic]]
         missing = {
             key: {"availability": "unknown"}
             for key, value in row.items()

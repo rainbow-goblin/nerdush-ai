@@ -487,8 +487,10 @@ class InfrastructureQueryService:
             for source, (item, adapter) in enumerate(zip(inputs, input_adapters, strict=True)):
                 if adapter.name != 'checkmk':
                     continue
-                indices = sorted({position for members in selected_lineage for row_index in members
-                                  for source_index, position in lineage[row_index] if source_index == source})
+                # Filters, ordering and limits can discard stale measurements.
+                # Acquire context for the complete native input scope before an
+                # empty/current-looking selection can hide those dependencies.
+                indices = list(range(len(item['rows'])))
                 if not indices:
                     continue
                 subset = {key: value for key, value in item.items() if key not in {
