@@ -1550,6 +1550,10 @@ sources:
     collections:
       hosts:
         identity: host
+        refresh:
+          roles: [hosts, services, inventory]
+          columns: [name, os.description]
+          values: [os.description]
         fields:
           name:
             type: str
@@ -1571,6 +1575,10 @@ sources:
             from: data.system-information.os-version
       snmp_interfaces:
         identity: child
+        refresh:
+          roles: [interface, inventory]
+          columns: [name, index, admin_status, oper_status, speed_mbps, in_octets, out_octets]
+          values: [oper_status]
         operation: snmp_interfaces
         rows_from: interfaces
         key: name
@@ -1621,6 +1629,10 @@ sources:
             from: out_errors
       physical_components:
         identity: child
+        refresh:
+          roles: [inventory]
+          columns: [index, name, model, description, serial]
+          values: [index]
         operation: snmp_inventory
         rows_from: components
         key: index

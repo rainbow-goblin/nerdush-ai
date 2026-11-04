@@ -364,3 +364,12 @@ This context is evidence for the model to inspect, not proof that every requeste
 metric was supplied. Fresh direct measurements do not replace Checkmk states,
 acknowledgements, downtime, or timestamps. The full history retains unsuccessful
 methods; a current source view retains only its selected fresh origins.
+
+The tolerance is source-specific. Optional native command overrides live in
+`agent.observations.source_command_max_age_seconds`, keyed by exact command ID
+before its arguments. The shipped daily HW/SW Inventory cadence does not make
+other checks on that host fresh, and neither cadence nor acquisition rewrites
+`last_check`. Unknown commands use the configured source tolerance. Missing
+native metrics can request the same declared component readers even when the
+native check itself is fresh. Native predicates/order/limits do not exempt
+excluded stale input observations from the acquisition plan.

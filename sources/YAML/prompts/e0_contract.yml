@@ -741,11 +741,16 @@ query_guides:
     retained positive lookup results when resident bindings remain empty; negative responses must not erase successful
     names.'
 
-  gpu_query_patterns: MATCH (g:SemanticGpu) WHERE g.host=$host AND g.component_class='compute_gpu' RETURN g.host AS
-    owner,g.pci_address AS gpu_key,g.model AS model,g.memory_bytes AS vram,g.driver_version AS driver,g.cuda_version
-    AS cuda ORDER BY gpu_key. Bind physical_gpus with owner, Model, VRAM, Driver and CUDA. Keep gpu_key as row identity
-    without displaying it. BMC/display devices remain available for explicit display-device queries. Never infer VRAM
-    from a model name.
+  gpu_query_patterns: |-
+    GPU overview: MATCH (g:SemanticGpu) WHERE g.component_class='compute_gpu'
+    RETURN g.host AS owner,g.model AS model,count(DISTINCT g) AS gpu_count ORDER BY owner,model.
+    Add a requested host predicate before RETURN. Bind gpu_inventory F0078=owner,F0080=model,F0079=gpu_count;
+    its primary order is Host, Model, Count. VRAM, driver and CUDA are requested additions in this overview.
+    For individual GPU details: MATCH (g:SemanticGpu) WHERE g.host=$host AND g.component_class='compute_gpu'
+    RETURN g.host AS owner,g.pci_address AS gpu_key,g.model AS model,g.memory_bytes AS vram,g.driver_version
+    AS driver,g.cuda_version AS cuda ORDER BY gpu_key. Bind physical_gpus with owner, Model, VRAM, Driver and CUDA.
+    Keep gpu_key as row identity; PCI is shown only on request. BMC/display devices remain available for explicit
+    display-device queries. Never infer VRAM from a model name.
 
   vlan_query_patterns: VLAN members are v.members/v.active_members; observation-specific members are o.members/o.active_members,
     never member_interfaces. Preserve routing-instance/RE context and differing observations. MATCH (h:Host) WHERE h.name=$host

@@ -86,7 +86,7 @@ class Backend:
                 'cache_hit': operation in self.stale}
 
 
-def wired(settings, *, linux=None, netconf=None, disabled=(), native_fresh=False,
+def wired(settings, *, linux=None, netconf=None, snmp=None, disabled=(), native_fresh=False,
           count=1, command='check_mk-cpu_loads', platform='linux', hosts=('node1',)):
     """Use shipped source declarations and the production engine/retention stack."""
     checkmk = Checkmk(native_fresh=native_fresh, count=count, command=command, hosts=hosts)
@@ -100,16 +100,21 @@ def wired(settings, *, linux=None, netconf=None, disabled=(), native_fresh=False
         assert canonical in hosts
         return {'status': 'verified', 'canonical_name': canonical, 'asset_id': 'asset:' + canonical,
                 'platform_family': platform,
-                'locators': {'inventory_host': canonical + '.inventory.internal', 'checkmk_host': canonical + '.checkmk.internal'},
+                'locators': {'inventory_host': canonical + '.inventory.internal', 'checkmk_host': canonical + '.checkmk.internal',
+                             'address': '192.0.2.17'},
                 'identity': {'product_uuid': 'machine-uuid', 'aliases': ['node1'], 'ipv4': []}}
     service.repository.resolve_host_identity = identity
     service.repository.reader.run = checkmk.run
     service.repository.reader.catalogue.components = default_catalogue().components
     service.repository.reader.catalogue.collection = default_catalogue().collection
     catalogue = yaml.safe_load((Path(__file__).parents[1] / 'YAML/standards/collectors.yml').read_text())
-    for source, backend, instance in [('ssh', 'linux', linux), ('snmp_netconf', 'netconf', netconf)]:
-        if instance is not None:
-            service.register(FixedCollectorAdapter(source, catalogue['sources'][source], {backend: instance},
+    backends = {'ssh': {'linux': linux} if linux is not None else {},
+                'snmp_netconf': {**({'netconf': netconf} if netconf is not None else {}),
+                    **({key: snmp for key in ('snmp_standard', 'snmp_inventory', 'snmp_interfaces')}
+                       if snmp is not None else {})}}
+    for source, installed in backends.items():
+        if installed:
+            service.register(FixedCollectorAdapter(source, catalogue['sources'][source], installed,
                 topology_settings=settings.topology, query_settings=settings.agent.infrastructure_query,
                 observations=settings.agent.observations))
     return service, checkmk
@@ -341,3 +346,41 @@ async def test_inventory_uses_its_own_cadence_and_all_declared_inventory_readers
     assert acquisition['refresh_summary']['stale_checkmk_rows'] == [0]
     current = service.result(acquisition['refresh_current_evidence_result_ref'], scope='turn')
     assert all(row['check_rows'] == [0] for row in current['rows'])
+
+
+class SnmpBackend:
+    """Use the registered SNMP methods and native response envelopes."""
+    def __init__(self):
+        self.calls = []
+
+    def response(self, operation, host, address, **data):
+        assert host == 'node1' and address == '192.0.2.17'
+        self.calls.append(operation)
+        return {'collected_epoch': datetime.now(UTC).timestamp(), **data}
+
+    async def query_standard(self, *, host, address, operation):
+        return self.response(operation, host, address, data={'description': 'SNMP system description'})
+
+    async def query_inventory(self, *, host, address):
+        return self.response('inventory', host, address, components=[{'index': '1', 'name': 'chassis',
+            'model': 'reported model', 'description': 'physical chassis', 'serial_number': 'test-serial'}])
+
+    async def query_interfaces(self, *, host, address):
+        return self.response('interfaces', host, address, interfaces=[{'name': 'eth0', 'index': 1,
+            'admin_status': 1, 'oper_status': 2, 'speed_mbps': 1000, 'in_octets': 0, 'out_octets': 0}])
+
+
+@pytest.mark.parametrize('command,expected', [
+    ('check_mk-custom_check', {'system'}),
+    ('check_mk-if64', {'system', 'interfaces'}),
+    ('check_mk_active-cmk_inv', {'system', 'interfaces', 'inventory'})])
+async def test_registered_snmp_readers_supply_current_context(settings, command, expected):
+    snmp = SnmpBackend()
+    service, checkmk = wired(settings, snmp=snmp, command=command)
+    checkmk.rows[0]['last_check'] = datetime.now(UTC).timestamp() - 25 * 3600
+    _, acquisition = await public_problems(service)
+    assert set(snmp.calls) == expected and len(snmp.calls) == len(expected)
+    assert acquisition['refresh_summary']['without_current_context_rows'] == []
+    current = service.result(acquisition['refresh_current_evidence_result_ref'], scope='turn')
+    assert any(row['record'].get('os.description') == 'SNMP system description' for row in current['rows'])
+    assert settings.agent.interface_standard.normalize_result(current)['freshness']['status'] == 'fresh'

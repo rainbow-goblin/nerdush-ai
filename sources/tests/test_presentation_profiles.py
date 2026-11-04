@@ -143,6 +143,20 @@ def test_ram_profile_converts_bytes_to_whole_gib_without_model_metadata(runtime)
     assert graph.result(ref, scope='profiles')['rows'] == original
 
 
+def test_gpu_overview_orders_model_before_count_and_keeps_additions_requested(runtime):
+    agent, _, _, graph = runtime
+    rows = [{'host': 'alpha', 'model': 'RTX A', 'count': 2, 'vram': 8 * 1024**3, 'driver': 'test-driver', 'cuda': 'test-cuda'},
+            {'host': 'beta', 'model': 'RTX B', 'count': 4, 'vram': 16 * 1024**3, 'driver': 'test-driver', 'cuda': 'test-cuda'}]
+    bindings = {'F0078': 'host', 'F0080': 'model', 'F0079': 'count',
+                'F0693': 'vram', 'F0694': 'driver', 'F0695': 'cuda'}
+    draft, _ = draft_for(agent, graph, rows, 'gpu_inventory', bindings)
+    answer = render(agent, graph, draft)
+    assert any(table.headers == ('Host', 'Model', 'Count') for table in answer.tables)
+    assert 'test-driver' not in answer and 'test-cuda' not in answer and 'GiB' not in answer
+    requested, _ = draft_for(agent, graph, rows, 'gpu_inventory', bindings, requested=['F0693'])
+    assert 'GiB' in render(agent, graph, requested)
+
+
 async def test_profile_discovery_includes_its_existing_query_guide(runtime):
     agent, _, _, _ = runtime
     result = await agent.infrastructure_service.query(

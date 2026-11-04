@@ -95,7 +95,10 @@ class FixedCollectorAdapter:
     def refresh_plans(self, roles: set[str]) -> list[dict]:
         """Expose declared source capabilities without interpreting check prose."""
         return [{'source': self.name, 'collection': name, **spec['refresh'],
-                 'available': self.supports(name)}
+                 'available': self.supports(name) and all(
+                     'identity' in (binding := spec['fields'][column])
+                     or self._installed(binding.get('operation', spec.get('operation')))
+                     for column in spec['refresh']['values'])}
                 for name, spec in self.collections.items()
                 if roles.intersection(spec.get('refresh', {}).get('roles', []))]
 
