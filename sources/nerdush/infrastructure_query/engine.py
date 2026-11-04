@@ -80,7 +80,7 @@ class InfrastructureQueryService:
         from .cypher import execute
         return await execute(self, query, parameters=parameters, freshness=freshness, scope=scope)
 
-    async def _query_legacy(self, query: str, *, scope: str) -> dict:
+    async def _query_legacy(self, query: str, *, scope: str, retain_result: bool = True) -> dict:
         """Bound the entire source plan and return the same standard on every path."""
         try:
             request = parse(query, self.graph.limits.max_query_bytes, self.protocol,
@@ -95,7 +95,7 @@ class InfrastructureQueryService:
                     return await self._retained(request, scope)
                 if request.path == "problems":
                     return await self._problems(request, scope)
-                return await self._selection(request, scope)
+                return await self._selection(request, scope, retain_result=retain_result)
         except (QueryError, ValueError, TypeError, KeyError) as exc:
             return self._failure(issue("query", "invalid_query", str(exc), stage="plan"))
         except TimeoutError:
@@ -230,13 +230,16 @@ class InfrastructureQueryService:
             objects = result["query_complete"]
             predicates = detail["unknown_filters"] == 0
             complete = objects and predicates and not missing
-            selected.update(source="infrastructure", source_attempts=["checkmk"], issues=result.get("issues", []),
+            selected.update(source="infrastructure", source_attempts=result.get("source_attempts", ["checkmk"]),
+                issues=result.get("issues", []),
                 query_complete=complete, execution_status=result.get("execution_status", "complete"),
                 availability="present" if selected["rows"] else "absent" if objects and predicates else "unknown",
                 coverage={"objects": "complete" if objects else "partial", "fields": "partial" if missing else "complete",
                           "predicates": "complete" if predicates else "partial", "missing_fields": missing,
                           "field_counts": detail.get("fields", {}), "matched_field_counts": detail.get("matched_fields", {}),
                           "scope": "monitoring_problems", "details": detail})
+            selected.update({key: result[key] for key in ('refresh_attempts', 'refresh_previous_result_ref',
+                             'refresh_evidence_result_ref', 'source_dependencies') if key in result})
             result = selected
         return self._retain(result, scope)
 
@@ -304,7 +307,7 @@ class InfrastructureQueryService:
             for index in range(len(rows))))
         return missing, refresh
 
-    async def _selection(self, request, scope: str) -> dict:
+    async def _selection(self, request, scope: str, *, retain_result: bool = True) -> dict:
         """Collect capable field projections, merge identities, then execute one plan."""
         identities, issues = await self._targets(request)
         if request.host and issues:
@@ -353,7 +356,7 @@ class InfrastructureQueryService:
                 return self._failure(issue("checkmk", "source_failed", str(result["error"])), attempts=["checkmk"])
             result["source_attempts"] = ["checkmk"]
             result["availability"] = "present" if result.get("rows") else "absent" if result.get("query_complete") else "unknown"
-            return self._retain(result, scope)
+            return self._retain(result, scope, retain=retain_result)
         inputs, contexts, source_refs, input_adapters = [], [], [], []
         for adapter in candidates:
             acquisition_freshness = request.freshness
@@ -467,7 +470,7 @@ class InfrastructureQueryService:
                     **({'unit':declaration['unit']} if declaration.get('unit') else {})}
         if any(item.get('time_window') for item in inputs):
             selected['source_windows'] = [item['time_window'] for item in inputs if item.get('time_window')]
-        return self._retain(selected, scope, replace_refs=tuple(source_refs))
+        return self._retain(selected, scope, replace_refs=tuple(source_refs), retain=retain_result)
 
     async def _keys(self, inputs: list[dict], fields: tuple[str, ...], collection: str, issues: list) -> dict:
         """Canonicalize host identity while retaining exact child/service keys."""
@@ -506,11 +509,14 @@ class InfrastructureQueryService:
                 keys[(source_index, row_index)] = tuple(values)
         return keys
 
-    def _retain(self, result: dict, scope: str, *, replace_refs=()) -> dict:
+    def _retain(self, result: dict, scope: str, *, replace_refs=(), retain=True) -> dict:
         """Store exact full rows, then adapt only the bounded model preview."""
         normalized = normalize_result(result, self.graph.observation_policy)
         result = self.standard.normalize_result(normalized)
         result.pop("preview", None)
+        if not retain:
+            self.graph.discard_results(replace_refs, scope=scope)
+            return result
         preview = self.graph.retain_report(result, scope=scope, replace_refs=replace_refs)
         preview.pop("preview", None)
         return self.standard.normalize_result(preview)

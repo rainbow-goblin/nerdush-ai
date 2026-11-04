@@ -137,6 +137,19 @@ def engine(settings, hosts, live=None, *, aliases=None, failures=None, adapters=
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('source', ['checkmk', 'cache'])
+async def test_internal_collection_returns_complete_rows_without_retaining_a_preview(settings, source):
+    hosts = [Host(f'node{index}', f'asset:node{index}', {'ram': 512}) for index in range(3)]
+    live = Live([{'name': host.name, 'state': 0, 'last_check': datetime.now(UTC).timestamp()}
+                 for host in hosts]) if source == 'checkmk' else None
+    service = engine(settings, hosts, live, priority=(source,), page_size=1)
+    result = await service._query_legacy('GET hosts\nColumns: name', scope='turn', retain_result=False)
+    assert {row['name'] for row in result['rows']} == {host.name for host in hosts}
+    assert 'result_ref' not in result and not service.graph.results
+    assert result['observations']['groups']
+
+
+@pytest.mark.asyncio
 async def test_union_is_formed_before_filter_statistics_and_limit(settings):
     live = Live([{"name": "node2", "state": 2, "last_check": datetime.now(UTC).timestamp()}])
     service = engine(settings, [Host("node1", "asset:node1", {"ram": 512}, state=0)], live)

@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 
 from nerdush.agent.progress import progress_operation
 from nerdush.observations.adapters import compose_observations, normalize_result
-from nerdush.observations.lineage import inherited_evidence
+from nerdush.observations.lineage import inherited_evidence, row_evidence
 from .results import cell_freshness
 
 
@@ -29,6 +29,33 @@ def problem_row(item, kind, observed):
             'state': states.get(item.get('state'), str(item.get('state'))),
             'age_seconds': seconds, 'output': item.get('plugin_output', ''),
             'last_state_change': changed, 'last_check': item.get('last_check'), 'kind': kind}
+
+
+def retain_refresh_evidence(service, inputs, attempts, *, scope):
+    """Keep complete refresh reads in one ledger entry, independent of host count."""
+    rows, lineage, summaries = [], [], []
+    for source, (result, attempt) in enumerate(zip(inputs, attempts, strict=True)):
+        attempt.update(start_row=len(rows), row_count=len(result['rows']))
+        summaries.append({**attempt, **{key: result[key] for key in (
+            'query_complete', 'execution_status', 'coverage', 'issues', 'source_dependencies', 'source_windows'
+        ) if key in result}})
+        for position, row in enumerate(result['rows']):
+            rows.append({'host': attempt['host'], 'collection': attempt['collection'], 'record': row})
+            lineage.append([(source, position)])
+    report = compose_observations({'rows': rows, 'source': 'infrastructure',
+        'query_complete': all(result.get('query_complete') for result in inputs),
+        'refresh_attempts': summaries}, inputs, lineage)
+    for index, members in enumerate(lineage):
+        source, position = members[0]
+        contract = inputs[source]['observations']
+        override = report['observations']['row_overrides'][str(index)]
+        override['evidence_ids'] = row_evidence(contract, position, inputs[source]['rows'][position])
+        cells = {'record.' + key: {'evidence_ids': inherited_evidence(contract, position, key)}
+                 for key in inputs[source]['rows'][position]}
+        cells.update({'record.' + key: dict(cell) for key, cell in
+                      contract['row_overrides'].get(str(position), {}).get('cells', {}).items()})
+        override['cells'] = cells
+    return service.graph.retain_report(report, scope=scope)['result_ref']
 
 
 async def refresh_problems(service, result, *, scope):
@@ -65,9 +92,8 @@ async def refresh_problems(service, result, *, scope):
             lines += ['Filter: description = ' + json.dumps(check) for check in checks]
             if len(checks) > 1:
                 lines += ['Or: ' + str(len(checks))]
-        refreshed = await service._query_legacy('\n'.join(lines), scope=scope)
+        refreshed = await service._query_legacy('\n'.join(lines), scope=scope, retain_result=False)
         attempts.append({'host': host, 'collection': kind,
-                         'result_ref': refreshed.get('result_ref'),
                          'source_attempts': refreshed.get('source_attempts', [])})
         sources.extend(refreshed.get('source_attempts', []))
         issues.extend(refreshed.get('issues', []))
@@ -99,7 +125,7 @@ async def refresh_problems(service, result, *, scope):
                                'code': 'fresh_measurement_unavailable', 'host': host,
                                'service': old['service'],
                                'message': 'The live source plan did not obtain a fresh unique measurement.',
-                               'refresh_result_ref': attempts[-1]['result_ref'],
+                               'refresh_attempt': len(attempts) - 1,
                                'source_attempts': attempts[-1]['source_attempts']})
     rows, lineage = [], []
     for index, old in enumerate(original['rows']):
@@ -117,6 +143,13 @@ async def refresh_problems(service, result, *, scope):
                'source_attempts': list(dict.fromkeys(sources)), 'refresh_attempts': attempts}
     if replacements:
         updated['refresh_previous_result_ref'] = service.graph.retain_report(original, scope=scope)['result_ref']
+    reference = retain_refresh_evidence(service, inputs[1:], attempts, scope=scope)
+    updated['refresh_evidence_result_ref'] = reference
+    for attempt in attempts:
+        attempt['result_ref'] = reference
+    for entry in issues:
+        if entry.get('code') == 'fresh_measurement_unavailable' and 'refresh_attempt' in entry:
+            entry['refresh_result_ref'] = reference
     composed = compose_observations(updated, inputs, lineage)
     if replacements and not rows:
         # An empty problem selection is justified by the new recovery checks,

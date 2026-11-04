@@ -142,8 +142,7 @@ class GraphQueryService:
         discarded = {key for key in replace_refs if key in self.results and self.results[key][1] == scope}
         if self.retention_count(scope) - len(discarded) >= self.limits.max_retained_results:
             raise QueryError("result_retention_limit")
-        for key in discarded:
-            del self.results[key]
+        self.discard_results(discarded, scope=scope)
         reference = "topology2:" + uuid4().hex
         retained = {**result, "result_ref": reference, 'result_handle': 'r:' + reference.split(':', 1)[1][:12]}
         self.results[reference] = (time.monotonic() + self.limits.cursor_ttl_seconds, scope, retained)
@@ -151,6 +150,12 @@ class GraphQueryService:
                 "total_rows": len(retained["rows"]),
                 "preview_complete": len(retained["rows"]) <= self.limits.page_size},
                 0, min(len(retained["rows"]), self.limits.page_size))
+
+    def discard_results(self, references, *, scope: str) -> None:
+        """Release consumed private inputs without touching another request's data."""
+        for reference in references:
+            if reference in self.results and self.results[reference][1] == scope:
+                del self.results[reference]
 
     def release(self, scope: str) -> None:
         """Drop all selections once the owning turn has been persisted."""
