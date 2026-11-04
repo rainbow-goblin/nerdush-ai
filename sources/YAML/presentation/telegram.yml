@@ -8,6 +8,10 @@ languages:
 - pt
 unknown_value: —
 templates:
+  organization.current: '{label}: {name}'
+  organization.menu: |-
+    {current}
+    {choice}
   observations.note: "{source}: {text}"
   observations.failure: "{source}: {label} — {reason}"
   observations.target_stale: "{target}: {source} — {label} ({age})"
@@ -272,6 +276,30 @@ templates:
   commands.profile.success: ok
   commands.profile.failed: failed
 labels:
+  organization.choose:
+    en: Choose an organization, then send your request. Each organization has a separate conversation.
+    ru: Выберите организацию, затем отправьте запрос. У каждой организации отдельный разговор.
+    he: בחרו ארגון ואז שלחו את הבקשה. לכל ארגון שיחה נפרדת.
+    es: Elige una organización y envía tu consulta. Cada organización tiene una conversación separada.
+    pt: Escolha uma organização e envie sua pergunta. Cada organização tem uma conversa separada.
+  organization.selected:
+    en: Selected organization
+    ru: Выбрана организация
+    he: הארגון שנבחר
+    es: Organización seleccionada
+    pt: Organização selecionada
+  organization.group:
+    en: This group belongs to
+    ru: Организация этой группы
+    he: הארגון של הקבוצה
+    es: Organización de este grupo
+    pt: Organização deste grupo
+  organization.denied:
+    en: Organization access is unavailable.
+    ru: Нет доступа к этой организации.
+    he: הגישה לארגון אינה זמינה.
+    es: El acceso a la organización no está disponible.
+    pt: O acesso à organização não está disponível.
   paging.common_prefix:
     en: common prefix
     ru: общий префикс
@@ -968,6 +996,8 @@ command_menu:
   description: Control on-demand Python profiling
 - command: persona
   description: Choose bot role and style, or return to auto
+- command: organization
+  description: Select organization
 
 observation_display:
   show_unknown_age: false

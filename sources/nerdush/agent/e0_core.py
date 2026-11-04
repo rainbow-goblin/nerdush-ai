@@ -91,6 +91,9 @@ class E0Nodes:
                 preferences = await self.sessions.persona_preferences(conversation_id)
         update = {
             "persona_preferences": preferences,
+            "user_context": (self.organization_settings.user_context_for_thread(state["thread_id"])
+                if getattr(self, "organization_settings", None) is not None
+                and self.organization_settings.organizations else {}),
             "rendered_answer": "",
             "context": context.as_dict(),
             "route_plan": [],
@@ -236,6 +239,8 @@ class E0Nodes:
         if self.settings.max_model_output_tokens:
             options["max_tokens"] = self.settings.max_model_output_tokens
         dynamic_parts = [
+            ("user_context", self.settings.e0_declaration.runtime_messages["user_context"].format(
+                data=json.dumps(state["user_context"], ensure_ascii=False)) if state.get("user_context") else ""),
             ("response_language", self._response_language_block(state)),
             (
                 "execution_level",

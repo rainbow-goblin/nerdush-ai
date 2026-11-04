@@ -1,6 +1,7 @@
 # Shared prompt coherence review
 
-Status: proposed branch change against 1.1.62 (`72c79f3`). No release, deployment,
+Status: proposed branch change against 1.1.63 (`8345ab0`), incorporating the
+prompt review originally prepared against 1.1.62 (`72c79f3`). No release, deployment,
 restart or live-model acceptance is implied.
 
 ## Objective
@@ -73,6 +74,15 @@ The duplicate presentation/delivery paragraphs were removed from the long query
 description. Their policies live in the always-present answer standard. Query
 recipes, all query guides, runtime repair/progress messages, argument declarations,
 the generated graph catalogue and the answer wire schema are unchanged.
+
+## Integration with 1.1.63
+
+The organization memberships, private-chat organization selection, requester
+profiles and graph-export fixes from 1.1.63 are retained. Its `user_context`
+runtime message remains unchanged in `e0_contract.yml`; the updated E0 builder
+still places requester/organization context in the dynamic request context.
+No requester profile is added to the stable shared prefix, and the application
+version remains 1.1.63. The published release/tag is not rewritten by this draft.
 
 ## Cache compatibility
 

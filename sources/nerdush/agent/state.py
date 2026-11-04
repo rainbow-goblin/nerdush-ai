@@ -44,6 +44,7 @@ class RequestLocalState(TypedDict):
     route_decision: Annotated[dict, UntrackedValue(dict)]
     route_plan: Annotated[list[dict], UntrackedValue(list)]
     persona_preferences: Annotated[dict, UntrackedValue(dict)]
+    user_context: Annotated[dict, UntrackedValue(dict)]
     rendered_answer: Annotated[str, UntrackedValue(str)]
     response_plan: Annotated[dict, UntrackedValue(dict)]
     prepared_messages: Annotated[list, UntrackedValue(list)]

@@ -10,7 +10,7 @@ organizations:
     name: Evogene
     attributes:
       description: Evogene infrastructure
-      domains: []
+      domains: [evo.corp, evogrid.internal, evogene.secure, evogene.host]
       labels: {}
     # Preserve existing sessions, archived passports, outbox retries and history.
     conversation_namespace: telegram
@@ -21,10 +21,6 @@ organizations:
     telegram:
       allowed_chat_ids:
       - -1003690235201
-      - 392865341
-      - 641423805
-      - 5922733167
-      - 8635132479
     infrastructure:
       # The existing source settings below belong explicitly to Evogene.
       use_global_configuration: true
@@ -34,11 +30,27 @@ telegram:
   formats_catalog_file: YAML/presentation/telegram.yml
   bot_token: null
   token_env: NERDUSH_TELEGRAM_BOT_TOKEN
-  allowed_user_ids:
-  - 392865341
-  - 641423805
-  - 5922733167
-  - 8635132479
+  users:
+    392865341:
+      enabled: true
+      profile: {}
+      memberships:
+        evogene: {}
+    641423805:
+      enabled: true
+      profile: {}
+      memberships:
+        evogene: {}
+    5922733167:
+      enabled: true
+      profile: {}
+      memberships:
+        evogene: {}
+    8635132479:
+      enabled: true
+      profile: {}
+      memberships:
+        evogene: {}
   allowed_chat_ids: []  # Organization bindings above own group and private chats.
   reply_chunk_size: 4000
   reply_timeout_seconds: 30

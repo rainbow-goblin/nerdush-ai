@@ -7,9 +7,15 @@ from nerdush.organization import organization_scope
 
 
 def authorized_update(settings, user, chat) -> bool:
-    if user is None or chat is None or user.id not in settings.telegram.allowed_user_ids:
+    allowed = getattr(settings.telegram, "enabled_user_ids", settings.telegram.allowed_user_ids)
+    if user is None or chat is None or user.id not in allowed:
         return False
     if getattr(settings, "organizations", None):
+        if settings.telegram.users:
+            memberships = settings.organizations_for_user(user.id)
+            if chat.type == "private":
+                return chat.id == user.id and bool(memberships)
+            return settings.organization_for_chat(chat.id) in memberships
         return settings.organization_for_chat(chat.id) is not None
     return chat.type == "private" or not settings.telegram.allowed_chat_ids or chat.id in settings.telegram.allowed_chat_ids
 
@@ -23,7 +29,22 @@ def scoped_handler(settings, callback):
                 await update.callback_query.answer(settings.telegram.message_formats.render(
                     "commands.reply_page_callback.access_denied"), show_alert=True)
             return
+        if getattr(callback, "organization_control", False) is True:
+            return await callback(update, context)
         owner = settings.organization_for_chat(update.effective_chat.id) if settings.organizations else None
+        if settings.organizations and settings.telegram.users and update.effective_chat.type == "private":
+            owners = settings.organizations_for_user(update.effective_user.id)
+            if len(owners) == 1:
+                owner = owners[0]
+            else:
+                owner = await context.application.bot_data["container"].sessions.organization_preference(
+                    update.effective_chat.id, update.effective_user.id)
+                if owner not in owners:
+                    from .organizations import organization_command
+                    if update.callback_query is not None:
+                        await update.callback_query.answer()
+                    await organization_command(update, context)
+                    return
         organization = settings.organizations.get(owner)
         namespace = (organization.conversation_namespace or owner) if organization else "telegram"
         with organization_scope(owner, namespace):
