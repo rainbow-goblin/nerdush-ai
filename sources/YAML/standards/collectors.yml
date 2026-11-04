@@ -720,6 +720,10 @@ sources:
             parser.
       linux_services:
         identity: host
+        refresh:
+          roles: [services]
+          columns: [name, data]
+          values: [data]
         operation: linux_services
         description: Existing read-only linux services operation; nested original
           response, with source observation evidence.
@@ -785,7 +789,7 @@ sources:
       linux_system:
         identity: host
         refresh:
-          roles: [hosts, cpu, inventory]
+          roles: [hosts, services, cpu, inventory]
           columns: [name, data]
           values: [data]
         operation: linux_system
@@ -1672,6 +1676,10 @@ sources:
             from: description
       junos_alarms:
         identity: host
+        refresh:
+          roles: [hosts, services]
+          columns: [name, data]
+          values: [data]
         operation: junos_alarms
         description: Existing read-only netconf alarms operation; nested original
           response, with source observation evidence.

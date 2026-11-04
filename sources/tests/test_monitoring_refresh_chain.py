@@ -132,10 +132,10 @@ async def public_problems(service):
 
 
 async def test_failed_and_stale_methods_are_followed_by_actual_fresh_source_read(settings):
-    linux = Backend(failed={'checkmk_agent'}, stale={'cpu'})
+    linux = Backend(failed={'checkmk_agent', 'services'}, stale={'cpu'})
     service, checkmk = wired(settings, linux=linux)
     result, acquisition = await public_problems(service)
-    assert {call[1] for call in linux.calls} == {'checkmk_agent', 'cpu', 'system'}
+    assert {call[1] for call in linux.calls} == {'checkmk_agent', 'cpu', 'services', 'system'}
     assert all(call[0] == 'node1.inventory.internal' and call[2]['expected_uuid'] == 'machine-uuid'
                for call in linux.calls)
     assert any(query.startswith('GET services') for query in checkmk.calls)
@@ -172,19 +172,19 @@ async def test_failed_and_stale_methods_are_followed_by_actual_fresh_source_read
     assert saved['rows'][0]['record']['data']['load_average']['1m'] == 0.0
     assert any(issue['code'] == 'source_failed' for attempt in saved['refresh_attempts']
                for issue in attempt.get('issues', []))
-    assert len(linux.calls) == 3
+    assert len(linux.calls) == 4
 
 
 async def test_no_failure_result_is_returned_before_all_declared_reads_complete(settings):
     entered, gate = asyncio.Event(), asyncio.Event()
-    linux = Backend(failed={'checkmk_agent', 'cpu', 'system'}, entered=entered, gate=gate)
+    linux = Backend(failed={'checkmk_agent', 'cpu', 'services', 'system'}, entered=entered, gate=gate)
     service, _ = wired(settings, linux=linux)
     task = asyncio.create_task(public_problems(service))
     await asyncio.wait_for(entered.wait(), timeout=5)
     assert not task.done()
     gate.set()
     result, acquisition = await task
-    assert {call[1] for call in linux.calls} == {'checkmk_agent', 'cpu', 'system'}
+    assert {call[1] for call in linux.calls} == {'checkmk_agent', 'cpu', 'services', 'system'}
     assert acquisition['refresh_summary']['without_current_context_rows'] == [0]
     assert 'refresh_current_evidence_result_ref' not in acquisition
     assert any(issue['code'] == 'fresh_measurement_unavailable' and issue['methods_exhausted']
@@ -198,7 +198,7 @@ async def test_source_switch_is_respected_and_skipped_methods_have_reasons(setti
     assert not linux.calls
     history = service.result(acquisition['refresh_evidence_result_ref'], scope='turn')
     skipped = [attempt for attempt in history['refresh_attempts'] if attempt.get('role') == 'direct_source_context']
-    assert {'linux_checkmk_agent', 'linux_cpu', 'linux_system'} <= {attempt['collection'] for attempt in skipped}
+    assert {'linux_checkmk_agent', 'linux_cpu', 'linux_services', 'linux_system'} <= {attempt['collection'] for attempt in skipped}
     assert all(any(issue['code'] == 'source_disabled' for issue in attempt['issues']) for attempt in skipped)
     assert acquisition['refresh_summary']['without_current_context_rows'] == [0]
 
@@ -208,9 +208,9 @@ async def test_netconf_reads_are_attempted_and_platform_mismatches_do_not_open_s
     service, _ = wired(settings, linux=linux, netconf=netconf, platform='junos')
     _, acquisition = await public_problems(service)
     assert not linux.calls
-    assert {call[1] for call in netconf.calls} == {'system', 'routing_engine'}
+    assert {call[1] for call in netconf.calls} == {'alarms', 'system', 'routing_engine'}
     current = service.result(acquisition['refresh_current_evidence_result_ref'], scope='turn')
-    assert {row['collection'] for row in current['rows']} == {'junos_routing_engine'}
+    assert {row['collection'] for row in current['rows']} == {'junos_alarms', 'junos_routing_engine'}
     assert acquisition['refresh_summary']['without_current_context_rows'] == []
 
 
@@ -219,7 +219,7 @@ async def test_shared_check_population_reuses_host_method_reads(settings):
     service, checkmk = wired(settings, linux=linux, count=70)
     checkmk.rows[1]['host_name'] = 'node1'
     _, acquisition = await public_problems(service)
-    assert len(linux.calls) == 3
+    assert len(linux.calls) == 4
     assert acquisition['refresh_summary']['direct_context_rows'] == list(range(70))
     assert len(service.graph.results) <= 5
 
@@ -237,7 +237,7 @@ async def test_unknown_plugin_uses_declared_agent_context_without_inventing_equi
     linux = Backend()
     service, checkmk = wired(settings, linux=linux, command='check_mk-custom_check')
     result, acquisition = await public_problems(service)
-    assert [call[1] for call in linux.calls] == ['checkmk_agent']
+    assert {call[1] for call in linux.calls} == {'checkmk_agent', 'services', 'system'}
     assert acquisition['refresh_summary']['checkmk_updated_rows'] == []
     assert result['rows'][0]['last_check'] == checkmk.rows[0]['last_check']
     current = service.result(acquisition['refresh_current_evidence_result_ref'], scope='turn')
@@ -251,7 +251,7 @@ async def test_native_collection_also_acquires_direct_context_and_snapshot_does_
         "columns:['host_name','description','perf_data','last_check']}) YIELD row "
         "RETURN row.host_name AS host,row.perf_data AS value", scope='turn')
     assert not response.get('error'), response.get('issues')
-    assert {call[1] for call in linux.calls} == {'checkmk_agent', 'cpu', 'system'}
+    assert {call[1] for call in linux.calls} == {'checkmk_agent', 'cpu', 'services', 'system'}
     assert any('refresh_current_evidence_result_ref' in item for item in response['source_dependencies'])
     linux.calls.clear()
     await service.query("CALL infrastructure.collection('services',{host:'node1',freshness:'snapshot',"
@@ -261,7 +261,7 @@ async def test_native_collection_also_acquires_direct_context_and_snapshot_does_
 
 async def test_metric_fleet_keeps_complete_inputs_and_constant_diagnostic_retention(settings):
     hosts = tuple('node' + str(index) for index in range(20))
-    linux = Backend(failed={'checkmk_agent'}, stale={'cpu'})
+    linux = Backend(failed={'checkmk_agent', 'services'}, stale={'cpu'})
     service, checkmk = wired(settings, linux=linux, hosts=hosts)
     for row in checkmk.rows:
         row['description'] = 'CPU load'
@@ -273,7 +273,7 @@ async def test_metric_fleet_keeps_complete_inputs_and_constant_diagnostic_retent
     assert len(result['rows']) == len(hosts)
     assert {row['host'] for row in result['rows']} == set(hosts)
     assert all(row['load1'] == 1.0 for row in result['rows']), 'preserve the native value and time'
-    assert len(linux.calls) == len(hosts) * 3
+    assert len(linux.calls) == len(hosts) * 4
     dependency = next(item for item in result['source_dependencies'] if 'refresh_current_evidence_result_ref' in item)
     current = service.result(dependency['refresh_current_evidence_result_ref'], scope='turn')
     assert len(current['rows']) == len(hosts)
@@ -326,7 +326,7 @@ async def test_native_filter_cannot_hide_stale_input_from_acquisition(settings):
     service, _ = wired(settings, linux=linux)
     response = await service._query_legacy('GET services\nHost: node1\nColumns: state\nFilter: state = 1', scope='turn')
     assert response['rows'] == []
-    assert {call[1] for call in linux.calls} == {'checkmk_agent', 'cpu', 'system'}
+    assert {call[1] for call in linux.calls} == {'checkmk_agent', 'cpu', 'services', 'system'}
     assert response['refresh_summary']['stale_checkmk_rows'] == [0]
     current = service.result(response['refresh_current_evidence_result_ref'], scope='turn')
     assert current['rows']
@@ -342,7 +342,7 @@ async def test_inventory_uses_its_own_cadence_and_all_declared_inventory_readers
     assert not any('refresh_summary' in item for item in response.get('source_dependencies', []))
     checkmk.rows[0]['last_check'] = datetime.now(UTC).timestamp() - 25 * 3600
     _, acquisition = await public_problems(service)
-    assert {call[1] for call in linux.calls} == {'checkmk_agent', 'cpu', 'hardware', 'memory', 'network', 'storage', 'system', 'zfs'}
+    assert {call[1] for call in linux.calls} == {'checkmk_agent', 'cpu', 'hardware', 'memory', 'network', 'services', 'storage', 'system', 'zfs'}
     assert acquisition['refresh_summary']['stale_checkmk_rows'] == [0]
     current = service.result(acquisition['refresh_current_evidence_result_ref'], scope='turn')
     assert all(row['check_rows'] == [0] for row in current['rows'])
