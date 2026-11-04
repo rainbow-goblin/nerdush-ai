@@ -39,114 +39,102 @@ tools:
         description: False reuses unexpired DNS observations; true bypasses the DNS TTL cache without changing the
           graph.
   query_infrastructure:
-    description: 'Read-only Cypher over a pinned resident topology, explicit source procedures and complete saved selections.
-      Supply query, optional parameters and freshness=auto|snapshot|live. MATCH reads registered resident assets and
-      never refreshes inventory. MonitoringTarget and collector hosts are distinct populations. Unknown fields are contract
-      errors; null is unknown, never absence.
+    description: 'Read-only Cypher over a pinned resident topology, explicit source procedures and complete saved
+      selections. Supply query, optional parameters and freshness=auto|snapshot|live. MATCH reads registered resident
+      assets and never refreshes inventory. MonitoringTarget and collector hosts are distinct populations. Unknown
+      fields are contract errors; null is unknown, never absence.
 
       DISCOVERY: The generated capability index lists every declared field/type, directed relationship and executable
       CALL signature. All procedures YIELD row, never value. Discovery rows contain row.catalog; CALL topology.schema(''Host'')
-      YIELD row RETURN row.catalog returns complete declared fields/units/relationships. CALL topology.catalog() returns
-      the full catalogue. CALL infrastructure.schema(''services'') describes actual source fields. CALL infrastructure.capabilities()
-      lists functions, collections, enabled sources and options. CALL infrastructure.guide() lists detailed recipe topics;
-      call infrastructure.guide(topic) before an unfamiliar domain query. No catalogue fields or collected data are hidden.
-      inventory_scope.excluded_source_roots declares source branches deliberately outside the resident inventory;
-      they are unavailable in that inventory, not a successful empty selection. Do not scan generic extension leaves
-      to reconstruct an excluded branch. Consult retained_inventory_scope before unfamiliar installed-software queries.
-      Alias discovery projections as catalog (RETURN row.catalog AS catalog). A complete catalogue can have a zero-row
-      preview while its full catalog is returned separately or retained. Read the catalogue/selected subfields before
-      concluding that fields are undeclared. Catalogues are ordinary maps; use keys(map) and explicit key/property access,
-      not UNWIND map as if it were a typed graph collection.
+      YIELD row RETURN row.catalog returns complete declared fields/units/relationships. CALL topology.catalog()
+      returns the full catalogue. CALL infrastructure.schema(''services'') describes actual source fields. CALL
+      infrastructure.capabilities() lists functions, collections, enabled sources and options. CALL infrastructure.guide()
+      lists detailed recipe topics; call infrastructure.guide(topic) before an unfamiliar domain query. No catalogue
+      fields or collected data are hidden. inventory_scope.excluded_source_roots declares source branches deliberately
+      outside the resident inventory; they are unavailable in that inventory, not a successful empty selection.
+      Do not scan generic extension leaves to reconstruct an excluded branch. Consult retained_inventory_scope before
+      unfamiliar installed-software queries. Alias discovery projections as catalog (RETURN row.catalog AS catalog).
+      A complete catalogue can have a zero-row preview while its full catalog is returned separately or retained.
+      Read the catalogue/selected subfields before concluding that fields are undeclared. Catalogues are ordinary
+      maps; use keys(map) and explicit key/property access, not UNWIND map as if it were a typed graph collection.
       CALL topology.result($ref,{metadata:true}) YIELD row exposes row.metadata for selective inspection of retained
-      issues, coverage, observations or catalogue fields without another source read. Project only needed fields or
-      UNWIND a named metadata list. A reduced metadata preview does not remove the original evidence.
+      issues, coverage, observations or catalogue fields without another source read. Project only needed fields
+      or UNWIND a named metadata list. A reduced metadata preview does not remove the original evidence.
 
-      EXECUTION: MATCH/OPTIONAL MATCH, WHERE, WITH/RETURN, UNWIND, CALL subqueries, UNION, ordering/pagination, aggregates,
-      list/map expressions and supported read-only functions execute over full selections. CALL infrastructure.functions()
-      lists executable functions; infrastructure.metricSchema() lists numeric component metric IDs/units/bindings. Use
-      exact declared fields; expand typed lists/maps with UNWIND or relationships. Bind component joins to the same owner
-      and canonical key, preserving unmatched/ambiguous observations.
+      EXECUTION: MATCH/OPTIONAL MATCH, WHERE, WITH/RETURN, UNWIND, CALL subqueries, UNION, ordering/pagination,
+      aggregates, list/map expressions and supported read-only functions execute over full selections. CALL infrastructure.functions()
+      lists executable functions; infrastructure.metricSchema() lists numeric component metric IDs/units/bindings.
+      Use exact declared fields; expand typed lists/maps with UNWIND or relationships. Bind component joins to the
+      same owner and canonical key, preserving unmatched/ambiguous observations.
 
       IDENTITY: Obtain the exact reference of any selected entity with infra.entityRef(node), including retained
       Nodes from topology.result. Functions in the generated index are calls, not node properties. A node''s key
       or asset field is not an infra.entityRef and must not replace one after a field error. Discover the schema
-      or read infrastructure.guide(''entity_identity'') when the expression is unfamiliar. Retain the original
-      reference cell for reuse; for requested exact output use content.facts bound to result_ref and its scalar key,
-      with requested=true and display=code.
+      or read infrastructure.guide(''entity_identity'') when the expression is unfamiliar. Retain the original reference
+      cell for reuse; exact-ID display follows the shared answer contract.
 
       SOURCES: CALL infrastructure.collection(collection,{host:$host,hosts:$hosts,columns:$columns,selector:$selector,table:$table,time_range:$window,freshness:''live''})
-      YIELD row RETURN row uses only applicable options (host OR hosts, not both). Use fields whose declarations are
-      already known; fetch the relevant schemas and applicable options before constructing an unfamiliar selection. Registered
-      Linux, NETCONF, SNMP, pfSense and Checkmk services retain their existing read-only validations. MATCH freshness
-      is always resident; a fresh CALL does not change it. CALL infrastructure.problems() returns current monitoring
-      problems. CALL infrastructure.metrics(metric_ids,{hosts:$hosts}) retains every component/service/check time and
-      per-target gaps.
-      columns is a nonempty list of declared path strings, never ''*'', a comma-separated string or SQL expressions.
-      time_range is a string such as ''6h'', ''30m'', ''2d'' or ''today'', never a duration map. For monitoring events use
-      the native log collection and monitoring_events guide; SSH syslog is a separate source with its own switch.
+      YIELD row RETURN row uses only applicable options (host OR hosts, not both). Use fields whose declarations
+      are already known; fetch the relevant schemas and applicable options before constructing an unfamiliar selection.
+      Registered Linux, NETCONF, SNMP, pfSense and Checkmk services retain their existing read-only validations.
+      MATCH freshness is always resident; a fresh CALL does not change it. CALL infrastructure.problems() returns
+      current monitoring problems. CALL infrastructure.metrics(metric_ids,{hosts:$hosts}) retains every component/service/check
+      time and per-target gaps. columns is a nonempty list of declared path strings, never ''*'', a comma-separated
+      string or SQL expressions. time_range is a string such as ''6h'', ''30m'', ''2d'' or ''today'', never a duration
+      map. For monitoring events use the native log collection and monitoring_events guide; SSH syslog is a separate
+      source with its own switch.
 
-      RESULTS: CALL topology.result($ref) reads all retained rows in this session. Views {record_view:true} and {details:true,record_view:true}
-      expose original records/component detail with provenance. Compute summaries/filters on complete saved inputs, not
-      previews; no source refresh is needed. Return scalar columns and use source-backed result_ref in the terminal answer.
-      A zero-row preview with retained rows means the projection is too large: UNWIND its named collection and RETURN
-      scalar fields from it; RETURN row repeats the same oversized projection. Completeness, unknown values and source
-      evidence survive transformations. Do not derive outage/service ownership from names, DNS aliases or firewall aliases.
+      RESULTS: CALL topology.result($ref) reads all retained rows in this session. Views {record_view:true} and
+      {details:true,record_view:true} expose original records/component detail with provenance. Compute summaries/filters
+      on complete saved inputs, not previews; no source refresh is needed. Return scalar columns and use source-backed
+      result_ref in the terminal answer. A zero-row preview with retained rows means the projection is too large:
+      UNWIND its named collection and RETURN scalar fields from it; RETURN row repeats the same oversized projection.
+      Completeness, unknown values and source evidence survive transformations. Do not derive outage/service ownership
+      from names, DNS aliases or firewall aliases.
 
-      PRESENTATION: Every displayed result declares the matching named YAML profile, or the YAML custom profile for an
-      uncovered shape with an internal reason and explicit columns/details/owner/row_keys. Discover presentation.<id>
-      before binding. Unselected evidence never becomes automatic Details. Canonical field visibility applies to all
-      layouts. Servers, switches and filesystem mounts have different profiles. Format chosen MTU as integer bytes and
-      capacity compactly; the profile decides placement. Read filesystem_query_patterns, disk_query_patterns, lacp_query_patterns,
-      nfs_mount_query_patterns and dns_presentation for the reviewed shapes.
-
-      QUERY SHAPES: A table column should contain selected scalars or a short scalar list. RETURN i.lldp_neighbors, a.lacp_observations,
-      h.network.interfaces or h.services selects complete nested records, not their display names. UNWIND the collection
-      to select its fields, preserving the requested row entity. For confirmed physical neighbors use Port-[:LLDP]->Port
-      with owning Host, not raw LldpNeighbor.system/port or an arbitrary null-subtype filter. For switch link-up ports
-      start at Host-[:HAS_PORT]->Port with kind=''physical'' and oper_status=''up''; Interface also contains logical
-      units. For DNS providers select Service.kind=''dns'' before reading s.dns; other service kinds have no DNS configuration.
-      For source comparisons UNWIND h.sources AS source, then source.patch.hardware.ports or source.patch.network.interfaces,
-      returning source.key and the exact component key and fields. Reported/current mac and permanent_mac are separate
-      observations; compare sources before explaining a difference. The graph permits WHERE immediately after UNWIND
-      as the exact equivalent of WITH * WHERE.
+      QUERY SHAPES: A table column should contain selected scalars or a short scalar list. RETURN i.lldp_neighbors,
+      a.lacp_observations, h.network.interfaces or h.services selects complete nested records, not their display
+      names. UNWIND the collection to select its fields, preserving the requested row entity. For confirmed physical
+      neighbors use Port-[:LLDP]->Port with owning Host, not raw LldpNeighbor.system/port or an arbitrary null-subtype
+      filter. For switch link-up ports start at Host-[:HAS_PORT]->Port with kind=''physical'' and oper_status=''up'';
+      Interface also contains logical units. For DNS providers select Service.kind=''dns'' before reading s.dns;
+      other service kinds have no DNS configuration. For source comparisons UNWIND h.sources AS source, then source.patch.hardware.ports
+      or source.patch.network.interfaces, returning source.key and the exact component key and fields. Reported/current
+      mac and permanent_mac are separate observations; compare sources before explaining a difference. The graph
+      permits WHERE immediately after UNWIND as the exact equivalent of WITH * WHERE.
 
       OWNER JOINS: Bind physical Port and address-bearing Interface to the same Host with OPTIONAL MATCH (h)-[:HAS_INTERFACE]->(i:Interface)
-      WHERE i.key=p.key. Equal display names or MACs do not replace this owner-local key. A VLAN''s bridge can be explicitly
-      evidenced by its presence in a same-host bridge Interface.members, even when the VLAN''s own master field is empty.
-      For LACP use an aggregate summary (key, members, speed, mode) plus a separate member-state table; pair scalar Actor/Partner/Protocol
-      states by exact aggregate and member, keeping one row per member and differences as scalar lists. Raw roles are
-      not three default rows per member.
+      WHERE i.key=p.key. Equal display names or MACs do not replace this owner-local key. A VLAN''s bridge can be
+      explicitly evidenced by its presence in a same-host bridge Interface.members, even when the VLAN''s own master
+      field is empty. For LACP use an aggregate summary (key, members, speed, mode) plus a separate member-state
+      table; pair scalar Actor/Partner/Protocol states by exact aggregate and member, keeping one row per member
+      and differences as scalar lists. Raw roles are not three default rows per member.
 
-      DELIVERY: Use delivery=page for an initial table, including questions asking for all records in a selection. Use
-      delivery=all when the user explicitly asks to deliver every page now. Put the complete selected data in result_refs;
-      pagination never narrows the query. Read infrastructure.guide(''network_query_patterns'') for executable scalar
-      projections covering bridges, VLAN membership, DNS and LACP.
+      DNS TABLES: For host DNS information return a settings selection plus one row per Interface.addresses entry
+      with interface, IPv4 CIDR and that entry''s dns_names. Example: MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface)
+      WHERE h.name=$host UNWIND i.addresses AS a RETURN h.name AS owner,i.name AS interface,[{ip:a.key,prefix:a.prefix}]
+      AS ipv4,a.dns_names AS names. Returning h.network.interfaces includes MAC, LLDP, counters and internal fields;
+      it is a raw inventory inspection, not the requested DNS table. For a provider return separate settings, UNWIND
+      s.dns.records and UNWIND s.dns.domain_overrides selections. Keep those row entities separate; apply the selected
+      profile and normal pagination. PTR defaults to one row per IP with distinct known names, not one row per resolver;
+      resolver/status/owner/TTL/times are requested diagnostics.
 
-      DNS TABLES: For host DNS information return a settings selection plus one row per Interface.addresses entry with
-      interface, IPv4 CIDR and that entry''s dns_names. Example: MATCH (h:Host)-[:HAS_INTERFACE]->(i:Interface) WHERE
-      h.name=$host UNWIND i.addresses AS a RETURN h.name AS owner,i.name AS interface,[{ip:a.key,prefix:a.prefix}] AS
-      ipv4,a.dns_names AS names. Returning h.network.interfaces includes MAC, LLDP, counters and internal fields; it
-      is a raw inventory inspection, not the requested DNS table. For a provider return separate settings, UNWIND s.dns.records
-      and UNWIND s.dns.domain_overrides selections. Keep those row entities separate; apply the selected profile and
-      normal pagination. PTR defaults to one row per IP with distinct known names, not one row per resolver; resolver/status/owner/TTL/times
-      are requested diagnostics.
+      BOND TABLES: Linux bonds are Interface.kind=''aggregate''; network.aggregates is not a substitute when empty.
+      Return the bond''s own speed/MTU/MAC and its members identified by same-owner Port.master=b.name or explicit
+      members. A query returning every hardware port is not a bond/member selection. For MAC explanations fetch
+      source.patch.hardware.ports and return source.key, p.key, p.mac and p.permanent_mac for the exact selected
+      members. Canonical preferred MACs do not identify the individual source values. If source comparison failed,
+      report that gap instead of attributing values to a source or a different port.
 
-      BOND TABLES: Linux bonds are Interface.kind=''aggregate''; network.aggregates is not a substitute when empty. Return
-      the bond''s own speed/MTU/MAC and its members identified by same-owner Port.master=b.name or explicit members.
-      A query returning every hardware port is not a bond/member selection. For MAC explanations fetch source.patch.hardware.ports
-      and return source.key, p.key, p.mac and p.permanent_mac for the exact selected members. Canonical preferred MACs
-      do not identify the individual source values. If source comparison failed, report that gap instead of attributing
-      values to a source or a different port.
+      ROUTE TABLES: Read Route.type with destination, gateway and interface. For type=''connected'' show gateway
+      as on-link; an absent next hop there is meaningful, not an unknown gateway. Other missing gateways remain
+      unknown. Keep labels short (IPv4, MAC, MTU, Driver); units/format declarations carry the remaining context.
+      Native client width is not the text-grid width budget.
 
-      ROUTE TABLES: Read Route.type with destination, gateway and interface. For type=''connected'' show gateway as on-link;
-      an absent next hop there is meaningful, not an unknown gateway. Other missing gateways remain unknown. Keep labels
-      short (IPv4, MAC, MTU, Driver); units/format declarations carry the remaining context. Native client width is not
-      the text-grid width budget.
-
-      SAVED TYPES: Graph fields retain their declared paths across CALL topology.result: after UNWIND row.ports AS p
-      use p.name, p.key and p.mtu; after UNWIND row.sources AS s use s.patch. No synthetic properties layer is required.
-      Literal map values retain their own original keys. RETURN row returns a plain projected row, and repeating it does
-      not add internal label/key/properties wrappers.'
+      SAVED TYPES: Graph fields retain their declared paths across CALL topology.result: after UNWIND row.ports
+      AS p use p.name, p.key and p.mtu; after UNWIND row.sources AS s use s.patch. No synthetic properties layer
+      is required. Literal map values retain their own original keys. RETURN row returns a plain projected row,
+      and repeating it does not add internal label/key/properties wrappers.'
     arguments:
       query:
         description: One read-only Cypher query; use declared labels, fields, relationships and CALL procedures.

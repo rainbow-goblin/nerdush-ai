@@ -4,6 +4,8 @@ import asyncio
 import json
 import time
 from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -30,9 +32,11 @@ def reference(text="catalogue and overview " * 300):
     return ReferenceContext(text, digest("catalogue"), digest(text), 256)
 
 
-async def ask(model, manager, context, question="Question", *, tool_loop=False, tenant="tenant"):
+async def ask(model, manager, context, question="Question", *, tool_loop=False, tenant="tenant",
+              system_message=None):
     """Mirror E0's reference scope without sharing personal history with the base."""
-    messages = [SystemMessage(content="Execution policy"), context.message(), HumanMessage(content=question)]
+    messages = [system_message if system_message is not None else SystemMessage(content="Execution policy"),
+                context.message(), HumanMessage(content=question)]
     with response_continuation_scope(enabled=True), reference_context_scope(context, manager, tenant):
         await prepare_reference_base(model)
         result = await _invoke(model.bind(tools=TOOLS), messages, 1)
@@ -40,6 +44,52 @@ async def ask(model, manager, context, question="Question", *, tool_loop=False, 
             _append(messages, result)
             result = await _invoke(model.bind(tools=TOOLS), messages, 2)
     return result
+
+
+@pytest.mark.asyncio
+async def test_shipped_prompt_keeps_static_prefix_and_reference_base_across_subjects(monkeypatch):
+    """Exercise configured prompt layers, production cache marker and native SDK bytes."""
+    from nerdush.agent.service import AgentService
+    from nerdush.config import load_settings
+
+    monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "test-token")
+    settings = load_settings(Path(__file__).parents[1] / "config.yml")
+    persona = settings.agent.persona
+    prompt = persona.execution_prompt(settings.llm.defaults.execution_levels["E0"].system_prompt,
+                                      persona.resolve({}))
+    registry = _registry()
+    service = SimpleNamespace(models=registry, settings=settings.agent, system_prompt=prompt,
+                              model_tools=[], enabled_collector_sources=frozenset())
+    candidate = SimpleNamespace(model_name="test", connection_name="test")
+    captured = []
+
+    async def handle(request):
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json=_reply(len(captured), final=True))
+
+    context = reference()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        model = registry.chat("test", options={"http_async_client": client})
+        manager = ResponseBaseRepository(None, settings.agent.reference_context)
+        prefixes = []
+        questions = ["Translate this sentence.", "Show physical network adapters.", "Explain the saved NFS selection."]
+        for question in questions:
+            prefix = AgentService._static_system_message(service, candidate, system_prompt=prompt)
+            prefixes.append(prefix)
+            await ask(model, manager, context, question, system_message=prefix)
+    assert all(prefix.content == prefixes[0].content for prefix in prefixes)
+    assert prefixes[0].content[0]["prompt_cache_breakpoint"] == {"mode": "explicit"}
+    assert len(captured) == 4  # One base creation, then one request per question.
+    assert "instructions" in captured[0] and not captured[0].get("tools")
+    assert all(body["previous_response_id"] == "resp_test_1" for body in captured[1:])
+    assert all(body["tools"] == captured[1]["tools"] for body in captured[1:])
+    for index, body in enumerate(captured[1:]):
+        assert context.content not in json.dumps(body)
+        assert questions[index] in json.dumps(body)
+        assert all(question not in json.dumps(body) for question in questions if question != questions[index])
+    system_items = [[item for item in body["input"] if item.get("role") in {"system", "developer"}]
+                    for body in captured[1:]]
+    assert system_items[0] and all(items == system_items[0] for items in system_items)
 
 
 @pytest.mark.asyncio
