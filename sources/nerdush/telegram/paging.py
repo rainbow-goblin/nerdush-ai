@@ -646,6 +646,8 @@ class PendingReply:
 
     def selection_delivery(self) -> dict:
         """Expose the committed delivery cursor; interpretation stays with the model."""
+        if not self.result_refs or not self.tabular:
+            return {}
         return {'result_refs': list(self.result_refs), 'shown': self.shown,
                 'total': self.total, 'remaining': self.remaining, 'page_size': self.page_rows}
 

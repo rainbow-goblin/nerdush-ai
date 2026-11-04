@@ -533,7 +533,7 @@ class InterfaceStandard:
         assessments = observations.get("assessments", {}) if isinstance(observations, dict) else {}
         by_evidence = assessments.get("by_evidence", {})
         from nerdush.observations.lineage import selected_evidence
-        selected = selected_evidence(observations, len(rows))
+        selected = selected_evidence(observations, len(rows), rows=rows)
         selected_assessments = {reference: by_evidence[reference] for reference in selected
                                 if reference in by_evidence and isinstance(by_evidence[reference], dict)}
         states = {item.get('freshness', 'unknown') for item in selected_assessments.values()}

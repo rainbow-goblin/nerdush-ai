@@ -5,11 +5,11 @@ from __future__ import annotations
 import json
 from collections import Counter
 from nerdush.observations.adapters import resolve_origin
-from nerdush.observations.lineage import inherited_evidence
+from nerdush.observations.lineage import row_evidence
 from nerdush.presentation.records import projected_semantics, record_view
 
 
-def selection_facts(result: dict) -> dict:
+def selection_facts(result: dict, *, _prefix='') -> dict:
     """Count raw scalar values; missing values never establish absence or equality."""
     rows = result.get("rows", [])
     keys = list(dict.fromkeys(key for row in rows for key in row))
@@ -41,12 +41,13 @@ def selection_facts(result: dict) -> dict:
     freshness = Counter()
     for index in range(len(rows)):
         statuses = {resolve_origin(groups, reference).freshness()[0]
-                    for reference in inherited_evidence(contract, index, "") if reference in groups}
+                    for reference in row_evidence(contract, index, rows[index], prefix=_prefix) if reference in groups}
         freshness[next(iter(statuses)) if len(statuses) == 1 else "mixed" if statuses else "unknown"] += 1
     facts["observation_rows"] = {status: freshness[status] for status in ("fresh", "stale", "mixed", "unknown")}
     view, path = record_view(rows, result.get("column_semantics", {}))
     if path:
-        facts["records"] = selection_facts({**result, "rows": view, "column_semantics": projected_semantics(result)})
+        facts["records"] = selection_facts({**result, "rows": view, "column_semantics": projected_semantics(result)},
+                                           _prefix=_prefix + path + '.')
     return facts
 
 

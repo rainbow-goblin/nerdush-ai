@@ -59,3 +59,6 @@ async def test_confirmed_recovery_leaves_problem_rows_and_remains_in_refresh_evi
     result = await refresh_problems(service, original, scope='turn')
     assert result['rows'] == [] and result['counts'] == {'services': 0, 'hosts': 0}
     assert history and result['refresh_attempts']
+    proof = result['observations']['default_evidence_ids']
+    assert proof and all(resolve_origin(result['observations']['groups'], ref).freshness()[0] == 'fresh'
+                         for ref in proof)

@@ -1036,7 +1036,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                                     progress_callback=activity.publish,
                                     request_origin={
                                         "channel": "telegram",
-                                        "previous_delivery": previous_delivery,
+                                        **({'previous_delivery': previous_delivery} if previous_delivery else {}),
                                         "chat_id": update.effective_chat.id,
                                         "user_id": update.effective_user.id,
                                         "message_id": getattr(
@@ -1055,7 +1055,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                                 progress_callback=activity.publish,
                                 request_origin={
                                     "channel": "telegram",
-                                    "previous_delivery": previous_delivery,
+                                    **({'previous_delivery': previous_delivery} if previous_delivery else {}),
                                     "chat_id": update.effective_chat.id,
                                     "user_id": update.effective_user.id,
                                     "message_id": getattr(

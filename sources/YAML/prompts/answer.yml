@@ -24,7 +24,7 @@ prompt:
   - heading: Layout precedence for displayed infrastructure results
     numbered:
     - Respect canonical field_policies with hidden placement for tables and facts, including requested exceptions.
-      Never display PCI addresses/class/IDs or a GPU map key relabeled Device. An explicitly requested exact entity
+      Keep GPU class/internal IDs and map keys hidden. PCI addresses follow on_request placement and stay out of ordinary overviews. An explicitly requested exact entity
       reference follows the ID rule above; it does not expose other hidden fields.
     - Within allowed fields, preserve explicit requested fields and fixed-column requirements. requested_fields
       overrides profile context defaults. Comparison or details alone does not require preserve_columns=true or

@@ -37,6 +37,25 @@ def test_cache_retention_does_not_establish_source_freshness():
     assert origin.freshness(now + timedelta(seconds=60)) == ("stale", 660)
 
 
+def test_per_cell_refresh_keeps_unoverridden_columns_in_freshness_counts():
+    from nerdush.observations.facts import selection_facts
+    from nerdush.observations.lineage import selected_evidence
+    now = datetime.now(UTC)
+    groups = {key: Origin(key, 'livestatus', now.isoformat(),
+                         source_observed_at=(now - timedelta(seconds=age)).isoformat(),
+                         freshness_max_age_seconds=300).as_dict()
+              for key, age in [('old', 600), ('new', 10)]}
+    contract = {'groups': groups, 'default_evidence_ids': ['old'],
+                'row_overrides': {'0': {'cells': {'state': {'evidence_ids': ['new']}}}}}
+    result = {'rows': [{'name': 'alpha', 'state': 0}], 'observations': contract}
+    assert selected_evidence(contract, 1, rows=result['rows']) == {'old', 'new'}
+    assert selection_facts(result)['observation_rows']['mixed'] == 1
+    contract['row_overrides']['0']['cells']['name'] = {'evidence_ids': ['new']}
+    assert selected_evidence(contract, 1, rows=result['rows']) == {'new'}
+    assert selection_facts(result)['observation_rows']['fresh'] == 1
+    assert 'old' in contract['groups']
+
+
 def test_snapshot_publish_time_is_not_inventory_observation_time():
     result = normalize_result(
         {

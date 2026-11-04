@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 
 from nerdush.agent.progress import progress_operation
 from nerdush.observations.adapters import compose_observations, normalize_result
+from nerdush.observations.lineage import inherited_evidence
 from .results import cell_freshness
 
 
@@ -116,7 +117,15 @@ async def refresh_problems(service, result, *, scope):
                'source_attempts': list(dict.fromkeys(sources)), 'refresh_attempts': attempts}
     if replacements:
         updated['refresh_previous_result_ref'] = service.graph.retain_report(original, scope=scope)['result_ref']
-    return compose_observations(updated, inputs, lineage)
+    composed = compose_observations(updated, inputs, lineage)
+    if replacements and not rows:
+        # An empty problem selection is justified by the new recovery checks,
+        # not by an old parent read without a measurement timestamp.
+        proof = list(dict.fromkeys(reference for _, source, position, _ in replacements.values()
+                     for reference in inherited_evidence(inputs[source]['observations'], position, 'last_check')))
+        composed['observations']['default_evidence_ids'] = proof
+        composed['observations']['selection']['evidence_ids'] = proof
+    return composed
 
 
 async def read_problems(repository, *, severity, actionable, host):

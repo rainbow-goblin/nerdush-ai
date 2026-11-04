@@ -59,13 +59,25 @@ def inherited_evidence(contract, row_index, path):
         "evidence_ids", contract.get("default_evidence_ids", [])))
 
 
-def selected_evidence(contract, row_count):
+def row_evidence(contract, row_index, row=None, *, prefix=''):
+    """Account for every returned column, including its inherited row default."""
+    if row:
+        return list(dict.fromkeys(reference for key in row
+                    for reference in inherited_evidence(contract, row_index, prefix + key)))
+    override = contract.get('row_overrides', {}).get(str(row_index), {})
+    return list(dict.fromkeys([
+        *override.get('evidence_ids', contract.get('default_evidence_ids', [])),
+        *inherited_evidence(contract, row_index, ''),
+    ]))
+
+
+def selected_evidence(contract, row_count, *, rows=None):
     """Assess selected values, not their unobserved collector parent records."""
     references = {reference for index in range(row_count)
-                  for reference in inherited_evidence(contract, index, "")}
+                  for reference in row_evidence(contract, index, rows[index] if rows is not None else None)}
     references.update(contract.get("selection", {}).get("evidence_ids", []))
     references.update(key for key, value in contract.get("groups", {}).items()
                       if value.get("availability") == "source_failed")
-    if not row_count:
+    if not row_count and not contract.get('selection', {}).get('evidence_ids'):
         references.update(contract.get("default_evidence_ids", []))
     return references

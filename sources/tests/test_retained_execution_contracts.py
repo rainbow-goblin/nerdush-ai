@@ -37,8 +37,9 @@ def test_advertised_short_result_handles_are_exact_and_scope_isolated(environmen
     with pytest.raises(QueryError):
         graph.result(report['result_ref'][:-1], scope='handles')
     graph.begin_scope('follow-up', inherited={handle: retained}, primary_refs=[handle])
-    assert graph.result(handle, scope='follow-up') == retained
-    assert graph.result(report['result_ref'], scope='follow-up') == retained
+    reused = {**retained, 'selection_reuse': {'kind': 'session'}}
+    assert graph.result(handle, scope='follow-up') == reused
+    assert graph.result(report['result_ref'], scope='follow-up') == reused
 
 
 def test_compact_discovery_preserves_meaning_and_separate_namespaces(profile_runtime):

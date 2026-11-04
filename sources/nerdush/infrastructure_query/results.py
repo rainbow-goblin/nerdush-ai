@@ -108,6 +108,13 @@ def merge_sources(inputs: list[dict], identities: dict[tuple[int, int], object],
                 if previous is None and value is not None:
                     set_path(rows[index], path, value)
                     origins[index][path] = (source_index, row_index)
+                elif value is not None and previous == value:
+                    # A successful new measurement may report the same value.
+                    # Equality must not pin its lineage to an old cached read.
+                    old_source, old_row = origins[index][path]
+                    if (cell_freshness(source, row_index, path) == 'fresh'
+                            and cell_freshness(inputs[old_source], old_row, path) in {'stale', 'unknown'}):
+                        origins[index][path] = (source_index, row_index)
                 elif previous is not None and value is not None and previous != value:
                     old_source, old_row = origins[index][path]
                     old_freshness = cell_freshness(inputs[old_source], old_row, path)

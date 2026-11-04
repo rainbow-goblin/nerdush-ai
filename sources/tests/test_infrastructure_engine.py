@@ -234,20 +234,23 @@ async def test_targeted_remote_fills_nested_gap_before_calculation(settings):
     assert remote.calls[0][1]['freshness'] == 'live'
 
 
-async def test_auto_refresh_bypasses_backend_cache_for_stale_measurement(settings):
+@pytest.mark.parametrize('value', [512, 2048])
+async def test_auto_refresh_bypasses_backend_cache_for_stale_measurement(settings, value):
     class FreshRemote(Remote):
         async def read(self, *args, **kwargs):
             result = await super().read(*args, **kwargs)
             result['source_observed_at'] = datetime.now(UTC).isoformat()
             return result
-    remote = FreshRemote(2048)
+    remote = FreshRemote(value)
     service = engine(settings, [Host('node1', 'asset:node1', {'ram': 512})],
                      priority=('cache', 'ssh'), adapters=(remote,))
     service.adapters['cache'] = Captured()
     result = await service._query_legacy(
         'GET hosts\nHost: node1\nColumns: hardware.ram', scope='turn')
     assert remote.calls[0][1]['freshness'] == 'live'
-    assert result['rows'][0]['hardware.ram'] == 2048
+    assert result['rows'][0]['hardware.ram'] == value
+    from nerdush.infrastructure_query.results import cell_freshness
+    assert cell_freshness(service.result(result['result_ref'], scope='turn'), 0, 'hardware.ram') == 'fresh'
 
 
 @pytest.mark.asyncio

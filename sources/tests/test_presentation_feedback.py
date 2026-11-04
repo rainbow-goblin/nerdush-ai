@@ -67,26 +67,29 @@ def test_custom_layout_has_no_implicit_details_and_uses_canonical_visibility(run
     draft, ref = custom(agent, graph, rows, ["nic", "speed", "admin", "pci", "seen"],
                         ["driver"], metadata=metadata, requested=["pci"])
     answer = render(agent, graph, draft)
-    assert answer.tables[0].headers == ("nic", "speed")
+    assert answer.tables[0].headers == ("nic", "speed", "pci")
     assert answer.tables[0].detail_headers == ("driver",)
-    assert "0000:3e" not in answer and "2026-10-26" not in answer and "ignored" not in answer
+    assert "0000:3e" in answer and "2026-10-26" not in answer and "ignored" not in answer
     draft.presentation.result_profiles[ref].requested_fields = ["admin", "seen", "pci"]
     answer = render(agent, graph, draft)
-    assert answer.tables[0].headers == ("nic", "speed", "admin", "seen")
-    assert "0000:3e" not in answer
+    assert answer.tables[0].headers == ("nic", "speed", "admin", "pci", "seen")
+    assert "0000:3e" in answer
     assert graph.result(ref, scope="profiles")["rows"] == rows
     draft.presentation.result_profiles[ref].reason = ""
     with pytest.raises(QueryError, match="custom_profile_requires_reason"):
         render(agent, graph, draft)
 
 
-def test_hidden_named_field_cannot_be_enabled_even_without_metadata(runtime):
+def test_pci_requires_explicit_interest_while_internal_ids_remain_hidden(runtime):
     agent, _, _, graph = runtime
-    draft, _ = draft_for(agent, graph, [{"gpu": "A100", "slot": "0000:02:00.0"}],
-        "physical_gpus", {"F0401": "gpu", "F0402": "slot"}, requested=["F0402"])
+    draft, ref = draft_for(agent, graph, [{"gpu": "A100", "slot": "0000:02:00.0", 'device_id': 'internal-id'}],
+        "physical_gpus", {"F0401": "gpu", "F0402": "slot", 'F0403': 'device_id'}, requested=["F0402", 'F0403'])
     answer = render(agent, graph, draft)
-    assert answer.tables[0].headers == ("GPU",)
-    assert not answer.tables[0].detail_headers and "0000:02" not in answer
+    assert answer.tables[0].headers == ("GPU", 'PCI')
+    assert not answer.tables[0].detail_headers and "0000:02" in answer and 'internal-id' not in answer
+    draft.presentation.result_profiles[ref].requested_fields = []
+    answer = render(agent, graph, draft)
+    assert answer.tables[0].headers == ('GPU',) and '0000:02' not in answer
 
 
 def test_standalone_metadata_facts_require_explicit_interest_even_in_diagnosis(runtime):
@@ -103,7 +106,7 @@ def test_standalone_metadata_facts_require_explicit_interest_even_in_diagnosis(r
     assert "2026-10-26" not in render(agent, graph, draft)
     draft.content.facts[0].requested = True
     answer = render(agent, graph, draft)
-    assert "2026-10-26" in answer and "0000:02" not in answer
+    assert "2026-10-26" in answer and "0000:02" in answer
 
 
 def test_declared_aliases_deduplicate_only_equal_values_within_the_same_rows(runtime):
