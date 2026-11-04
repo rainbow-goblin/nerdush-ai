@@ -1,8 +1,12 @@
 # Shared prompt coherence review
 
-Status: proposed branch change against 1.1.63 (`8345ab0`), incorporating the
-prompt review originally prepared against 1.1.62 (`72c79f3`). No release, deployment,
-restart or live-model acceptance is implied.
+Status: implemented in PR #152, merged into `main` as
+`dce81788f1e8610499d42b044c87513fce84c778` on 2026-11-04, on the 1.1.63
+baseline (`8345ab0`). The earlier review was prepared against 1.1.62 (`72c79f3`).
+The tested PR head passed compilation, Ruff and 2,860 tests (5 skipped).
+These are protocol/regression checks; improved model reasoning and actual
+provider cache-hit percentages were not measured by that CI run.
+
 
 ## Objective
 

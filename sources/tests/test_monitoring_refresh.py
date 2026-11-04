@@ -28,6 +28,8 @@ def scenario(*, checked, state=2, issues=()):
         history.append(deepcopy(value))
         return {'result_ref': 'refresh-observations' if 'refresh_attempts' in value else 'original-problem-observations'}
     service = SimpleNamespace(graph=SimpleNamespace(observation_policy=policy, retain_report=retain),
+                              repository=SimpleNamespace(reader=SimpleNamespace(catalogue=SimpleNamespace(components={}))),
+                              priority=(), adapters={},
                               _query_legacy=AsyncMock(return_value=fresh))
     return service, original, history
 
@@ -48,12 +50,12 @@ async def test_stale_problem_uses_new_measurement_from_shared_live_plan():
 
 
 async def test_unchanged_old_measurement_keeps_time_and_reports_failed_refresh():
-    service, original, _ = scenario(checked=datetime.now(UTC).timestamp() - 600,
+    service, original, history = scenario(checked=datetime.now(UTC).timestamp() - 600,
         issues=[{'source': 'ssh', 'code': 'source_disabled', 'message': 'Disabled by configuration'}])
     result = await refresh_problems(service, original, scope='turn')
     assert service._query_legacy.await_count == 1 and result['rows'] == original['rows']
     assert any(issue['code'] == 'fresh_measurement_unavailable' for issue in result['issues'])
-    assert any(issue['code'] == 'source_disabled' for issue in result['issues'])
+    assert any(issue['code'] == 'source_disabled' for issue in history[0]['refresh_attempts'][0]['issues'])
 
 
 async def test_confirmed_recovery_leaves_problem_rows_and_remains_in_refresh_evidence():

@@ -243,6 +243,9 @@ class LiveAdapter:
         observed = self.capability["observation_fields"].get(path)
         if observed and observed in descriptor and observed not in requested:
             requested.append(observed)
+        for field in self.capability.get('refresh_fields', {}).get(path, []):
+            if field in descriptor and field not in requested:
+                requested.append(field)
         for identity_field in self.capability.get("identity", {}).get(path, {}).values():
             if identity_field in descriptor and identity_field not in requested:
                 requested.append(identity_field)
@@ -263,8 +266,10 @@ class LiveAdapter:
                           f"Filter: {binding['field']} <= {math.floor(end.timestamp())}"])
         if identities is not None:
             identity_field = self.capability.get("identity", {}).get(path, {}).get("name")
-            names = list(dict.fromkeys(str(item.get("name") or item.get("canonical_name"))
-                                       for item in identities if item.get("name") or item.get("canonical_name")))
+            names = list(dict.fromkeys(str((item.get('locators') or {}).get('checkmk_host')
+                                           or item.get("name") or item.get("canonical_name"))
+                                       for item in identities if (item.get('locators') or {}).get('checkmk_host')
+                                       or item.get("name") or item.get("canonical_name")))
             if not identity_field:
                 raise QueryError("source_has_no_target_identity_binding")
             if not names:

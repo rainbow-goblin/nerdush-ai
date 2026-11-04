@@ -61,6 +61,15 @@ class FixedCollectorAdapter:
             for alias in spec.get("aliases", [])
         }
         for spec in self.collections.values():
+            refresh = spec.get('refresh')
+            if refresh is not None:
+                if (not isinstance(refresh, dict) or set(refresh) != {'roles', 'columns', 'values'}
+                        or any(not isinstance(refresh[key], list) or not refresh[key]
+                               or any(not isinstance(value, str) for value in refresh[key])
+                               for key in refresh)
+                        or set(refresh['columns']) - set(spec['fields'])
+                        or set(refresh['values']) - set(refresh['columns'])):
+                    raise ValueError('invalid_collector_refresh_binding')
             for binding in spec["fields"].values():
                 operation = binding.get("operation", spec.get("operation"))
                 if operation and operation not in self.operations:
@@ -82,6 +91,16 @@ class FixedCollectorAdapter:
             self._installed(binding.get("operation", spec.get("operation")))
             for binding in spec["fields"].values()
         ))
+
+    def refresh_plans(self, roles: set[str]) -> list[dict]:
+        """Expose declared source capabilities without interpreting check prose."""
+        return [{'source': self.name, 'collection': name, **spec['refresh'],
+                 'available': self.supports(name) and all(
+                     'identity' in (binding := spec['fields'][column])
+                     or self._installed(binding.get('operation', spec.get('operation')))
+                     for column in spec['refresh']['values'])}
+                for name, spec in self.collections.items()
+                if roles.intersection(spec.get('refresh', {}).get('roles', []))]
 
     async def describe(self, collection: str) -> dict:
         """Return the logical field catalogue for executable bindings only."""

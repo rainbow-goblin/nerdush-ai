@@ -134,6 +134,7 @@ model_delivery:
   encoding: json
   observation_delivery: reference
   observation_reference_instruction: Full observation groups and cell lineage remain in this result. Use topology.result with metadata=true and project the needed observation fields; these references do not indicate missing measurements.
+  acquisition_reference_instruction: Complete method attempts and failure reasons remain in this result metadata. Use topology.result with metadata=true when diagnostics are needed; refresh_summary and current-evidence references remain available directly.
   fields:
   - schema
   - result_ref

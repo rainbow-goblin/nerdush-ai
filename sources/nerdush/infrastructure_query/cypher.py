@@ -24,6 +24,7 @@ from nerdush.topology2.query_results import restore, row_schema
 from nerdush.topology2.repository import Topology2Unavailable
 
 from .adapters import nested_row
+from .monitoring import REFRESH_METADATA, refresh_dependencies
 from .planning import Request
 from .procedures import PROCEDURES, ROW, outputs
 from .procedures import document as procedure_document
@@ -608,10 +609,20 @@ class CypherRequest:
                     for generation in ([entry["generation"]] if entry.get("generation") else entry.get("generations", []))}
 
         result["source_dependencies"] = [
-            {**{key: deepcopy(item[key]) for key in ("source", "generation", "collected_at", "observed_at", "static_cache")
+            {**{key: deepcopy(item[key]) for key in ("source", "generation", "collected_at", "observed_at", "static_cache",
+                                                    *REFRESH_METADATA)
                 if key in item}, "result_ref": item.get("result_ref", item.get("source_result_ref")),
              **({"generations": sorted(input_generations(item))} if len(input_generations(item)) > 1 else {})}
             for item in self.inputs]
+        for item in self.inputs:
+            for dependency in refresh_dependencies(item):
+                reference = dependency.get('result_ref')
+                existing = next((entry for entry in result['source_dependencies']
+                                 if reference and entry.get('result_ref') == reference), None)
+                if existing is None:
+                    result['source_dependencies'].append(deepcopy(dependency))
+                else:
+                    existing.update(deepcopy(dependency))
         result["metric_coverage"] = {host: metrics for item in self.inputs for host, metrics in item.get("metric_coverage", {}).items()}
         resolutions = {target: detail for item in self.inputs for target,detail in item.get('target_resolutions',{}).items()}
         if resolutions:

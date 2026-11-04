@@ -603,6 +603,14 @@ query_guides:
     result_refs explicitly projects full retained perf_data inputs without recollection. All requested hosts must exist in those inputs; missing acquisition scopes are not data absence. Use fresh acquisition when the question requires new observations. Empty/unknown metrics remain null with runtime evidence, never fabricated zero. Preserve units/time windows; values from different check times are separately timed observations of the same metric, not different metric definitions.
     CALL infrastructure.problems({severity:'all', actionable:false, host:$host}) YIELD row RETURN row
     Options are severity=all|warning|critical, actionable=boolean and optional host. Default semantics follow configured problem defaults. all includes WARN/CRIT/UNKNOWN and host outages; actionable=true selects HARD, unacknowledged, outside downtime. Use false unless exclusion is requested. Problems require current monitoring, not snapshot.
+    Stale problem observations, native collection measurements and metrics automatically run the declared acquisition methods before returning. Source dependencies
+    retain refresh_summary, refresh_evidence_result_ref (complete attempts), and refresh_current_evidence_result_ref
+    (fresh direct source context when available). Read the current evidence with topology.result before concluding
+    that current values are unavailable. Its rows contain host, collection, record and check_rows linking the original
+    problem population. Use evidenced current values for the answer. Direct source data is not a new Checkmk state;
+    preserve that distinction and original times. An earlier method failure belongs in retained diagnostics when a
+    later method supplies the needed fact. Report an unresolved refresh only after the applicable methods have completed
+    and the requested fact remains unavailable; never substitute unrelated fresh data for it.
     CALL topology.result($ref) YIELD row RETURN row.host AS host ORDER BY host
     Loads ALL retained rows in the current scope, not the preview. ref='previous' is supported only when the previous-selection catalogue identifies one result. Use two result CALLs and WHERE a.host=b.host for joins; UNWIND/list predicates, correlated subqueries and UNION cover further local combinations. Invalid/expired references are explicit errors. Reuse an already suitable result_ref directly; do not repeat its sorting solely for presentation.
     Suitability includes the requested entity granularity and required fields. A saved Host/network record can be expanded locally to interface rows, but it cannot supply Port.mtu or Port.driver if those were never selected. In that case select the missing resident records and correlate by owner/key; do not repeat live acquisition for a format change or silently treat omitted fields as absent inventory. Derived results retain input generation, observation evidence, predicate coverage and limits; a projection cannot certify an incomplete input.
@@ -733,11 +741,16 @@ query_guides:
     retained positive lookup results when resident bindings remain empty; negative responses must not erase successful
     names.'
 
-  gpu_query_patterns: MATCH (g:SemanticGpu) WHERE g.host=$host AND g.component_class='compute_gpu' RETURN g.host AS
-    owner,g.pci_address AS gpu_key,g.model AS model,g.memory_bytes AS vram,g.driver_version AS driver,g.cuda_version
-    AS cuda ORDER BY gpu_key. Bind physical_gpus with owner, Model, VRAM, Driver and CUDA. Keep gpu_key as row identity
-    without displaying it. BMC/display devices remain available for explicit display-device queries. Never infer VRAM
-    from a model name.
+  gpu_query_patterns: |-
+    GPU overview: MATCH (g:SemanticGpu) WHERE g.component_class='compute_gpu'
+    RETURN g.host AS owner,g.model AS model,count(DISTINCT g) AS gpu_count ORDER BY owner,model.
+    Add a requested host predicate before RETURN. Bind gpu_inventory F0078=owner,F0080=model,F0079=gpu_count;
+    its primary order is Host, Model, Count. VRAM, driver and CUDA are requested additions in this overview.
+    For individual GPU details: MATCH (g:SemanticGpu) WHERE g.host=$host AND g.component_class='compute_gpu'
+    RETURN g.host AS owner,g.pci_address AS gpu_key,g.model AS model,g.memory_bytes AS vram,g.driver_version
+    AS driver,g.cuda_version AS cuda ORDER BY gpu_key. Bind physical_gpus with owner, Model, VRAM, Driver and CUDA.
+    Keep gpu_key as row identity; PCI is shown only on request. BMC/display devices remain available for explicit
+    display-device queries. Never infer VRAM from a model name.
 
   vlan_query_patterns: VLAN members are v.members/v.active_members; observation-specific members are o.members/o.active_members,
     never member_interfaces. Preserve routing-instance/RE context and differing observations. MATCH (h:Host) WHERE h.name=$host

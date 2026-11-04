@@ -23,6 +23,7 @@ problem_fields:
   last_state_change: {type: float}
   last_check: {type: float}
   kind: {type: str}
+  check_command: {type: str}
 logical_collections:
   hosts: {source: checkmk, field_kinds: [HostLive]}
   services: {source: checkmk, field_kinds: [ServiceLive]}
@@ -73,6 +74,7 @@ source_capabilities:
       services: {name: host_name}
       log: {name: host_name}
     observation_fields: {hosts: last_check, services: last_check}
+    refresh_fields: {services: [check_command]}
     time_windows:
       log: {field: time, unit: unix_second}
     predicate_pushdown:

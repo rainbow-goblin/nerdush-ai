@@ -1310,11 +1310,11 @@ profiles:
         role: owner
       F0079:
         labels:
-          ru: Записей устройств
-          en: Records
+          ru: Количество
+          en: Count
         observed_label: Записей устройств
         importance: high
-        priority: 2
+        priority: 3
         placement: table
         assessment: user
         note: Главная характеристика в этом контексте.
@@ -1322,8 +1322,8 @@ profiles:
           compact: true
       F0080:
         labels:
-          ru: Модели устройств
-          en: Models
+          ru: Модель
+          en: Model
         observed_label: Модели устройств
         importance: high
         priority: 2
@@ -1339,7 +1339,7 @@ profiles:
         observed_label: VRAM
         importance: high
         priority: 2
-        placement: table
+        placement: on_request
         assessment: user_request
         note: NVIDIA device data collected by nvidia-smi; CUDA is driver-supported capability,
           not installed Toolkit.
@@ -1357,7 +1357,7 @@ profiles:
         observed_label: Драйвер
         importance: high
         priority: 2
-        placement: table
+        placement: on_request
         assessment: user_request
         note: NVIDIA device data collected by nvidia-smi; CUDA is driver-supported capability,
           not installed Toolkit.
@@ -1373,7 +1373,7 @@ profiles:
         observed_label: CUDA
         importance: high
         priority: 2
-        placement: table
+        placement: on_request
         assessment: user_request
         note: NVIDIA device data collected by nvidia-smi; CUDA is driver-supported capability,
           not installed Toolkit.

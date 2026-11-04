@@ -161,8 +161,11 @@ def compile_catalogue(document: dict[str, Any], declaration: Declaration | None 
         spec = _mapping(spec, f"collection.{role}")
         if not _identifier(role) or spec.get("query") not in queries:
             raise ValueError(f"{role}: unknown collection query")
-        if set(spec) - {"query", "mode", "key", "payload", "required"}:
+        if set(spec) - {"query", "mode", "key", "payload", "required", "check_commands"}:
             raise ValueError(f"{role}: unknown collection option")
+        commands = spec.get("check_commands", [])
+        if not isinstance(commands, list) or any(not isinstance(command, str) or not command for command in commands):
+            raise ValueError(f"{role}: invalid native check commands")
         query = queries[spec["query"]]
         if spec.get("mode") not in {"keyed", "grouped", "inventory"} or spec.get("key") not in query.columns:
             raise ValueError(f"{role}: invalid collection projection")

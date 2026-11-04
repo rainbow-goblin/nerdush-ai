@@ -19,7 +19,7 @@ from nerdush.topology2.query_language import select_rows
 from nerdush.topology2.query_results import restore
 
 from .adapters import GraphAdapter, LiveAdapter
-from .monitoring import read_problems, refresh_problems
+from .monitoring import REFRESH_METADATA, read_problems, refresh_native_context, refresh_problems
 from .planning import capability_paths, native_safe, parse, plan, unified_schema
 from .results import cell_freshness, get_path, merge_sources, nest_fields, set_path
 
@@ -80,7 +80,9 @@ class InfrastructureQueryService:
         from .cypher import execute
         return await execute(self, query, parameters=parameters, freshness=freshness, scope=scope)
 
-    async def _query_legacy(self, query: str, *, scope: str, retain_result: bool = True) -> dict:
+    async def _query_legacy(self, query: str, *, scope: str, retain_result: bool = True,
+                            source_names: tuple[str, ...] | None = None,
+                            refresh_observations: bool = True) -> dict:
         """Bound the entire source plan and return the same standard on every path."""
         try:
             request = parse(query, self.graph.limits.max_query_bytes, self.protocol,
@@ -95,7 +97,8 @@ class InfrastructureQueryService:
                     return await self._retained(request, scope)
                 if request.path == "problems":
                     return await self._problems(request, scope)
-                return await self._selection(request, scope, retain_result=retain_result)
+                return await self._selection(request, scope, retain_result=retain_result,
+                    source_names=source_names, refresh_observations=refresh_observations)
         except (QueryError, ValueError, TypeError, KeyError) as exc:
             return self._failure(issue("query", "invalid_query", str(exc), stage="plan"))
         except TimeoutError:
@@ -238,8 +241,8 @@ class InfrastructureQueryService:
                           "predicates": "complete" if predicates else "partial", "missing_fields": missing,
                           "field_counts": detail.get("fields", {}), "matched_field_counts": detail.get("matched_fields", {}),
                           "scope": "monitoring_problems", "details": detail})
-            selected.update({key: result[key] for key in ('refresh_attempts', 'refresh_previous_result_ref',
-                             'refresh_evidence_result_ref', 'source_dependencies') if key in result})
+            selected.update({key: result[key] for key in ('source_dependencies',
+                                                         *REFRESH_METADATA) if key in result})
             result = selected
         return self._retain(result, scope)
 
@@ -307,7 +310,9 @@ class InfrastructureQueryService:
             for index in range(len(rows))))
         return missing, refresh
 
-    async def _selection(self, request, scope: str, *, retain_result: bool = True) -> dict:
+    async def _selection(self, request, scope: str, *, retain_result: bool = True,
+                         source_names: tuple[str, ...] | None = None,
+                         refresh_observations: bool = True) -> dict:
         """Collect capable field projections, merge identities, then execute one plan."""
         identities, issues = await self._targets(request)
         if request.host and issues:
@@ -315,6 +320,8 @@ class InfrastructureQueryService:
         request = self._canonical_request(request, identities)
         candidates, descriptions, attempts = [], {}, []
         for name in self.priority:
+            if source_names is not None and name not in source_names:
+                continue
             adapter = self.adapters.get(name)
             if adapter is None or not adapter.supports(request.path):
                 continue
@@ -347,10 +354,16 @@ class InfrastructureQueryService:
             policy = self.protocol["other_collections"]
         identity_fields = tuple(policy["identity_fields"])
         population = policy["population"]
+        native_fields = capability_paths(descriptions.get('checkmk', {}), compiled.dependencies)
+        refresh_native = (refresh_observations and getattr(self.graph.observation_policy, 'refresh_stale_live', False)
+            and request.freshness != 'snapshot'
+            and request.path in self.protocol['source_capabilities']['checkmk']['observation_fields']
+            and bool(set(native_fields) - set(identity_fields)))
         # Delegate exact native queries when one source owns the selection, so
         # thousands of services can be counted without pulling them into Python.
         active = [adapter for adapter in candidates if self.enabled(adapter.name)]
-        if len(active) == 1 and active[0].name == "checkmk" and native_safe(request, descriptions["checkmk"], self.protocol):
+        if (not refresh_native and len(active) == 1 and active[0].name == "checkmk"
+                and native_safe(request, descriptions["checkmk"], self.protocol)):
             result = await self.live.query(request.query)
             if result.get("error"):
                 return self._failure(issue("checkmk", "source_failed", str(result["error"])), attempts=["checkmk"])
@@ -470,6 +483,21 @@ class InfrastructureQueryService:
                     **({'unit':declaration['unit']} if declaration.get('unit') else {})}
         if any(item.get('time_window') for item in inputs):
             selected['source_windows'] = [item['time_window'] for item in inputs if item.get('time_window')]
+        if refresh_native:
+            for source, (item, adapter) in enumerate(zip(inputs, input_adapters, strict=True)):
+                if adapter.name != 'checkmk':
+                    continue
+                # Filters, ordering and limits can discard stale measurements.
+                # Acquire context for the complete native input scope before an
+                # empty/current-looking selection can hide those dependencies.
+                indices = list(range(len(item['rows'])))
+                if not indices:
+                    continue
+                subset = {key: value for key, value in item.items() if key not in {
+                    'observations', 'rows', 'result_ref', 'result_handle', 'preview', 'total_rows'}}
+                subset['rows'] = [item['rows'][index] for index in indices]
+                subset = compose_observations(subset, [item], [[(0, index)] for index in indices])
+                selected.update(await refresh_native_context(self, subset, collection=request.path, scope=scope))
         return self._retain(selected, scope, replace_refs=tuple(source_refs), retain=retain_result)
 
     async def _keys(self, inputs: list[dict], fields: tuple[str, ...], collection: str, issues: list) -> dict:

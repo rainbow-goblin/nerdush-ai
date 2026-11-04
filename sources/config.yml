@@ -733,11 +733,16 @@ agent:
     predicate_pushdown_enabled: true
   observations:
     refresh_stale_live: true
+    # HW/SW Inventory normally runs daily; this is not the live service cadence.
+    source_command_max_age_seconds:
+      livestatus:
+        check_mk_active-cmk_inv: 86400
     # Tolerance for source measurements; cache retention is configured independently.
     freshness_max_age_seconds:
       topology: 86400
       livestatus: 300
       ssh: 300
+      snmp_netconf: 300
       ansible_facts: 86400
       netconf: 86400
       snmp: 86400
@@ -813,7 +818,7 @@ agent:
       cache: true
       checkmk: true
       snmp_netconf: true
-      ssh: false
+      ssh: true
       web_search: true
     # The active data contract is YAML; this catalogue is retained for CLI.
     semantic_catalog:

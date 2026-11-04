@@ -37,6 +37,22 @@ def test_cache_retention_does_not_establish_source_freshness():
     assert origin.freshness(now + timedelta(seconds=60)) == ("stale", 660)
 
 
+def test_native_command_freshness_is_per_characteristic_without_retiming():
+    checked = datetime.now(UTC) - timedelta(hours=13)
+    policy = ObservationSettings(freshness_max_age_seconds={'livestatus': 300},
+        source_command_max_age_seconds={'livestatus': {'check_mk_active-cmk_inv': 86400}})
+    result = normalize_result({'source': 'livestatus', 'rows': [
+        {'check_command': 'check_mk_active-cmk_inv!args', 'last_check': checked.timestamp(), 'state': 0},
+        {'check_command': 'check-mk', 'last_check': checked.timestamp(), 'state': 0}]}, policy)
+    origins = [resolve_origin(result['observations']['groups'], observe_value(result, index, 'state').evidence_ids[0])
+               for index in range(2)]
+    assert [origin.freshness()[0] for origin in origins] == ['fresh', 'stale']
+    assert origins[0].source_observed_at == origins[1].source_observed_at == checked.isoformat()
+    assert origins[0].freshness(checked + timedelta(days=1))[0] == 'stale'
+    with pytest.raises(ValueError, match='positive finite'):
+        ObservationSettings(source_command_max_age_seconds={'livestatus': {'native': -1}})
+
+
 def test_per_cell_refresh_keeps_unoverridden_columns_in_freshness_counts():
     from nerdush.observations.facts import selection_facts
     from nerdush.observations.lineage import selected_evidence

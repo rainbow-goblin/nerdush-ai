@@ -459,6 +459,10 @@ sources:
             parser.
       linux_checkmk_agent:
         identity: host
+        refresh:
+          roles: [services]
+          columns: [name, data]
+          values: [data]
         operation: linux_checkmk_agent
         description: Existing read-only linux checkmk_agent operation; nested original
           response, with source observation evidence.
@@ -499,6 +503,10 @@ sources:
             parser.
       linux_cpu:
         identity: host
+        refresh:
+          roles: [cpu, inventory]
+          columns: [name, data]
+          values: [data]
         operation: linux_cpu
         description: Existing read-only linux cpu operation; nested original response,
           with source observation evidence.
@@ -539,6 +547,10 @@ sources:
             parser.
       linux_hardware:
         identity: host
+        refresh:
+          roles: [gpu, sensor, inventory]
+          columns: [name, data]
+          values: [data]
         operation: linux_hardware
         description: Existing read-only linux hardware operation; nested original
           response, with source observation evidence.
@@ -620,6 +632,10 @@ sources:
         bounded: true
       linux_memory:
         identity: host
+        refresh:
+          roles: [memory, inventory]
+          columns: [name, data]
+          values: [data]
         operation: linux_memory
         description: Existing read-only linux memory operation; nested original response,
           with source observation evidence.
@@ -640,6 +656,10 @@ sources:
             parser.
       linux_network:
         identity: host
+        refresh:
+          roles: [interface, inventory]
+          columns: [name, data]
+          values: [data]
         operation: linux_network
         description: Existing read-only linux network operation; nested original response,
           with source observation evidence.
@@ -700,6 +720,10 @@ sources:
             parser.
       linux_services:
         identity: host
+        refresh:
+          roles: [services]
+          columns: [name, data]
+          values: [data]
         operation: linux_services
         description: Existing read-only linux services operation; nested original
           response, with source observation evidence.
@@ -740,6 +764,10 @@ sources:
             parser.
       linux_storage:
         identity: host
+        refresh:
+          roles: [disk_io, filesystem, storage_status, inventory]
+          columns: [name, data]
+          values: [data]
         operation: linux_storage
         description: Existing read-only linux storage operation; nested original response,
           with source observation evidence.
@@ -760,6 +788,10 @@ sources:
             parser.
       linux_system:
         identity: host
+        refresh:
+          roles: [hosts, services, cpu, inventory]
+          columns: [name, data]
+          values: [data]
         operation: linux_system
         description: Existing read-only linux system operation; nested original response,
           with source observation evidence.
@@ -820,6 +852,10 @@ sources:
             parser.
       linux_zfs:
         identity: host
+        refresh:
+          roles: [storage_status, inventory]
+          columns: [name, data]
+          values: [data]
         operation: linux_zfs
         description: Existing read-only linux zfs operation; nested original response,
           with source observation evidence.
@@ -996,6 +1032,10 @@ sources:
           selector: Optional literal substring of the sanitized section.
       pfsense_interfaces:
         identity: host
+        refresh:
+          roles: [interface, inventory]
+          columns: [name, data]
+          values: [data]
         operation: pfsense_interfaces
         description: Existing read-only pfsense interfaces operation; nested original
           response, with source observation evidence.
@@ -1093,6 +1133,10 @@ sources:
           selector: Optional literal substring of the sanitized section.
       pfsense_summary:
         identity: host
+        refresh:
+          roles: [services, inventory]
+          columns: [name, data]
+          values: [data]
         operation: pfsense_summary
         description: Existing read-only pfsense summary operation; nested original
           response, with source observation evidence.
@@ -1112,6 +1156,10 @@ sources:
           selector: Optional literal substring of the sanitized section.
       pfsense_system:
         identity: host
+        refresh:
+          roles: [hosts, inventory]
+          columns: [name, data]
+          values: [data]
         operation: pfsense_system
         description: Existing read-only pfsense system operation; nested original
           response, with source observation evidence.
@@ -1150,6 +1198,10 @@ sources:
           selector: Optional literal substring of the sanitized section.
       probe_ping:
         identity: host
+        refresh:
+          roles: [hosts]
+          columns: [name, success, output]
+          values: [success]
         operation: probe_ping
         description: Existing read-only ping network diagnostic, executed only for
           explicitly selected targets; preserves raw output, success and truncation.
@@ -1502,6 +1554,10 @@ sources:
     collections:
       hosts:
         identity: host
+        refresh:
+          roles: [hosts, services, inventory]
+          columns: [name, os.description]
+          values: [os.description]
         fields:
           name:
             type: str
@@ -1523,6 +1579,10 @@ sources:
             from: data.system-information.os-version
       snmp_interfaces:
         identity: child
+        refresh:
+          roles: [interface, inventory]
+          columns: [name, index, admin_status, oper_status, speed_mbps, in_octets, out_octets]
+          values: [oper_status]
         operation: snmp_interfaces
         rows_from: interfaces
         key: name
@@ -1573,6 +1633,10 @@ sources:
             from: out_errors
       physical_components:
         identity: child
+        refresh:
+          roles: [inventory]
+          columns: [index, name, model, description, serial]
+          values: [index]
         operation: snmp_inventory
         rows_from: components
         key: index
@@ -1612,6 +1676,10 @@ sources:
             from: description
       junos_alarms:
         identity: host
+        refresh:
+          roles: [hosts, services]
+          columns: [name, data]
+          values: [data]
         operation: junos_alarms
         description: Existing read-only netconf alarms operation; nested original
           response, with source observation evidence.
@@ -1722,6 +1790,10 @@ sources:
           table: Junos routing table; defaults to inet.0.
       junos_chassis:
         identity: host
+        refresh:
+          roles: [inventory]
+          columns: [name, data]
+          values: [data]
         operation: junos_chassis
         description: Existing read-only netconf chassis operation; nested original
           response, with source observation evidence.
@@ -1766,6 +1838,10 @@ sources:
           table: Junos routing table; defaults to inet.0.
       junos_environment:
         identity: host
+        refresh:
+          roles: [sensor, sensor_group, gpu, inventory]
+          columns: [name, data]
+          values: [data]
         operation: junos_environment
         description: Existing read-only netconf environment operation; nested original
           response, with source observation evidence.
@@ -1854,6 +1930,10 @@ sources:
           table: Junos routing table; defaults to inet.0.
       junos_interfaces:
         identity: host
+        refresh:
+          roles: [interface, inventory]
+          columns: [name, data]
+          values: [data]
         operation: junos_interfaces
         description: Existing read-only netconf interfaces operation; nested original
           response, with source observation evidence.
@@ -2118,6 +2198,10 @@ sources:
           table: Junos routing table; defaults to inet.0.
       junos_routing_engine:
         identity: host
+        refresh:
+          roles: [cpu, memory, inventory]
+          columns: [name, data]
+          values: [data]
         operation: junos_routing_engine
         description: Existing read-only netconf routing_engine operation; nested original
           response, with source observation evidence.
@@ -2162,6 +2246,10 @@ sources:
           table: Junos routing table; defaults to inet.0.
       junos_storage:
         identity: host
+        refresh:
+          roles: [filesystem, disk_io, storage_status, inventory]
+          columns: [name, data]
+          values: [data]
         operation: junos_storage
         description: Existing read-only netconf storage operation; nested original
           response, with source observation evidence.
@@ -2184,6 +2272,10 @@ sources:
           table: Junos routing table; defaults to inet.0.
       junos_system:
         identity: host
+        refresh:
+          roles: [hosts, services, inventory]
+          columns: [name, data]
+          values: [data]
         operation: junos_system
         description: Existing read-only netconf system operation; nested original
           response, with source observation evidence.
