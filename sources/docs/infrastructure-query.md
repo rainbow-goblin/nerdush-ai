@@ -36,6 +36,14 @@ require every mentioned host or metric, demand a table from keywords, or attach
 unused query results. Metric acquisition still validates explicit metric IDs,
 source units and provenance and reports coverage gaps for the model to assess.
 
+With YAML profiles enabled, primary columns come from each selected profile's
+bindings or its explicit custom columns/details. Shared `presentation.columns`
+and per-result `result_columns` are compatibility declarations for disabled
+profiles. If both paths are supplied, `choose_profile_or_explicit_columns`
+reports the selected profile and exact conflicting schema paths. The model can
+repair that declaration while preserving the saved result and requested fields;
+runtime does not choose a replacement layout or reacquire data.
+
 The renderer honors explicit row and delivery declarations. Referencing a
 scalar fact preserves its source without implicitly selecting a table. An
 unrecoverable structural or model-context failure produces an explicit notice,
@@ -84,4 +92,5 @@ Source attribution follows projected fields and predicates. Passing a node alias
 through `WITH` does not read its unrelated inventory branches. Native transport
 failures, parser warnings, source freshness, query errors and search limits remain
 separate evidence axes.
+
 

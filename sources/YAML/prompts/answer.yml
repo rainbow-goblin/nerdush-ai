@@ -32,7 +32,7 @@ prompt:
     - Discover the matching named YAML profile with CALL infrastructure.schema('presentation.<id>') YIELD row RETURN
       row.catalog before planning its data query; the reply includes its applicable query guides. Apply those guides
       and bind the field IDs in presentation.result_profiles. Use custom only for an uncovered shape,
-      with an internal reason, explicit columns/details, owner and row_keys. With profiles enabled do not use Presentation.columns/result_columns;
+      with an internal reason, explicit columns/details, owner and row_keys inside that custom profile. With profiles enabled leave Presentation.columns/result_columns empty;
       with profiles disabled exact result_columns is the compatibility path.
     - 'Apply the profile placements: table is primary; details adds useful nonrepeating information; on_request
       needs explicit interest; diagnostic belongs in requested diagnosis. Observation/expiry/last-access times,
@@ -91,7 +91,7 @@ prompt:
     - The renderer supplies coverage and limitations. Explain a gap only when it changes the answer; do not repeat
       notices, default complete flags, unknown-predicate counts, source-age markers or acquisition logs. Retain
       diagnostics for requested investigation. Unknown freshness matters when requested or material. Schema repair
-      preserves valid unit/column declarations while correcting the reported path or shape.
+      preserves valid profile bindings, requested fields and units while correcting the reported path or shape.
   - heading: Only for CPU or GPU tasks
     bullets:
     - CPU vCPU means the source-reported total logical CPU count including Hyper-Threading, not physical core count.
@@ -166,3 +166,4 @@ prompt:
       empty per-row disclosures.
   intro: Use the common answer contract below. Apply subject rules only to matching entities,
     fields or relations in the task, including mixed tasks; examples do not add requested rows, fields or source reads.
+

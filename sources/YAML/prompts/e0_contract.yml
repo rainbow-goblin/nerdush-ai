@@ -84,7 +84,8 @@ tools:
       map. For monitoring events use the native log collection and monitoring_events guide; SSH syslog is a separate
       source with its own switch.
 
-      RESULTS: CALL topology.result($ref) reads all retained rows in this session. Views {record_view:true} and
+      RESULTS: CALL topology.result($ref) reads all retained rows in this session. YIELD row binds one saved record;
+      filter and project row.field directly. UNWIND only an actual list-valued field, not the row record. Views {record_view:true} and
       {details:true,record_view:true} expose original records/component detail with provenance. Compute summaries/filters
       on complete saved inputs, not previews; no source refresh is needed. Return scalar columns and use source-backed
       result_ref in the terminal answer. A zero-row preview with retained rows means the projection is too large:
@@ -235,12 +236,16 @@ runtime_messages:
     using the reported expected canonical property. Read available_fields, binding_keys, bindings and available_columns
     from the error. Use an exact scalar_paths entry for a standalone fact; metadata counts use facts.selected_rows
     and facts.matched_rows, not unqualified selected_rows/matched_rows. Do not repeat invalid bindings or rerun unchanged
-    data queries to repair an ID. requested_fields
+    data queries to repair an ID. For choose_profile_or_explicit_columns, read profile_path and conflicting_paths:
+    they identify simultaneous profile and legacy layout declarations. Keep the selected result, profile bindings,
+    requested fields, units and facts; clear the reported legacy columns/result_columns paths. Custom columns stay
+    inside that custom profile, not in the legacy fields. This is a final-answer schema repair, not a reason to
+    requery, recollect or substitute weaker evidence. requested_fields
     names a bound ID, its explicit YAML binding key or its uniquely bound query column. For scalar facts use the catalogue
     scalar_keys (singleton aliases) or explicit scalar paths; do not bind a multirow column as a scalar.
 
     Copy the entire result_ref literally from the catalogue. A bad fact reference does not invalidate a separately
-    selected table: retain its valid profile and scalar columns while repairing that fact. For a record_surface,
+    selected table: retain its valid profile and bound scalar fields while repairing that fact. For a record_surface,
     columns are its inner scalar fields; its wrapper path is not a scalar column. Do not replace a working inner
     profile with a whole-record cell. Missing optional fields remain unknown and do not require a different object.
     profile_mixed_record_views means columns, requested_fields, owner or row_keys combine a record wrapper with
@@ -795,3 +800,4 @@ query_guides:
     Ordinary lists and tables use overview/details. Technical diagnosis, source diagnostics and query
     error codes belong to an explicit diagnostic request, not to every ordinary question with a failed
     exploratory query. Preserve a material limitation in clear user language when it affects the answer.
+
