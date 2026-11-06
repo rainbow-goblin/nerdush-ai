@@ -363,8 +363,17 @@ def validate_profile_selections(draft, reader, catalog, column_type, *, scope, r
     if set(selections) - set(draft.presentation.result_refs):
         raise QueryError("unselected_result_profile")
     for reference, selection in selections.items():
-        if (draft.presentation.result_columns.get(reference)) or draft.presentation.columns:
-            raise QueryError("choose_profile_or_explicit_columns:" + reference)
+        conflicting_paths = []
+        if draft.presentation.columns:
+            conflicting_paths.append(["presentation", "columns"])
+        if draft.presentation.result_columns.get(reference):
+            conflicting_paths.append(["presentation", "result_columns", reference])
+        if conflicting_paths:
+            raise QueryError("choose_profile_or_explicit_columns:" + json.dumps({
+                "result_ref": reference, "profile": selection.profile,
+                "profile_path": ["presentation", "result_profiles", reference],
+                "conflicting_paths": conflicting_paths,
+            }, ensure_ascii=False))
         result = reader.result(reference, scope=scope)
         rows, keys, metadata = profile_record_view(result, selection)
         profile_columns(selection, catalog, rows, keys, purpose=draft.presentation.purpose,
@@ -377,3 +386,4 @@ def validate_profile_selections(draft, reader, catalog, column_type, *, scope, r
             profile_columns(selection.members, catalog, member_rows, member_keys,
                             purpose=draft.presentation.purpose, language="en", column_type=column_type,
                             metadata=metadata)
+
