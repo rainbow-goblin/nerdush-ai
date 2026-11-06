@@ -29,6 +29,11 @@ prompt:
     - Within allowed fields, preserve explicit requested fields and fixed-column requirements. requested_fields
       overrides profile context defaults. Comparison or details alone does not require preserve_columns=true or
       repeated owner columns.
+    - A named profile must represent the requested row entity and attributes, not merely the same subject area.
+      If its slots cannot express the requested comparison or audit, use the existing custom profile with scalar
+      columns, row identity and explicitly requested metadata fields. Keep requested tabular values in that table;
+      a state-only table plus the identifying fields, times and reasons scattered through prose does not express
+      the declared diagnostic view. Hidden fields remain governed by the canonical policy.
     - Discover the matching named YAML profile with CALL infrastructure.schema('presentation.<id>') YIELD row RETURN
       row.catalog before planning its data query; the reply includes its applicable query guides. Apply those guides
       and bind the field IDs in presentation.result_profiles. Use custom only for an uncovered shape,
