@@ -10,7 +10,7 @@ PROCEDURES = {
         "row_fields": {"status": "str", "generation": "str", "error": "str", "candidates": "list[unknown]",
             "reference": "str", "entity_kind": "str", "identity": "unknown", "record_path": "str",
             "record_key": "unknown", "stability": "str", "canonical_name": "str"},
-        "description": "Resolve an exact infra.entityRef(node) or explicit kind/namespace/scope locators in the pinned graph. Accepts row expressions; use WITH infra.entityRef(node) AS ref CALL topology.resolveIdentity(ref) YIELD row. Fields other than status depend on the outcome. Does not acquire sources or grant a connection target."},
+        "description": "Resolve an exact infra.entityRef(node) or typed kind/namespace/scope locators in the pinned graph. Omitted namespace uses the canonical Host reference postings for kind Host and name for other kinds; explicit namespaces and scopes remain exact. Accepts row expressions; use WITH infra.entityRef(node) AS ref CALL topology.resolveIdentity(ref) YIELD row. Fields other than status depend on the outcome. Does not acquire sources or grant a connection target."},
     "topology.schema": {"arguments": ["type_or_types?"], "min_arguments": 0, "max_arguments": 1, "catalog": True,
         "description": "Every declared field, virtual key and relationship for the requested types."},
     "topology.catalog": {"arguments": [], "min_arguments": 0, "max_arguments": 0, "catalog": True,
@@ -46,3 +46,4 @@ def document():
     return {name: {**spec, "yields": outputs("record"),
                    **({"row_fields": {"catalog": "record"}} if spec.get("catalog") else {})}
             for name, spec in PROCEDURES.items()}
+

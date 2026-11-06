@@ -263,6 +263,10 @@ query_guides:
     so references do not need to be copied through model text. topology.resolveIdentity is a pure lookup
     in the query's pinned graph generation and accepts row expressions. Other CALL acquisition arguments
     remain constants or parameters; they cannot perform per-row source I/O.
+    Host names, aliases and observed IPs use the same canonical reference postings as source resolution:
+    CALL topology.resolveIdentity($selector,{kind:'Host'}) YIELD row RETURN row.status,row.canonical_name
+    An omitted namespace selects reference for Host and name for other kinds. Explicit namespace/scope values
+    remain exact; a dictionary selector declares its own locator namespaces. Preserve ambiguous candidates.
     Current nodes: MATCH (p:Port) WITH infra.entityRef(p) AS ref
     CALL topology.resolveIdentity(ref) YIELD row
     RETURN row.status AS status,row.entity_kind AS entity_kind,row.reference AS reference

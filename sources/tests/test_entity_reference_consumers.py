@@ -384,6 +384,44 @@ def host_graph(serial, *, generation, asset_digit="1", name="worker"):
     return snapshot
 
 
+@pytest.mark.parametrize('selector', ['worker', 'WORKER.', 'worker.example', '192.0.2.4'])
+async def test_public_host_lookup_uses_the_same_locator_namespace_as_source_resolution(settings, selector):
+    snapshot = host_graph('serial', generation='g1')
+    host = next(iter(snapshot.hosts.values()))
+    host.aliases = ['worker.example']
+    host.checkmk_address = '192.0.2.4'
+    reindex(snapshot, generation='g1')
+    infra = service(settings, snapshot, default_declaration())
+    source = await infra.repository.resolve_host_identity(selector)
+    assert source['status'] == 'verified'
+    result = await infra.query('CALL topology.resolveIdentity($selector,{kind:"Host"}) '
+        'YIELD row RETURN row.status AS status,row.canonical_name AS host,row.reference AS reference',
+        parameters={'selector': selector}, scope='host-locator')
+    row = result['rows'][0]
+    assert row['status'] == 'verified' and row['host'] == source['canonical_name']
+    direct = await infra.resolve_identity(selector, kind='Host')
+    assert row['reference'] == direct['reference']
+    assert snapshot.indexes.entities.lookup(selector, kind='Host') == [('hosts', 0)]
+    assert 'locators' not in direct  # An entity lookup never grants a transport target.
+
+
+async def test_host_default_namespace_preserves_ambiguity_and_explicit_namespace_scope(settings):
+    snapshot = host_graph('one', generation='g1')
+    second = host_graph('two', generation='g1', asset_digit='2', name='other')
+    snapshot.hosts.update(second.hosts)
+    for host in snapshot.hosts.values():
+        host.aliases = ['shared']
+    reindex(snapshot, generation='g1')
+    infra = service(settings, snapshot, default_declaration())
+    result = await infra.query('CALL topology.resolveIdentity("shared",{kind:"Host"}) '
+        'YIELD row RETURN row.status AS status,size(row.candidates) AS candidates', scope='ambiguous')
+    assert result['rows'] == [{'status': 'ambiguous', 'candidates': 2}]
+    assert (await infra.repository.resolve_entity_identity('worker', kind='Host', namespace='name'))[
+        'status'] == 'not_found'  # Explicit namespaces are not replaced by a fallback.
+    assert (await infra.repository.resolve_entity_identity('worker', kind='Host',
+        scope={'organization_id': 'another-organization'}))['status'] == 'not_found'
+
+
 @pytest.mark.asyncio
 async def test_host_history_uses_captured_hardware_and_never_rebinds_old_prose(settings):
     declaration = default_declaration()
@@ -472,3 +510,4 @@ def test_message_refs_reject_inconsistent_generations_and_identifier_types():
         SessionMessageRecord(id="message", seq=1, role="assistant", content="answer", entity_references={weak.token: "g2"})
     assert SessionMessageRecord(id="message", seq=1, role="assistant", content="answer",
         entity_references={weak.token: "g1"}).entity_references == {weak.token: "g1"}
+
