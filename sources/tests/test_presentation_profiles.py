@@ -1,6 +1,8 @@
 """Exercise approved YAML choices through real saved results and delivery."""
 from copy import deepcopy
+import json
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 import yaml
@@ -490,6 +492,81 @@ def test_explicit_custom_layout_remains_available_without_a_profile(runtime):
     assert render(agent,graph,draft).tables[0].headers==('Driver',)
 
 
+@pytest.mark.parametrize('legacy', ['shared', 'per_result', 'both'])
+async def test_layout_conflict_reports_exact_paths_without_changing_the_selection(runtime, legacy):
+    agent, _, _, graph = runtime
+    rows = [{'nic': name, 'addresses': [], 'speed': 0, 'driver': 'ixgbe'}
+            for name in ['eth1', 'eth2', 'eth3']]
+    draft, ref = draft_for(agent, graph, rows, 'server_adapters',
+        {'F0010': 'nic', 'F0705': 'addresses', 'F0011': 'speed', 'F0013': 'driver'},
+        requested=['F0013'])
+    columns = [agent.standard.models['Column'](key='nic', label='Interface')]
+    expected = []
+    if legacy in {'shared', 'both'}:
+        draft.presentation.columns = columns
+        expected.append(['presentation', 'columns'])
+    if legacy in {'per_result', 'both'}:
+        draft.presentation.result_columns = {ref: columns}
+        expected.append(['presentation', 'result_columns', ref])
+    before = draft.model_dump()
+    with pytest.raises(QueryError, match='choose_profile_or_explicit_columns:') as caught:
+        await agent.infrastructure_service.finalize_answer(draft, scope='profiles')
+    feedback = json.loads(str(caught.value).split(':', 1)[1])
+    assert feedback == {'result_ref': ref, 'profile': 'server_adapters',
+        'profile_path': ['presentation', 'result_profiles', ref],
+        'conflicting_paths': expected}
+    assert draft.model_dump() == before
+    assert graph.result(ref, scope='profiles')['rows'] == rows
+
+    # Apply only the reported structural repair. Evidence, bindings and fields
+    # stay the model's explicit selection; no replacement query is necessary.
+    for path in feedback['conflicting_paths']:
+        if path[-1] == 'columns':
+            draft.presentation.columns = []
+        else:
+            draft.presentation.result_columns.pop(path[-1])
+    repaired = await agent.infrastructure_service.finalize_answer(draft, scope='profiles')
+    answer = render(agent, graph, repaired)
+    assert answer.result_refs == (ref,) and answer.tables[0].rows == 3
+    assert answer.tables[0].headers == ('Interface', 'IPv4', 'Speed', 'Driver')
+    assert graph.result(ref, scope='profiles')['rows'] == rows
+
+
+async def test_e0_repairs_conflicting_layout_without_requerying_saved_adapter_rows(runtime):
+    agent, _, _, graph = runtime
+    host = next(iter(graph.repository.snapshot.hosts.values()))
+    host.hardware.ports = {name: Port(name=name) for name in ['eth1', 'eth2', 'eth3']}
+    reindex(graph.repository.snapshot, generation='g1')
+    profile = {'profile': 'server_adapters', 'bindings': {'F0010': 'interface', 'F0705': 'addresses'},
+               'owner': 'host'}
+    final = {'content': {'facts': [{'result_ref': '@result', 'key': 'facts.selected_rows',
+                                  'label': 'Interfaces'}]},
+             'presentation': {'kind': 'table', 'result_refs': ['@result'],
+                              'result_profiles': {'@result': profile}, 'delivery': 'all'}}
+    invalid = deepcopy(final)
+    invalid['presentation']['columns'] = [{'key': 'interface', 'label': 'Interface'}]
+    model = PlanModel(actions=[query_action(
+        'MATCH (h:Host)-[:HAS_PORT]->(p:Port) RETURN h.name AS host,p.name AS interface,[] AS addresses '
+        'ORDER BY interface'), {'name': 'answer', 'args': invalid}, {'name': 'answer', 'args': final}])
+    agent.models.instance = model
+    agent._agents.clear()
+    agent.infrastructure_service.query = AsyncMock(wraps=agent.infrastructure_service.query)
+    answer = await agent.respond('telegram:1:2:layout-repair', 'Show the selected interfaces without addresses',
+                                 request_id='layout-repair')
+    assert len(answer.result_refs) == 1 and sum(table.rows for table in answer.tables) == 3
+    assert '**Interfaces**: 3' in answer
+    assert len(model._seen) == 3 and agent.infrastructure_service.query.await_count == 1
+    repair = next(m.content for m in model._seen[-1]
+                  if m.additional_kwargs.get('nerdush_context') == 'answer_repair')
+    error = json.loads(repair.splitlines()[0].split('choose_profile_or_explicit_columns:', 1)[1])
+    assert error['result_ref'] == answer.result_refs[0]
+    assert error['conflicting_paths'] == [['presentation', 'columns']]
+    assert error['profile'] == 'server_adapters'
+    assert answer.presentation['result_profiles'][answer.result_refs[0]]['bindings'] == profile['bindings']
+    assert agent.request_timings.thread_summary('telegram:1:2:layout-repair')[
+        'last_answer_contract']['completion_status'] == 'repaired'
+
+
 @pytest.mark.asyncio
 async def test_grouped_disk_summary_uses_explicit_member_layout_and_preserves_members(runtime):
     agent,_,_,graph=runtime
@@ -613,3 +690,4 @@ async def test_real_e0_transport_keeps_selected_yaml_profile_through_finalizatio
     assert answer.tables[0].headers==('Server','RAM')
     assert answer.tables[0].rows==3
     assert len(model._seen)==2
+
