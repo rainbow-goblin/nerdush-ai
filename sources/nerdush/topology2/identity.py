@@ -163,7 +163,7 @@ class EntityIndex:
         self.normalizers.setdefault((kind, namespace), set()).add(mode)
         self.locators.setdefault((kind, namespace, mode, tagged), set()).add(address)
 
-    def lookup(self, selector, *, kind=None, namespace="name", scope=None):
+    def lookup(self, selector, *, kind=None, namespace=None, scope=None):
         """Intersect typed locator/scope postings; never fall back to a scan."""
         if isinstance(selector, EntityReference) or isinstance(selector, str) and selector.startswith("entity:v1:"):
             reference = selector if isinstance(selector, EntityReference) else EntityReference.parse(selector)
@@ -174,6 +174,8 @@ class EntityIndex:
         else:
             if not isinstance(kind, str) or not kind:
                 raise ValueError("locator lookup requires an entity kind")
+            if namespace is None:
+                namespace = "reference" if kind == "Host" else "name"
             selectors = selector if isinstance(selector, dict) else {namespace: selector}
             if not selectors:
                 raise ValueError("empty identity selector")
@@ -454,3 +456,4 @@ def lldp_assets(observation, references, snapshot):
             if matches:
                 evidence.append(matches)
     return set.intersection(*evidence) if evidence else set()
+

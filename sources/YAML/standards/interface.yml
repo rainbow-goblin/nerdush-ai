@@ -452,7 +452,7 @@ schemas:
         items:
           ref: Column
         empty: true
-        description: Compact primary columns containing the requested values; omit redundant internal IDs, serialized node envelopes and duplicate owner fields. Use short human labels with explicit units. Preferred shared columns. Each selection uses existing keys; heterogeneous selections retain their other fields. Use result_columns for exact per-selection columns.
+        description: Compatibility-only shared columns when YAML presentation profiles are disabled. Leave empty when profiles are enabled; select a named profile through result_profiles, or put custom columns inside that result's custom profile. Legacy columns use exact retained keys, short human labels and explicit units.
       summary_columns:
         type: map
         values:
@@ -467,7 +467,7 @@ schemas:
           items:
             ref: Column
         empty: true
-        description: Exact columns per selected result_ref. Transport maps as key/value entries. Keys must exist in that result's projection.
+        description: Compatibility-only per-result columns when YAML presentation profiles are disabled. Leave empty when profiles are enabled, including for custom profiles; their columns belong inside result_profiles. Transport maps as key/value entries. Legacy column keys must exist in that result's projection.
       result_titles:
         type: map
         values:
@@ -852,3 +852,4 @@ schemas:
         items:
           ref: Diagnostic
         empty: true
+

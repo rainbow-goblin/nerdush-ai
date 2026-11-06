@@ -153,7 +153,7 @@ class Topology2Repository:
                     matches.update(asset for asset in assets if asset in snapshot.hosts)
         return sorted(matches)
 
-    async def resolve_entity_identity(self, selector, *, kind=None, namespace="name", scope=None,
+    async def resolve_entity_identity(self, selector, *, kind=None, namespace=None, scope=None,
                                       resident=None) -> dict[str, Any]:
         """Resolve an exact ref or typed locators in one captured graph generation.
 
@@ -166,7 +166,7 @@ class Topology2Repository:
             resident = self.capture()
         return self.resolve_entity_identity_in(resident, selector, kind=kind, namespace=namespace, scope=scope)
 
-    def resolve_entity_identity_in(self, resident, selector, *, kind=None, namespace="name", scope=None):
+    def resolve_entity_identity_in(self, resident, selector, *, kind=None, namespace=None, scope=None):
         """Pure lookup in an explicitly pinned resident; never capture or acquire."""
         bundle = resident.snapshot.indexes
         if bundle is None or bundle.entities is None:
@@ -541,5 +541,6 @@ def build_repository(settings: CheckmkSettings, query_limits: Topology2QuerySett
     ), query_limits, live_enabled=live_enabled, check_mk_enabled=check_mk_enabled, enricher=enricher)
     repository.network_domain_id = getattr(topology_settings, "network_domain_id", None)
     return repository
+
 
 

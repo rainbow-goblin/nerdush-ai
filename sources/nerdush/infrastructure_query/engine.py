@@ -72,7 +72,7 @@ class InfrastructureQueryService:
         """Resolve declared entities; unqualified legacy callers retain Host targets."""
         if kind is not None or namespace is not None or scope is not None or resident is not None:
             return await self.repository.resolve_entity_identity(selector, kind=kind,
-                namespace=namespace or ("reference" if kind == "Host" else "name"), scope=scope, resident=resident)
+                namespace=namespace, scope=scope, resident=resident)
         return await self.repository.resolve_host_identity(selector)
 
     async def query(self, query: str, *, scope: str, parameters=None, freshness=None) -> dict:
@@ -578,4 +578,5 @@ class InfrastructureQueryService:
         validate_profile_selections(draft, self, getattr(self.presentation, "profile_catalog", None),
                                     self.standard.models["Column"], scope=scope, require_layout=True)
         return draft
+
 

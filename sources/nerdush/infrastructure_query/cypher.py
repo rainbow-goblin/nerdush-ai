@@ -501,7 +501,7 @@ class CypherRequest:
                 resolution = {"status": "unavailable", "error": "topology2_unavailable"}
             else:
                 resolution = self.service.repository.resolve_entity_identity_in(self.resident, args[0],
-                    kind=options.get("kind"), namespace=options.get("namespace", "name"), scope=options.get("scope"))
+                    kind=options.get("kind"), namespace=options.get("namespace"), scope=options.get("scope"))
             result = normalize_result({"rows": [resolution], "columns": list(resolution), "source": "topology",
                 "query_complete": self.resident is not None, "source_backed": self.resident is not None,
                 "source_attempts": ["resident"] if self.resident else [],
@@ -925,3 +925,4 @@ async def execute_graph(graph, query, *, parameters=None, scope):
         _failure=lambda *issues: {"rows": [], "issues": list(issues), "error": issues[0]["message"],
                                  "query_complete": False, "execution_status": "failed"})
     return await execute(service, query, parameters=parameters, scope=scope)
+
