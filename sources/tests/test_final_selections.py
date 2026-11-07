@@ -179,6 +179,39 @@ async def test_multiresult_network_repeat_restores_the_complete_saved_presentati
     assert (await agent.selection_archive.load(thread))['presentation'] == presentation
 
 
+async def test_catalogue_keeps_original_population_after_filter_topic_change_and_restart(runtime):
+    agent, _, _, service = runtime
+    thread = "telegram:1:2:older-selection"
+    redis = SharedRedis()
+    agent.selection_archive = SelectionArchive(service.limits, redis)
+    install(agent, [query_action("MATCH (h:Host) RETURN h.name AS host,h.hardware.memory.usable_bytes AS ram ORDER BY host"),
+                    finish_action(kind="table")])
+    first = await agent.respond(thread, "Show all RAM", request_id="older-full")
+    original_ref = first.result_refs[0]
+    install(agent, [query_action("CALL topology.result($ref) YIELD row WHERE row.ram>300 RETURN row.host AS host,row.ram AS ram",
+                                parameters={"ref": "previous"}), finish_action(kind="table")])
+    filtered = await agent.respond(thread, "Only above 300", request_id="older-filter")
+    install(agent, [query_action("MATCH (h:Host) RETURN h.name AS host,h.platform AS platform"),
+                    finish_action(kind="table")])
+    latest = await agent.respond(thread, "Now show operating systems", request_id="other-topic")
+    archive = await agent.selection_archive.load(thread)
+    context = selection_context(archive)
+    assert context["previous_result"] == latest.result_refs[0]
+    assert context["primary_result_refs"] == list(latest.result_refs)
+    catalogue = {item["result_ref"]: item for item in context["results"]}
+    assert catalogue[original_ref]["retained_rows"] == 3 and not catalogue[original_ref]["primary"]
+    assert catalogue[filtered.result_refs[0]]["retained_rows"] == 1
+    assert all("rows" not in item for item in context["results"])
+
+    agent.selection_archive = SelectionArchive(service.limits, redis)
+    service.repository._resident = None
+    install(agent, [query_action("CALL topology.result($ref) YIELD row RETURN count(row.host) AS hosts,sum(row.ram) AS ram",
+                                parameters={"ref": original_ref}), finish_action(kind="table")])
+    answer = await agent.respond(thread, "Total the original full RAM selection", request_id="older-return")
+    retained = (await agent.selection_archive.load(thread))["results"][answer.result_refs[0]]
+    assert retained["rows"] == [{"hosts": 3, "ram": sum(row["ram"] for row in archive["results"][original_ref]["rows"])}]
+
+
 async def test_only_explicit_final_result_is_archived(runtime):
     agent, _, _, _ = runtime
     agent.settings.max_model_tool_calls = 12
@@ -192,15 +225,18 @@ async def test_only_explicit_final_result_is_archived(runtime):
     assert next(iter(archive["results"].values()))["rows"] == [{"name": "beta"}]
 
 
-async def test_nlp_answer_uses_declared_defaults_without_keyword_overrides(runtime):
+async def test_model_owns_selection_and_presentation_despite_matching_grammar(runtime):
     agent, model, _, _ = runtime
     agent.nlp_router = SimpleNamespace(detect_language=lambda text: ("en", 1),
         route=AsyncMock(return_value=SimpleNamespace(as_dict=lambda: {
             "decision_status": "selected", "destination": "execute_action",
             "route_plan": [{"action_id": "fleet_resources", "slots": {}}]})))
+    model.query = True
+    model.answer_presentation = {"purpose": "list"}
     answer = await agent.respond("telegram:1:2:nlp", "List all fleet resources in a table")
-    assert not model._seen and answer.delivery == "page"
-    assert not answer.presentation["preserve_columns"] and answer.presentation["kind"] == "auto"
+    assert len(model._seen) == 2 and answer.delivery == "page"
+    assert not answer.presentation["preserve_columns"] and answer.presentation["kind"] == "table"
+    agent.nlp_router.route.assert_not_awaited()
     assert answer.presentation["purpose"] == "list" and sum(table.rows for table in answer.tables) == 3
     assert len((await agent.selection_archive.load("telegram:1:2:nlp"))["results"]) == 1
 

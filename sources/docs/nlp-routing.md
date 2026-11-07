@@ -1,5 +1,11 @@
 # Deterministic multilingual NLP routing
 
+Since 1.1.67, the conversational LangGraph always enters E0. The grammar matcher
+cannot select or execute a conversational action. Language detection remains
+active; the existing grammar compiler and action catalogue are retained for
+compatibility, offline evaluation and explicit fixed commands. The matcher
+description below documents that retained subsystem, not conversational dispatch.
+
 ## Purpose
 
 Nerdush routes known requests to reviewed deterministic actions. An action specifies

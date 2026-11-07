@@ -279,16 +279,21 @@ async def test_conversation_persists_only_rendered_final_text(runtime):
     assert not service.results
 
 
-async def test_deterministic_nlp_action_uses_graph_and_renderer_without_llm(runtime):
-    agent, model, _, _ = runtime
+async def test_grammar_cannot_bypass_model_interpretation_and_clarification(runtime):
+    agent, model, _, service = runtime
     agent.nlp_router = SimpleNamespace(detect_language=lambda text: ("ru", 1),
         route=AsyncMock(return_value=SimpleNamespace(as_dict=lambda: {
             "decision_status": "selected", "destination": "execute_action", "route_plan": [
                 {"action_id": "host_logs_today", "slots": {"host": "alpha"}}]})))
-    answer = await agent.respond("telegram:1:2:s", "логи alpha")
-    assert "отсутствуют в topology" not in answer
-    assert "syslog" in answer
-    assert not model._seen
+    model.plain_reply = "Вы имеете в виду сервер monitoring или мониторинг инфраструктуры?"
+    answer = await agent.respond("telegram:1:2:s", "Что с monitoring?")
+    assert answer == model.plain_reply
+    assert len(model._seen) == 1
+    assert any(isinstance(message, HumanMessage) and message.content == "Что с monitoring?"
+               for message in model._seen[0])
+    agent.nlp_router.route.assert_not_awaited()
+    assert not service.results
+    assert "execute_action" not in agent.graph.nodes
 
 
 async def test_invalid_model_contract_does_not_escape_as_markup(runtime):

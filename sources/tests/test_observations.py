@@ -22,6 +22,38 @@ from nerdush.telegram.paging import PendingReply
 from test_topology2_query import environment as environment  # noqa: PLC0414
 
 
+def test_selection_counts_exclude_declared_unknowns_without_losing_zero_or_false():
+    from nerdush.observations.facts import selection_facts
+    result = {"rows": [{"server": "", "value": 0, "enabled": False},
+                       {"server": None, "value": None, "enabled": None},
+                       {"server": "", "value": 64, "enabled": True}],
+              "column_semantics": {"server": {"unknown_values": [""]}}}
+    facts = selection_facts(result)
+    assert facts["known"] == {"server": 0, "value": 2, "enabled": 2}
+    assert facts["distinct"] == {"server": 0, "value": 2, "enabled": 2}
+    assert facts["numeric"]["value"] == {"known": 2, "unknown": 1, "sum": 64, "min": 0, "max": 64}
+    assert "enabled" not in facts["numeric"]
+
+
+def test_numeric_facts_use_full_exact_values_and_resolve_dotted_column_names():
+    from nerdush.observations.facts import selection_facts
+    from nerdush.presentation.answer import fact_value, scalar_fact_paths
+    result = {"rows": [{"memory.bytes": value * 2**30} for value in [64, 256]],
+              "preview": {"rows": 1}, "column_semantics": {"memory.bytes": {"unit": "bytes"}}}
+    result["facts"] = selection_facts(result)
+    path = "facts.numeric.memory.bytes.sum"
+    assert path in scalar_fact_paths(result)
+    assert fact_value(result, path) == 320 * 2**30
+    assert fact_value(result, "rows.0.memory.bytes") == 64 * 2**30
+    decimal = selection_facts({"rows": [{"amount": {"decimal": "0.1"}},
+                                        {"amount": {"decimal": "0.2"}}]})
+    assert decimal["numeric"]["amount"]["sum"] == {"decimal": "0.3"}
+    assert "numeric" in selection_facts({"rows": []})
+    for value in [float("inf"), float("nan"), {"decimal": "Infinity"}, {"decimal": "invalid"}, "64"]:
+        assert not selection_facts({"rows": [{"amount": value}]})["numeric"]
+    assert not selection_facts({"rows": [{"amount": 1e308}, {"amount": 1e308}]})["numeric"]
+
+
 def test_cache_retention_does_not_establish_source_freshness():
     now = datetime(2026, 10, 7, tzinfo=UTC)
     origin = Origin(

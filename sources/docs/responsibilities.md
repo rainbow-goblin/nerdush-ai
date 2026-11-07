@@ -11,10 +11,10 @@ loop. Presentation reads ready results and delivers them to the user.
 | Runtime / LangGraph | Conversation state, tool calls, structural answer normalization, model-visible delivery bounds, E0 execution policy, budgets, model/provider fallback, retries and progress | Infrastructure query semantics or final data transformations |
 | Presentation and Telegram delivery | Reading exact retained references and fields, labels, display units, layout and paging | Collecting sources, executing queries, filtering or combining selections, changing retained values |
 
-The same infrastructure service is used by model tools, deterministic NLP
-actions and the fixed `/live_crit` command. NLP selects an action and supplies its
-parameters; its YAML catalogue declares the LQL and presentation request. The
-command uses that catalogue too, and renders the full retained result rather
+The same infrastructure service is used by model tools and the fixed
+`/live_crit` command. Conversational interpretation always belongs to the E0
+model; grammar matching cannot bypass it. The fixed command uses the YAML action
+catalogue and renders the full retained result rather
 than the model-sized preview. Retained-result paging can bypass the model because
 it delivers an already selected result.
 

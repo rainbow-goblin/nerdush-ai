@@ -108,27 +108,33 @@ by the final presentation or `content.facts` are archived; intermediate tool
 results are released after the turn. The key contains a hash of the complete
 tenant/chat/session thread ID, so a different session cannot use its references.
 The archive survives worker restarts. `previous` names the last final selection
-when that selection has one result. A compact schema/facts catalogue is added
-to the next prompt; the full rows stay outside conversation/checkpoint history.
-Older selected references remain accessible within the configured count/size
+when that selection has one result. A compact schema/facts catalogue of every
+retained final selection is added to the next prompt; `primary_result_refs`
+identifies the last view independently of older full selections and descendants.
+The catalogue includes generation and lineage; full rows stay outside
+conversation/checkpoint history. Older selected references remain accessible within the configured count/size
 bounds. Their source timestamps are never refreshed by a subsequent read.
 Session reuse is explicitly marked in YAML notices, including on later Telegram
 pages; the original observation groups and per-value freshness remain unchanged.
 
 `agent.topology2_query` in `config.yml` configures the key prefix, idle retention
 (`session_result_ttl_seconds`, default 3600), Redis I/O timeout, maximum saved
-results (8) and total bytes per session (8 MiB). Expired or unavailable archives
+results and total bytes per session (currently 64 results and 128 MiB). Expired or unavailable archives
 produce unavailable references rather than fabricated subsets. Redis failures
 are logged and do not reject an otherwise completed answer. Explicit thread
 clearing removes its archive. Runtimes without session Redis use a bounded
 in-memory archive, which does not survive a restart.
 
 Every full source/derived selection also exposes `facts.selected_rows`,
-`facts.matched_rows`, `facts.distinct`, `facts.known` and `facts.states`, computed
+`facts.matched_rows`, `facts.distinct`, `facts.known`, `facts.numeric` and `facts.states`, computed
 before preview truncation. `content.facts` entries declare a `result_ref`, scalar
 `key`, label and optional byte units. Examples: `facts.distinct.host`,
 `facts.states.2` for numeric service CRIT, and `rows.0.total_bytes` from a Stats
-query. The renderer resolves the original scalar, formats it using YAML and
+query. `facts.numeric.<column>.sum/min/max` reuses the query engine over all known
+finite numeric values; known/unknown counts distinguish a partial known sum
+from a complete total. Declared unknown sentinels do not establish distinct
+identities. Zero and false remain known unless explicitly declared otherwise.
+The renderer resolves the original scalar, formats it using YAML and
 archives its source even when no rows are displayed. A scalar aggregate fact
 need not attach a table; a selection-level count preserves its referenced rows
 through the common formatter and pagination. Sums and averages must come from

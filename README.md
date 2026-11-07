@@ -1,10 +1,10 @@
 # Nerdush AI
 
-Version **1.1.53** removes retired tool factories, duplicate query/presentation
-layers, unregistered Telegram handlers and settings without an active consumer.
-The single E0 conversation graph, topology2 collectors, current presentation
-package and Redis persistence retain their existing ownership and execution.
-See [release 1.1.53](sources/docs/releases/1.1.53.md),
+Version **1.1.67** keeps conversational interpretation in E0, exposes all retained
+final selections for follow-ups, corrects unknown/distinct counts and provides
+full-selection numeric facts. Monitoring delivery preserves the chosen YAML
+columns, including explicit user requests.
+See [release 1.1.67](sources/docs/releases/1.1.67.md),
 [the cleanup boundary](sources/docs/runtime-cleanup.md) and
 [memory ownership and recovery](sources/docs/conversation-segment-memory.md).
 
@@ -12,8 +12,10 @@ Infrastructure inventory is read directly from the resident
 **topology2** object. Current monitoring uses **Livestatus through socat**; public
 web search uses **Tavily**. DuckDB, its SQL tool and its prompt have been removed.
 
-The existing NLP action IDs execute through these same data sources. Unmatched
-requests use the primary model/tool loop with ordered provider fallback. Role and
+Every conversational request uses the E0 model/tool loop with ordered provider
+fallback. The model interprets scope and blocking ambiguity; grammar matches do
+not execute conversational actions. Fixed commands such as `/live_crit` retain
+their shared action catalogue and infrastructure service. Role and
 style do not select data tools. Model final answers use a structured schema
 derived from the shared YAML standard; the renderer presents ordinary prose
 naturally. Infrastructure references, columns and requested row delivery are
