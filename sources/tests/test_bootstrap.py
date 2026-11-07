@@ -38,7 +38,7 @@ def test_persistence_and_checkpointing_are_shared(container):
 
 def test_graph_nodes_are_the_e0_flow(container):
     assert set(container.agent.graph.nodes) == {"__start__", "load_context", "detect_language", "route_request",
-        "execute_action", "prepare_prompt", "respond", "present_answer", "persist"}
+        "prepare_prompt", "respond", "present_answer", "persist"}
 
 
 

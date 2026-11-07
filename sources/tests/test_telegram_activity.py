@@ -408,7 +408,7 @@ def test_progress_policy_covers_each_runtime_stage(language):
     settings = TelegramActivitySettings()
     from nerdush.agent.progress import _NODE_PHASES
     for name in ("load_context", "detect_language", "route_request", "prepare_prompt",
-                 "respond", "execute_action", "present_answer", "persist"):
+                 "respond", "present_answer", "persist"):
         assert name in settings.progress_catalog["stages"]
         timeline = ProgressTimeline(settings, language)
         timeline.publish(ProgressEvent.create(request_id="r", phase=_NODE_PHASES[name], node=name))

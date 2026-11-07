@@ -451,7 +451,9 @@ def _render_rows(
         return values.formats.label("observations.no_rows", values.language)
     if not columns:
         return values.formats.render("answers.hidden_rows", count=len(rows))
-    monitoring = None if values.detail_rows else _monitoring_rows(rows, columns)
+    # A resolved YAML profile owns its columns, including requested exceptions.
+    # Compatibility row-shape detection must not rebuild that declaration.
+    monitoring = None if values.detail_rows or values.profile_owner is not None else _monitoring_rows(rows, columns)
     if monitoring is not None:
         rows = monitoring
         formats = values.formats
@@ -709,7 +711,10 @@ def fact_value(result: dict, path: str):
         if isinstance(value, dict) and remaining in value:
             value, parts = value[remaining], []
         elif isinstance(value, dict):
-            value = value[parts.pop(0)]
+            # Projected column names can contain dots before a fact operation.
+            size = next((size for size in range(len(parts) - 1, 0, -1)
+                         if ".".join(parts[:size]) in value), 1)
+            value, parts = value[".".join(parts[:size])], parts[size:]
         elif isinstance(value, list) and parts[0].isdecimal():
             value = value[int(parts.pop(0))]
         else:

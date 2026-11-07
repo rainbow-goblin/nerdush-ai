@@ -184,7 +184,6 @@ class AgentService(E0Nodes):
             ("load_context", self._load_context),
             ("detect_language", self._detect_language_node),
             ("route_request", self._route_request_node),
-            ("execute_action", self._execute_action_node),
             ("prepare_prompt", self._prepare_prompt_node),
             ("respond", self._respond_node),
             ("present_answer", self._present_answer_node),
@@ -194,13 +193,8 @@ class AgentService(E0Nodes):
         builder.add_edge(START, "load_context")
         builder.add_edge("load_context", "detect_language")
         builder.add_edge("detect_language", "route_request")
-        builder.add_conditional_edges(
-            "route_request",
-            lambda state: state["route_decision"]["destination"],
-            {"execute_action": "execute_action", "e0": "prepare_prompt"},
-        )
+        builder.add_edge("route_request", "prepare_prompt")
         builder.add_edge("prepare_prompt", "respond")
-        builder.add_edge("execute_action", "present_answer")
         builder.add_edge("respond", "present_answer")
         builder.add_edge("present_answer", "persist")
         builder.add_edge("persist", END)
@@ -372,7 +366,7 @@ class AgentService(E0Nodes):
                     self._lock_users[thread_id] = remaining
 
     async def _detect_language_node(self, state: AgentState) -> dict:
-        """Detect the input language before evaluating compiled NLP rules."""
+        """Detect input language without deciding conversational meaning."""
 
         routing_text = self._verified_routing_text(state)
 
@@ -617,11 +611,12 @@ class AgentService(E0Nodes):
     async def _persist(self, state: AgentState) -> dict:
         started = time.perf_counter()
         context = ConversationContext.from_dict(state["context"])
-        if str(state.get("route_decision", {}).get("request_kind", "")) != (
-            "execution_provenance"
-        ):
+        snapshot = request_snapshot()
+        # Keep the last actual tool execution available across explanations and
+        # clarification turns, without classifying their wording in code.
+        if snapshot.get("calls") or not context.last_execution_manifest:
             context.last_execution_manifest = build_execution_manifest(
-                snapshot=request_snapshot(),
+                snapshot=snapshot,
                 route_decision=dict(state.get("route_decision", {})),
                 messages=list(state.get("messages", [])),
             )

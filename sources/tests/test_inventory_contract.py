@@ -141,12 +141,18 @@ async def test_ordinary_unknown_string_is_not_a_classification_gap(runtime):
 
 
 @pytest.mark.parametrize("spec", [
-    {"type": "str", "unknown_values": ["unknown"]},
+    {"type": "str", "unknown_values": [0]},
     {"type": "enum", "values": ["physical"], "unknown_values": ["unknown"]},
 ])
-def test_uncertainty_policy_must_reference_declared_enum_values(spec):
+def test_uncertainty_policy_must_match_declared_scalar_type_and_enum_values(spec):
     with pytest.raises(SchemaError, match="unknown_values"):
         Declaration({"scalars": ["str"], "kinds": {"Record": {"fields": {"value": spec}}}})
+
+
+def test_string_uncertainty_is_explicit_and_type_checked():
+    declaration = Declaration({"scalars": ["str"], "kinds": {"Record": {"fields": {
+        "value": {"type": "str", "unknown_values": [""]}}}}})
+    assert declaration.kinds["Record"]["fields"]["value"]["unknown_values"] == [""]
 
 
 async def test_full_coverage_metadata_is_configurable_without_changing_retained_results(runtime):

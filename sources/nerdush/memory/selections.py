@@ -114,10 +114,16 @@ class SelectionArchive:
 def selection_context(archive: dict) -> dict:
     """Expose compact schemas and exact facts, rather than reloading full tables into prompts."""
     results = archive.get("results", {})
-    if archive.get("primary_refs"):
-        results = {ref: results[ref] for ref in archive["primary_refs"] if ref in results}
-    return {"previous_result": next(iter(results)) if len(results) == 1 else None,
-            "results": [{"result_ref": reference, "columns": result.get("columns") or
+    primary = [ref for ref in (archive.get("primary_refs") or results) if ref in results]
+    return {"previous_result": primary[0] if len(primary) == 1 else None,
+            "primary_result_refs": primary,
+            "results": [{"result_ref": reference, "primary": reference in primary,
+                         "result_handle": result.get("result_handle"),
+                         "generation": result.get("generation"),
+                         "source_dependencies": result.get("source_dependencies", []),
+                         "input_provenance": [{key: value for key, value in entry.items() if key != "input_provenance"}
+                                              for entry in result.get("input_provenance", [])],
+                         "columns": result.get("columns") or
                          list(dict.fromkeys(key for row in result.get("rows", []) for key in row)),
                          "facts": result.get("facts", {}), "source": result.get("source"),
                          "column_paths": result.get("column_paths", {}),

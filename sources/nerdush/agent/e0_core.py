@@ -110,39 +110,17 @@ class E0Nodes:
         return update
 
     async def _route_request_node(self, state: dict) -> dict:
+        """Keep conversational interpretation in E0, including clarification."""
+        self._verified_routing_text(state)
         observation = {
-            "decision_status": "unmatched",
+            "decision_status": "selected",
             "destination": "e0",
             "route_plan": [],
             "profile": "E0",
+            "policy": {"profile": "E0"},
         }
-        if self.nlp_router:
-            decision = await self.nlp_router.route(
-                self._verified_routing_text(state),
-                state.get("messages", []),
-                language=state.get("detected_language"),
-                language_confidence=state.get("language_confidence"),
-            )
-            observation.update(decision.as_dict())
-        plans = observation.get("route_plan", [])
-        if observation.get("destination") == "execution_provenance":
-            observation["request_kind"] = "execution_provenance"
-        supported = set(self.settings.action_catalog.document["actions"])
-        deterministic = (
-            observation.get("decision_status") == "selected"
-            and bool(plans)
-            and all(p.get("action_id") in supported for p in plans)
-        )
-        observation["destination"] = "execute_action" if deterministic else "e0"
-        observation["profile"] = "E0"
-        # Old delegation policy has no effect in the new runtime.
-        observation.pop("delegation_policy", None)
-        observation["policy"] = {"profile": "E0"}
         record_route_decision(observation)
-        return {
-            "route_decision": observation,
-            "route_plan": plans if deterministic else [],
-        }
+        return {"route_decision": observation, "route_plan": []}
 
     async def _runtime_context(self, thread_id: str) -> AgentRuntimeContext:
         metadata = await self.sessions.metadata(thread_id)
@@ -296,8 +274,7 @@ class E0Nodes:
                         ensure_ascii=False,
                     )
                 )
-                if state.get("route_decision", {}).get("request_kind")
-                == "execution_provenance"
+                if state.get("context", {}).get("last_execution_manifest")
                 else "",
             ),
         ]
@@ -498,17 +475,6 @@ class E0Nodes:
                 "answer_repairs": repair,
             },
         }
-
-    async def _execute_action_node(self, state: dict) -> dict:
-        """Execute compiled routes through the model's shared query service."""
-        from nerdush.infrastructure_query.actions import InfrastructureActions
-        from nerdush.tool_runtime import tool_call_origin
-
-        with tool_call_origin("action"):
-            draft = await InfrastructureActions(
-                self.infrastructure_service, self.settings.action_catalog
-            ).execute(state["route_plan"], language=state.get("detected_language", "en"), scope=graph_scope())
-        return {"draft": draft.model_dump(), "response_plan": {"selected_model": []}}
 
     async def _present_answer_node(self, state: dict) -> dict:
         draft = self.settings.e0_declaration.standard.normalize_answer(state["draft"])

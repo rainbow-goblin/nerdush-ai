@@ -69,20 +69,17 @@ with INFO query logs without changing graph generation or collection time.
 
 ```mermaid
 flowchart TD
-  A[Context and language] --> B[NLP route]
-  B -->|Matched| C[Deterministic action]
-  B -->|Unmatched| E["Primary model: understand and execute"]
+  A[Context and language] --> E["E0 model: interpret or clarify"]
   E --> G[Configured tools]
   G --> E
-  C --> H[Presentation and persistence]
   E --> H
 ```
 
-The existing action IDs remain: monitoring_summary, host_status, compare_hosts,
-fleet_resources, host_group_report and host_logs_today. Resources use resident
-queries. Host/group state uses socket queries. Problem summaries use the focused
-monitoring report. Missing log support is stated explicitly. Deterministic calls
-cross the same tool logging, source-switch and retained-result boundary.
+All conversational requests enter E0. Grammar matches cannot select or execute
+an action before the model interprets entity roles, scope and ambiguity. Language
+detection remains available. The action catalogue is retained for explicit fixed
+commands such as `/live_crit`, which cross the same infrastructure service, tool
+logging, source-switch and retained-result boundary.
 
 `base.yml`, `interpret.yml` and the execution profile form the stable prompt.
 The primary model interprets the current objective and relevant dialogue, selects

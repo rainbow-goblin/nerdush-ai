@@ -611,6 +611,22 @@ def test_timestamp_format_and_timezone_are_owned_by_yaml(runtime):
     assert '01/01/1970' in answer and '1970-01-01' not in answer
 
 
+@pytest.mark.parametrize('requested', [[], ['F0392']])
+def test_monitoring_finding_stays_primary_and_check_respects_explicit_request(runtime, requested):
+    agent, _, _, graph = runtime
+    rows = [{'host': 'alpha', 'service': 'Filesystem /', 'state': 'CRIT',
+             'output': 'Used: 94%. ' + 'Long diagnostic text. ' * 12}]
+    draft, _ = draft_for(agent, graph, rows, 'q041_g03',
+                         {'F0391': 'host', 'F0392': 'service', 'F0393': 'state', 'F0394': 'output'},
+                         requested=requested)
+    answer = render(agent, graph, draft)
+    assert ('Check' in answer.tables[0].headers) == bool(requested)
+    assert answer.tables[0].preserve_columns and answer.tables[0].owner_heading
+    pending = PendingReply.parse(answer, chunk_size=4000, page_rows=10, width_chars=40)
+    assert all(not unit.compact for unit in pending.units if unit.row is not None)
+    assert 'Used: 94%' in pending.pages(None)[0].text
+
+
 def test_profile_configuration_rejects_duplicate_field_ids():
     catalog=yaml.safe_load((ROOT/'YAML/presentation/profiles.yml').read_text())
     catalog['profiles']['switch_identity']['fields']['F0010']=catalog['profiles']['server_adapters']['fields']['F0010']

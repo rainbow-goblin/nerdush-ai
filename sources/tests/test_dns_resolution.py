@@ -285,6 +285,15 @@ async def test_indirect_mount_aliases_belong_to_server_not_reporting_client(sett
     assert observed and all(origin.source == "dns" and origin.source_observed_at for origin in observed)
 
 
+async def test_unresolved_mount_identity_is_not_counted_as_a_known_distinct_host(settings):
+    query = engine(settings, graph())
+    result = await query.query("MATCH (m:SemanticNfsMount) RETURN m.resolved_server_host AS server", scope="unknown-server")
+    assert result["rows"] and all(row["server"] in (None, "") for row in result["rows"])
+    assert result["facts"]["known"]["server"] == 0
+    assert result["facts"]["distinct"]["server"] == 0
+    assert result["coverage"]["field_counts"]["server"]["known"] == 0
+
+
 @pytest.mark.parametrize("condition", ["shared_ip", "multiple_hosts", "unknown_address", "split_view"])
 async def test_ambiguous_and_conflicting_dns_never_merges_or_assigns_host_aliases(condition):
     snapshot, transport = graph(), Transport()

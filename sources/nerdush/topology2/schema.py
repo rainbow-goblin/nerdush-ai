@@ -740,8 +740,9 @@ class Declaration:
             numeric_values = declared in {"int", "float"} and isinstance(values, list) and all(
                 type(value) in ({int} if declared == "int" else {int, float}) and math.isfinite(value)
                 for value in values)
-            if not (enum_values or numeric_values):
-                raise SchemaError(f"{kind}.{field}: unknown_values must match declared enum or numeric type")
+            text_values = declared == "str" and isinstance(values, list) and all(isinstance(value, str) for value in values)
+            if not (enum_values or numeric_values or text_values):
+                raise SchemaError(f"{kind}.{field}: unknown_values must match declared enum, numeric or string type")
         bounds = spec.get("range")
         if bounds is not None and (
             declared not in {"int", "float"} or not isinstance(bounds, list) or len(bounds) != 2

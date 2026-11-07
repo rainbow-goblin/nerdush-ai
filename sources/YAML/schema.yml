@@ -1476,6 +1476,7 @@ query_aliases:
     resolved_server_host:
       type: str
       alias_of: source_host
+      unknown_values: ['']
       dependencies:
       - source_host
       description: Uniquely resolved canonical server host; unknown does not mean the reported server address is missing.
@@ -1513,6 +1514,7 @@ query_aliases:
     resolved_server_host:
       type: str
       alias_of: source_host
+      unknown_values: ['']
       dependencies:
       - source_host
       description: Canonical server identity when uniquely resolved.
@@ -1828,7 +1830,7 @@ kinds:
       authority: {type: str, required: true, constructor_required: true, description: Exact reported server name or IP; prefer reported_server. This is not necessarily a resolved Host.}
       authority_type: {type: enum, values: [hostname, short_name, ipv4, ipv6], required: true, constructor_required: true, description: 'Syntax of the reported server identifier, independent of identity resolution.'}
       source_path: {type: path, required: true, constructor_required: true, description: Remote filesystem path on the server; prefer remote_path. Never substitute for the local mount path.}
-      source_host: {type: str, default: '', description: 'Uniquely resolved server Host name, when known; prefer resolved_server_host.'}
+      source_host: {type: str, default: '', unknown_values: [''], description: 'Uniquely resolved server Host name, when known; prefer resolved_server_host.'}
 
   SemanticNfsExport:
     description: "One server-side NFS export derived from source monitoring evidence."
@@ -2423,7 +2425,7 @@ kinds:
       kind:         {type: enum, values: [nfs, cifs], required: true, description: "Normalized object/service role within this graph branch.", constructor_required: true}
       source:       {type: str, description: "Original reported remote mount source, before host/path resolution."}
       source_path:  {type: path, required: true, description: "Remote exported/share path for this mount.", constructor_required: true}
-      source_host:  {type: str, ref: Host.name, description: "Resolved remote source host name reference, when available."}
+      source_host:  {type: str, ref: Host.name, unknown_values: [''], description: "Resolved remote source host name reference, when available."}
 
   NetworkSection:
     description: "Static network configuration, interfaces, routes and unresolved neighbor evidence."

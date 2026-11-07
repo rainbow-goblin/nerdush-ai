@@ -39,8 +39,12 @@ selection:
   require_profiles: true
   implicit_details: false
   custom_profile: custom
-guidance: 'Every displayed result declares a YAML profile. Choose the matching named context, discover it, and bind
-  field IDs (or their explicit binding_keys) to exact source keys. requested_fields uses those IDs/keys or an exactly bound query column; it never names an unbound field. Custom is an explicit YAML layout for a genuinely different shape, not a shortcut around field
+guidance: 'Every displayed result declares a YAML profile. Choose and discover the matching named context. Declare
+  requested_fields only when the user explicitly requests those fields in the current or inherited view. A field
+  occurring in query rows, schema, tools or a previous default answer is not itself a user request. For ordinary
+  monitoring problems use monitoring_problems or q041_g03, keep the finding primary, and leave Check on_request.
+  An explicit user request for Check is supported and must be honored.
+  Bind field IDs (or their explicit binding_keys) to exact source keys. requested_fields uses those IDs/keys or an exactly bound query column; it never names an unbound field. Custom is an explicit YAML layout for a genuinely different shape, not a shortcut around field
   preferences: it declares columns, details, owner and row_keys in the same binding. Never use Presentation.columns/result_columns
   while profiles are enabled. The model owns meaning, scope and requested exceptions; code checks structure and executes
   YAML. Row keys describe the displayed entity and must be unique within owner; a failed grain check requires correcting
@@ -6013,8 +6017,11 @@ profiles:
     section: Мониторинг
     example_context: Текущие проблемы мониторинга
     source_table: Q041-G01
+    preserve_columns: true
+    owner_heading: true
     fields:
       F0384:
+        binding_keys: [check, service]
         labels:
           ru: Проверка
           en: Check
@@ -6027,6 +6034,7 @@ profiles:
         column:
           compact: true
       F0385:
+        binding_keys: [state]
         labels:
           ru: Состояние
           en: State
@@ -6039,6 +6047,7 @@ profiles:
         column:
           compact: true
       F0386:
+        binding_keys: [output, plugin_output, details]
         labels:
           ru: Описание проблемы
           en: Finding
@@ -6117,6 +6126,8 @@ profiles:
     section: Мониторинг
     example_context: Текущие проблемы мониторинга
     source_table: Q041-G03
+    preserve_columns: true
+    owner_heading: true
     fields:
       F0391:
         binding_keys: [host, host_name, owner]
