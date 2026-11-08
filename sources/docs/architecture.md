@@ -166,3 +166,20 @@ remain. The removed interpretation cache is no longer read or written; its old
 Redis keys are not deleted. Provider prompt caching and evidence reuse remain. There is no SQL database dependency. Removed SQL ingestion/memory settings
 and Live-table refresh settings are absent from the shipped `config.yml`.
 
+
+
+### Telegram image input
+
+The same authorized Telegram handler accepts photos, image documents and replies
+to images. Media groups share one ordered E0 input after a configurable quiet
+period. SessionRepository retains validated image bytes in an expiring
+session-scoped Redis hash; user messages carry typed digest/provenance references.
+The canonical transcript, archive reducer and LangGraph checkpoints contain no
+base64 payloads. Immediately before a provider call the existing model pipeline
+hydrates referenced images into LangChain standard image blocks. Only explicitly
+image-capable configured candidates are eligible, and input budgets include a
+configurable per-image reserve. Model serialization is shared with ordinary E0
+execution, fallback and tool use. Referenced images in the working window survive
+restart; textual archive retrieval does not itself hydrate older images. Missing
+bytes are disclosed to the model. Raw uploads and their model interpretation do
+not constitute confirmed incident knowledge.

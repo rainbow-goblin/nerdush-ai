@@ -289,7 +289,8 @@ def redact_log_content(value: str, limit: int | None) -> str:
 
 # Redact the requested value.
 def _redact(value: str, limit: int | None) -> str:
-    text = value
+    text = re.sub(r'data:image/[^;,\s]+;base64,[A-Za-z0-9+/=]+', '[IMAGE REDACTED]', value)
+    text = re.sub(r'(["\']base64["\']\s*:\s*["\'])[A-Za-z0-9+/=]+', r'\1[IMAGE REDACTED]', text)
     # Credential values inside JSON may contain whitespace and escaped quotes.
     text = re.sub(
         r'(?i)("(?:api[_-]?key|token|password|secret|access_token|authorization)"\s*:\s*")((?:\\.|[^"\\])*)(")',
@@ -312,6 +313,7 @@ def redact_log_value(value: Any, limit: int | None, *, key: str = "") -> Any:
     """Preserve diagnostic structures while masking credentials at every depth."""
     if isinstance(value, str):
         if key.lower().replace("-", "_") in {
+            "base64",
             "api_key",
             "apikey",
             "token",

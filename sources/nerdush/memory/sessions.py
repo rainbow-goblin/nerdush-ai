@@ -12,6 +12,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
 
+from nerdush.images import ImageReference, image_metadata
 from nerdush.config import SessionLifecycleSettings
 from nerdush.observability.llm_logging import HTTP_USAGE_COUNTERS, redact_log_content
 
@@ -41,7 +42,17 @@ class SessionRepository:
             thread_id, request_id
         )
 
-    async def completed_turn(self, thread_id: str, request_id: str, user_text: str):
+    @staticmethod
+    def input_hash(user_text: str, images=None) -> str:
+        """Include attachment identity in retry leases while retaining text-only hashes."""
+        text = redact_log_content(user_text, None)
+        if images:
+            refs = image_metadata(images)['nerdush_images']
+            text += '\0' + json.dumps([{key: ref[key] for key in ('digest', 'relation', 'message_id')}
+                                        for ref in refs], sort_keys=True)
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    async def completed_turn(self, thread_id: str, request_id: str, user_text: str, *, images=None):
         """A retry reuses the committed answer without another model/tool execution."""
         raw = await self.redis.get(self._request_key(thread_id, request_id))
         if not raw:
@@ -49,7 +60,7 @@ class SessionRepository:
         marker = json.loads(raw)
         if (
             marker["input_hash"]
-            != hashlib.sha256(redact_log_content(user_text, None).encode()).hexdigest()
+            != self.input_hash(user_text, images)
         ):
             raise ValueError("request_id_reused_with_other_input")
         rows = await self.load_records(
@@ -466,11 +477,15 @@ class SessionRepository:
 
     # Produce touch for conversation persistence.
     async def _touch(self, key: str, seconds: int | None = None) -> None:
+        if key.endswith(':messages'):
+            await self.redis.expire(key.removesuffix(':messages') + ':images', seconds or self.ttl_seconds)
         if getattr(self.lifecycle, "retention_cleanup_enabled", True):
             await self.redis.expire(key, seconds or self.ttl_seconds)
 
     # Produce pipeline touch for conversation persistence.
     def _pipeline_touch(self, pipeline, key: str, seconds: int | None = None) -> None:
+        if key.endswith(':messages'):
+            pipeline.expire(key.removesuffix(':messages') + ':images', seconds or self.ttl_seconds)
         if getattr(self.lifecycle, "retention_cleanup_enabled", True):
             pipeline.expire(key, seconds or self.ttl_seconds)
 
@@ -478,6 +493,21 @@ class SessionRepository:
     @staticmethod
     def _key(thread_id: str) -> str:
         return f"nerdush:session:{thread_id}:messages"
+
+    @staticmethod
+    def _images_key(thread_id: str) -> str:
+        """Keep attachment bytes under the same session boundary and expiry."""
+        return f"nerdush:session:{thread_id}:images"
+
+    async def save_image(self, thread_id: str, reference: ImageReference, data: bytes) -> None:
+        """Persist validated bytes separately from the canonical transcript."""
+        if hashlib.sha256(data).hexdigest() != reference.digest:
+            raise ValueError('image_digest_mismatch')
+        key = self._images_key(thread_id)
+        async with self.redis.pipeline(transaction=True) as pipe:
+            pipe.hset(key, reference.digest, json.dumps({'base64': base64.b64encode(data).decode('ascii')}))
+            pipe.expire(key, self.ttl_seconds)
+            await pipe.execute()
 
     # Build the meta key from thread_id.
     @staticmethod
@@ -541,7 +571,7 @@ class SessionRepository:
             if record.role == "assistant":
                 messages.append(AIMessage(content=record.content, id=record.id))
             else:
-                messages.append(HumanMessage(content=record.content, id=record.id))
+                messages.append(HumanMessage(content=record.content, id=record.id, additional_kwargs=image_metadata(record.images)))
         return messages
 
     # Load records.
@@ -569,6 +599,7 @@ class SessionRepository:
                     created_at=item.get("created_at"),
                     turn_id=item.get("turn_id"),
                     request_id=item.get("request_id"),
+                    images=item.get("images", []),
                     entity_references=item.get("entity_references", {}),
                     entity_locators=item.get("entity_locators", {}),
                 )
@@ -609,6 +640,7 @@ class SessionRepository:
         lock_token: str | None = None,
         entity_references: dict[str, str] | None = None,
         entity_locators: dict[str, dict[str, str]] | None = None,
+        images: list | None = None,
     ) -> TurnReceipt | None:
         """Atomically append the canonical turn, context and derived-work jobs."""
 
@@ -635,6 +667,7 @@ class SessionRepository:
                     "id": user_message_record_id,
                     "role": "user",
                     "content": user_text,
+                    "images": image_metadata(images or []).get("nerdush_images", []),
                     "created_at": user_at,
                     "turn_id": turn_id,
                     "request_id": (
@@ -699,7 +732,7 @@ class SessionRepository:
                             value = json.loads(raw)
                             if (
                                 value["input_hash"]
-                                != hashlib.sha256(user_text.encode()).hexdigest()
+                                != self.input_hash(user_text, images)
                             ):
                                 raise ValueError("request_id_reused_with_other_input")
                             return (
@@ -747,9 +780,7 @@ class SessionRepository:
                             marker,
                             json.dumps(
                                 {
-                                    "input_hash": hashlib.sha256(
-                                        user_text.encode()
-                                    ).hexdigest(),
+                                    "input_hash": self.input_hash(user_text, images),
                                     "from_seq": seq_to - 1,
                                     "to_seq": seq_to,
                                     "receipt_id": receipt.receipt_id if receipt else "",
@@ -1181,6 +1212,7 @@ class SessionRepository:
         await self.redis.delete(
             self._key(thread_id),
             self._meta_key(thread_id),
+            self._images_key(thread_id),
         )
 
     # Save context.
@@ -1262,6 +1294,7 @@ class SessionRepository:
                     if getattr(self.lifecycle, "retention_cleanup_enabled", True):
                         async with self.redis.pipeline(transaction=True) as pipeline:
                             pipeline.expire(meta_key, remaining)
+                            pipeline.expire(self._images_key(thread_id), remaining)
                             if await self.redis.exists(message_key):
                                 pipeline.expire(message_key, remaining)
                             await pipeline.execute()

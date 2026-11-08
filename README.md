@@ -27,6 +27,18 @@ The existing Ansible inventory pass also reads PCI display controllers with
 join the existing Checkmk inventory and monitoring bindings. See
 [release 1.0.105](sources/docs/releases/1.0.105.md).
 
+## Images in Telegram
+
+Send a photo or JPEG/PNG/WebP image document with an optional caption. Reply to an
+image for a specific follow-up; albums are collected into one ordered request.
+The existing E0 model reads the image and can consult the usual infrastructure
+tools when required. Image observations remain user-supplied evidence.
+
+Configure `telegram.images` and model-profile `supports_images` in
+`sources/config.yml`. Install the updated requirements (including Pillow) in the
+existing runtime before restarting. See [1.1.68 release notes](sources/docs/releases/1.1.68.md)
+for retention, archive boundaries and validation details.
+
 ## Queries and results
 
 `query_infrastructure(query, parameters, freshness)` now uses a documented

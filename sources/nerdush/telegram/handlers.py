@@ -37,6 +37,7 @@ from nerdush.message_formats import MessageFormats, default_message_formats
 from nerdush.topology2.dump import write_graph2_dump
 from nerdush.topology2.repository import Topology2Unavailable
 
+from .images import collect_images, image_file
 from .activity import TelegramActivity
 from .formatting import (
     markdown_to_plain_text,
@@ -913,23 +914,46 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     runtime = _runtime(context)
     session_revision = runtime.session_revision(conversation_id)
 
+    message = update.effective_message
+    has_image_input = image_file(message) is not None or image_file(getattr(message, 'reply_to_message', None)) is not None
+    images = []
+    group_id = getattr(message, 'media_group_id', None)
+    if group_id and has_image_input and not _is_forward(update):
+        runtime.buffer_album(conversation_id, group_id, message.message_id, _compose_input(update), None)
+    image_thread_id = None
+    if has_image_input:
+        async with runtime.conversation_lock(conversation_id):
+            if session_revision != runtime.session_revision(conversation_id):
+                return
+            image_thread_id = await _thread_id(update, container)
+            try:
+                images = await collect_images(message, container.sessions, image_thread_id,
+                                              container.settings.telegram.images)
+            except ValueError as exc:
+                if group_id:
+                    runtime.discard_album(conversation_id, group_id)
+                await _send_reply_page(update, container.settings.telegram.images.error_notice.format(reason=str(exc)),
+                                       container.settings.telegram.reply_timeout_seconds, formats)
+                return
+
     if _is_forward(update):
         async with runtime.conversation_lock(conversation_id):
             if session_revision != runtime.session_revision(conversation_id):
                 return
-            if not _message_text(update.effective_message):
+            if not _message_text(update.effective_message) and not images:
                 logger.info(
                     "TELEGRAM_FORWARD_BUFFER_SKIPPED reason=no_text conversation_id=%s",
                     conversation_id,
                 )
                 return
-            text = _compose_input(update)
+            text = _compose_input(update) or container.settings.telegram.images.default_prompt
             source_chat_id, source_message_id = _forward_source(update)
             count = runtime.add_pending_forward(
                 conversation_id,
                 text,
                 source_chat_id=source_chat_id,
                 source_message_id=source_message_id,
+                images=tuple(images),
             )
             logger.info(
                 "TELEGRAM_FORWARD_BUFFERED conversation_id=%s count=%d source_chat_id=%s source_message_id=%s",
@@ -940,16 +964,31 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             )
         return
 
-    if continuation_count(_message_text(update.effective_message), 10) is False:
+    album_text = None
+    if group_id and images:
+        if not runtime.buffer_album(conversation_id, group_id, message.message_id, _compose_input(update), images):
+            return
+        await asyncio.sleep(container.settings.telegram.images.album_wait_seconds)
+        if session_revision != runtime.session_revision(conversation_id):
+            return
+        album = runtime.take_album(conversation_id, group_id, message.message_id)
+        if album is None:
+            return
+        images = [ref for row in album for ref in row[2]]
+        album_text = "\n\n".join(row[1] for row in album if row[1])
+
+    if has_image_input or continuation_count(_message_text(update.effective_message), 10) is False:
         runtime.clear_reply(conversation_id)
     async with runtime.conversation_lock(conversation_id):
         if session_revision != runtime.session_revision(conversation_id):
             return
-        if await _continue_reply(update, context, _message_text(update.effective_message)):
+        if not has_image_input and await _continue_reply(update, context, _message_text(update.effective_message)):
             return
 
-    routing_text = _message_text(update.effective_message)
-    text = _compose_input(update)
+    routing_text = album_text if album_text is not None else _message_text(message)
+    text = album_text if album_text is not None else _compose_input(update)
+    if images and not text.strip():
+        text = (text + "\n\n" + container.settings.telegram.images.default_prompt).strip()
     if not text:
         await _send_reply_page(update, formats.render('commands.handle_message.this_file_type_is_not'), TelegramSettings.model_fields["reply_timeout_seconds"].default, formats)
         return
@@ -1003,6 +1042,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 )
             elif pending_forwards:
                 text = _combine_pending_forwards(pending_forwards, text)
+                images = [ref for item in pending_forwards for ref in item.images] + images
                 logger.info(
                     "TELEGRAM_FORWARD_BATCH_FLUSHED conversation_id=%s count=%d",
                     conversation_id,
@@ -1014,6 +1054,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 for attempt in range(3):
                     try:
                         request.thread_id = await _thread_id(update, container)
+                        if image_thread_id is not None and request.thread_id != image_thread_id:
+                            raise ValueError('image_session_changed')
                         routing_fingerprint = hashlib.sha256(
                             routing_text.encode("utf-8")
                         ).hexdigest()[:16]
@@ -1032,6 +1074,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                                     request.thread_id,
                                     text,
                                     routing_text=routing_text,
+                                    **({"images": images} if images else {}),
                                     request_id=request.request_id,
                                     progress_callback=activity.publish,
                                     request_origin={
@@ -1051,6 +1094,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                                 request.thread_id,
                                 text,
                                 routing_text=routing_text,
+                                **({"images": images} if images else {}),
                                 request_id=request.request_id,
                                 progress_callback=activity.publish,
                                 request_origin={

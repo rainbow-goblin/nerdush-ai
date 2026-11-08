@@ -250,6 +250,7 @@ def _build_shared(settings, redis, organizations):
         redis.checkpoints, settings.agent.conversation_segments
     )
     agent = AgentService(
+        image_settings=settings.telegram.images,
         settings=settings.agent,
         models=models,
         sessions=sessions,

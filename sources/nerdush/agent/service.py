@@ -83,6 +83,8 @@ from .runtime_context import AgentRuntimeContext
 from .state import AgentState
 from .topology2_tool import graph_scope
 
+from nerdush.images import image_metadata
+
 logger = logging.getLogger(__name__)
 
 
@@ -107,7 +109,10 @@ class AgentService(E0Nodes):
         nlp_router=None,
         checkpointer=None,
         organization_settings=None,
+        image_settings=None,
     ):
+        from nerdush.images import ImageSettings
+        self.image_settings = image_settings or ImageSettings()
         self.organization_settings = organization_settings
         tool_names = [tool.name for tool in tools]
         if ("query_infrastructure" not in tool_names
@@ -384,6 +389,7 @@ class AgentService(E0Nodes):
         reference = bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,253}", routing_text))
         nonlinguistic = reference and (bool(re.fullmatch(r"[A-Z0-9]+", routing_text)) or any(
             character.isdigit() or character in ".:-" for character in routing_text))
+        nonlinguistic = nonlinguistic or (not routing_text.strip() and bool(state.get("images")))
         if self.settings.response_language.inherit_short_reference_language and nonlinguistic:
             for message in reversed(state.get("messages", [])):
                 if not isinstance(message, HumanMessage):
@@ -422,7 +428,8 @@ class AgentService(E0Nodes):
     def _verified_routing_text(state: AgentState) -> str:
         """Fail closed if request-local graph channels were mixed or replaced."""
 
-        routing_text = str(state.get("routing_text") or state.get("user_text") or "")
+        routing_text = str(state["routing_text"] if state.get("routing_text") is not None
+                           else state.get("user_text") or "")
         expected = str(state.get("request_fingerprint") or "")
         actual = _text_fingerprint(routing_text)
         if expected and actual != expected:
@@ -439,7 +446,8 @@ class AgentService(E0Nodes):
     ) -> list:
         from nerdush.memory.sessions import SessionRepository
         ids = SessionRepository.message_ids(state["thread_id"], state["request_id"])
-        current_user = HumanMessage(content=state["user_text"], id=ids[0])
+        current_user = HumanMessage(content=state["user_text"], id=ids[0],
+                                    additional_kwargs=image_metadata(state.get("images", [])))
         final = AIMessage(content=answer, id=ids[1], additional_kwargs=metadata)
         if state.get("segment_rolled_over"):
             frozen = prepared_messages or [current_user]
@@ -508,6 +516,7 @@ class AgentService(E0Nodes):
                     ),
                     context_length=context_length,
                     max_output_tokens=configured_output,
+                    supports_images=getattr(profile, "supports_images", False),
                 )
             )
 
@@ -542,6 +551,8 @@ class AgentService(E0Nodes):
                         search_round_limit=min(self.settings.max_tool_iterations,
                                                max(0, self.settings.max_model_calls - 1)),
                         runtime_messages=self.settings.e0_declaration.runtime_messages,
+                        sessions=self.sessions,
+                        image_settings=self.image_settings,
                     ),
                 ],
             )
@@ -687,6 +698,7 @@ class AgentService(E0Nodes):
                             if self.segment_manager else None),
                 entity_references=entity_references,
                 entity_locators=entity_locators,
+                images=state.get("images", []),
             )
         else:
             await asyncio.gather(
@@ -812,6 +824,7 @@ class AgentService(E0Nodes):
         user_text: str,
         *,
         routing_text: str | None = None,
+        images: list | None = None,
         request_id: str | None = None,
         progress_callback: ProgressCallback | None = None,
         request_origin: Mapping[str, object] | None = None,
@@ -856,6 +869,7 @@ class AgentService(E0Nodes):
                         thread_id=thread_id,
                         user_text=user_text,
                         routing_text=routing_text,
+                        images=images or [],
                         request_fingerprint=request_fingerprint,
                         progress_callback=progress_callback,
                         request_origin=request_origin,
@@ -991,7 +1005,8 @@ class AgentService(E0Nodes):
                 # A failed attempt uses the same session metadata counters.
                 if not success and usage.get("calls"):
                     try:
-                        if await self.sessions.completed_turn(thread_id, request_id, user_text) is None:
+                        if await self.sessions.completed_turn(thread_id, request_id, user_text,
+                                                               **({"images": images} if images else {})) is None:
                             await self.sessions.record_llm_usage(thread_id, usage)
                     except Exception:
                         logger.exception("FAILED_REQUEST_USAGE_PERSIST_FAILED request_id=%s", request_id)
@@ -1013,9 +1028,11 @@ class AgentService(E0Nodes):
         request_fingerprint: str,
         progress_callback: ProgressCallback | None,
         request_origin: Mapping[str, object] | None,
+        images: list | None = None,
     ) -> str:
         if hasattr(self.sessions, "completed_turn"):
-            committed = await self.sessions.completed_turn(thread_id, request_id, user_text)
+            committed = await self.sessions.completed_turn(thread_id, request_id, user_text,
+                                                               **({"images": images} if images else {}))
             if committed is not None:
                 return committed
         with tool_request_scope(
@@ -1078,6 +1095,7 @@ class AgentService(E0Nodes):
                         "request_id": request_id,
                         "thread_id": thread_id,
                         "user_text": user_text,
+                        "images": image_metadata(images or []).get("nerdush_images", []),
                         "routing_text": routing_text,
                         "request_fingerprint": request_fingerprint,
                         "user_received_at": time.time(),

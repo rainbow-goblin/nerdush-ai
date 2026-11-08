@@ -940,3 +940,10 @@ Native Livestatus queries are separate and use the socket, not virtual SQL table
 
 
 
+
+
+Image transport limits, notices, album quiet period and token reservation are
+operator settings under `telegram.images` in `config.yml`. Model definitions
+must opt in with `supports_images: true`. Image evidence interpretation and
+corroboration policy extend the existing `prompts/e0.yml`; no vision-only prompt
+or separate domain executor is introduced.

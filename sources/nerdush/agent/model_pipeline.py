@@ -11,6 +11,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 from langgraph.errors import GraphBubbleUp
 
+from nerdush.images import ImageSettings, has_images, hydrate_images
 from nerdush.config import ConversationSegmentSettings, RetrySettings
 from nerdush.observability import (
     begin_model_call,
@@ -57,6 +58,7 @@ class ModelCallCandidate:
     context_length: int
     max_output_tokens: int
     api_model_name: str = ""
+    supports_images: bool = False
 
 
 def selected_model_candidate(messages: list) -> tuple[str, str, str] | None:
@@ -354,10 +356,14 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
         retry_settings: RetrySettings | None = None,
         search_round_limit: int | None = None,
         runtime_messages: dict | None = None,
+        sessions=None,
+        image_settings: ImageSettings | None = None,
     ) -> None:
         super().__init__()
         if not candidates:
             raise ValueError("model call pipeline requires at least one candidate")
+        self.sessions = sessions
+        self.image_settings = image_settings or ImageSettings()
         self.candidates = list(candidates)
         self.budget_settings = budget_settings
         self.retry_settings = retry_settings or RetrySettings(provider_max_attempts=1)
@@ -372,7 +378,12 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
     ) -> ModelResponse:
         last_exception: Exception | None = None
         model_call_index = begin_model_call()
-        for index, candidate in enumerate(self.candidates):
+        requires_images = has_images(request.messages)
+        eligible = [candidate for candidate in self.candidates
+                    if not requires_images or candidate.supports_images]
+        if not eligible:
+            raise RuntimeError("no_image_capable_model_configured")
+        for index, candidate in enumerate(eligible):
             if index:
                 with progress_operation("model_fallback", model=candidate.api_model_name or candidate.model_name,
                                         connection=candidate.connection_name,
@@ -405,6 +416,10 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
             final_only = search_complete or remaining < self.budget_settings.tool_result_reserve_tokens
             if final_only and self.answer_schema is None:
                 raise ModelInputBudgetExceeded("no reserved input space remains for another tool exchange")
+            canonical_messages = messages
+            if requires_images:
+                messages = await hydrate_images(messages, self.sessions,
+                                                request.runtime.context.thread_id, self.image_settings)
             candidate_request = request.override(
                 model=candidate.model,
                 messages=messages,
@@ -450,7 +465,7 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                         rejected = AIMessage(content=json.dumps({"rejected_answer":
                             raw.tool_calls if raw is not None and raw.tool_calls else getattr(raw, "content", "")},
                             ensure_ascii=False))
-                        raise AnswerStructureError([*bound_request.messages, rejected],
+                        raise AnswerStructureError([*canonical_messages, rejected],
                                                    "invalid_structured_answer") from exc
                     except Exception as exc:
                         if not continuation_fallback_used and prepare_continuation_fallback(exc):
@@ -464,12 +479,12 @@ class ModelCallPipelineMiddleware(AgentMiddleware):
                     if response.structured_response is not None and message is not None and any(
                             call["name"] in {getattr(tool, "name", "") for tool in bound_request.tools}
                             for call in message.tool_calls):
-                        raise AnswerStructureError([*bound_request.messages,
+                        raise AnswerStructureError([*canonical_messages,
                                                     AIMessage(content="Final answer mixed with data acquisition.")],
                                                    "final_answer_must_follow_data_tools")
                     if (bound_request.response_format is not None and response.structured_response is None
                             and message is not None and not message.tool_calls):
-                        raise AnswerStructureError([*bound_request.messages, *response.result])
+                        raise AnswerStructureError([*canonical_messages, *response.result])
                     measured["tools"] = len(message.tool_calls) if message else 0
                     return response
 

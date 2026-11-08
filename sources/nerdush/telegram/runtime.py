@@ -37,6 +37,7 @@ class ActiveRequest:
 class PendingForward:
     text: str
     received_at: float
+    images: tuple[dict, ...] = ()
     source_chat_id: int | str | None = None
     source_message_id: int | None = None
 
@@ -59,6 +60,8 @@ class TelegramRuntime:
         self._pending_forwards: defaultdict[str, list[PendingForward]] = defaultdict(list)
         self._pending_forward_ttl_seconds = 86_400
         self._pending_replies: dict[str, PendingReply] = {}
+        self._failed_albums: dict[tuple[str, str], float] = {}
+        self._pending_albums: dict[tuple[str, str], list[tuple[int, str, list | None, float]]] = {}
         self._session_revisions: defaultdict[str, int] = defaultdict(int)
 
     # Produce conversation lock for Telegram presentation and delivery.
@@ -70,6 +73,7 @@ class TelegramRuntime:
         conversation_id: str,
         text: str,
         *,
+        images: tuple[dict, ...] = (),
         source_chat_id: int | str | None = None,
         source_message_id: int | None = None,
     ) -> int:
@@ -78,6 +82,7 @@ class TelegramRuntime:
         self._pending_forwards[conversation_id].append(
             PendingForward(
                 text=text,
+                images=images,
                 received_at=time.time(),
                 source_chat_id=source_chat_id,
                 source_message_id=source_message_id,
@@ -103,6 +108,35 @@ class TelegramRuntime:
             else:
                 self._pending_forwards.pop(conversation_id, None)
         return expired
+
+    def buffer_album(self, conversation_id: str, group_id: str, message_id: int,
+                     text: str, images: list[dict] | None) -> bool:
+        """Coalesce one Telegram media group without adding another agent path."""
+        now = time.monotonic()
+        self._failed_albums = {key: at for key, at in self._failed_albums.items() if now - at < 60}
+        if (conversation_id, group_id) in self._failed_albums:
+            return False
+        self._pending_albums = {key: rows for key, rows in self._pending_albums.items()
+                                if now - rows[-1][3] < 60}
+        key = (conversation_id, group_id)
+        rows = self._pending_albums.setdefault(key, [])
+        rows[:] = [row for row in rows if row[0] != message_id]
+        rows.append((message_id, text, images, now))
+        return True
+
+    def take_album(self, conversation_id: str, group_id: str, message_id: int) -> list[tuple] | None:
+        """Only the latest arrival drains the ordered group after the quiet period."""
+        key = (conversation_id, group_id)
+        rows = self._pending_albums.get(key)
+        if not rows or any(row[2] is None for row in rows) or rows[-1][0] != message_id:
+            return None
+        self._pending_albums.pop(key)
+        return sorted(rows, key=lambda row: row[0])
+
+    def discard_album(self, conversation_id: str, group_id: str) -> None:
+        """Reject an invalid media group without silently analyzing a partial set."""
+        self._pending_albums.pop((conversation_id, group_id), None)
+        self._failed_albums[(conversation_id, group_id)] = time.monotonic()
 
     def retain_reply(self, conversation_id: str, reply: PendingReply, *, ttl_seconds: int,
                      max_results: int) -> None:
@@ -140,6 +174,10 @@ class TelegramRuntime:
         self._session_revisions[conversation_id] += 1
         self.clear_reply(conversation_id)
         self._pending_forwards.pop(conversation_id, None)
+        self._pending_albums = {key: rows for key, rows in self._pending_albums.items()
+                                if key[0] != conversation_id}
+        self._failed_albums = {key: at for key, at in self._failed_albums.items()
+                               if key[0] != conversation_id}
 
     # Produce track request for Telegram presentation and delivery.
     @asynccontextmanager

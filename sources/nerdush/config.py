@@ -35,6 +35,7 @@ from nerdush.message_formats import (
     default_message_formats,
     load_message_formats,
 )
+from nerdush.images import ImageSettings
 from nerdush.observations.records import ObservationSettings
 from nerdush.persona import PersonaSettings, load_persona_settings
 from nerdush.presentation.delivery import DeliveryPolicy
@@ -169,6 +170,7 @@ class TelegramUserSettings(BaseModel):
 
 
 class TelegramSettings(BaseModel):
+    images: ImageSettings = Field(default_factory=ImageSettings)
     formats_catalog_file: str | None = None
     message_formats: MessageFormats = Field(default_factory=default_message_formats, exclude=True, repr=False)
     bot_token: SecretStr | None = None
@@ -754,6 +756,7 @@ class ConnectionSettings(BaseModel):
 
 
 class ModelDefinition(BaseModel):
+    supports_images: bool = False
     capability: ModelCapability
     model: str
     connections: list[str]

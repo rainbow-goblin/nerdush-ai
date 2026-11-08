@@ -32,6 +32,7 @@ from .budget_middleware import ModelInputBudgetExceeded
 from .context import ConversationContext
 from .model_pipeline import AnswerStructureError, selected_model_candidate
 from .progress import progress_operation
+from nerdush.images import has_images, image_metadata
 from .runtime_context import AgentRuntimeContext
 from .topology2_tool import graph_scope
 
@@ -154,6 +155,11 @@ class E0Nodes:
         candidates = self.models.resolve_chat_candidates(
             policy.models if policy else [], append_defaults=policy is None,
         )
+        if state.get('images') or has_images(state.get('messages', [])):
+            candidates = [candidate for candidate in candidates
+                          if getattr(self.models.model(candidate.model_name), 'supports_images', False)]
+            if not candidates:
+                raise RuntimeError('no_image_capable_model_configured')
         prompt = policy.system_prompt if policy else self.system_prompt
         if self.settings.persona.enabled:
             persona = self.settings.persona.resolve(state.get("persona_preferences", {}))
@@ -305,6 +311,7 @@ class E0Nodes:
                     current_messages=state.get("messages", []),
                     dynamic_context=dynamic,
                     budget=budget,
+                    **({"user_metadata": image_metadata(state["images"])} if state.get("images") else {}),
                 )
                 messages, catalog, retrieval, rolled = (
                     prepared.messages,
@@ -316,7 +323,8 @@ class E0Nodes:
         from nerdush.memory.sessions import SessionRepository
         if messages and isinstance(messages[-1], HumanMessage):
             messages[-1] = messages[-1].model_copy(update={
-                "id": SessionRepository.message_ids(state["thread_id"], state["request_id"])[0]})
+                "id": SessionRepository.message_ids(state["thread_id"], state["request_id"])[0],
+                "additional_kwargs": image_metadata(state.get("images", []))})
         prepared_messages = [
             *([reference.message()] if reference else []),
             *([HumanMessage(content=catalog, additional_kwargs={

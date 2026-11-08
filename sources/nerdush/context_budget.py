@@ -50,6 +50,9 @@ def messages_tokens(
         total += per_message_overhead_tokens
         # A saved reference response can add its acknowledgement/reasoning to
         # provider context even though the full reference remains local here.
+        image_tokens = message.additional_kwargs.get("nerdush_image_tokens", 0)
+        if type(image_tokens) is int and image_tokens > 0:
+            total += image_tokens
         overhead = message.additional_kwargs.get("nerdush_reference_overhead_tokens", 0)
         if type(overhead) is int and overhead > 0:
             total += overhead

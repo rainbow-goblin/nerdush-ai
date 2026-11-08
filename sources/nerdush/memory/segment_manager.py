@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
+from nerdush.images import image_metadata
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from nerdush.context_budget import (
@@ -397,12 +398,12 @@ class ConversationSegmentManager:
         return moved
 
     async def prepare(
-        self, thread_id, user_text, *, current_messages, dynamic_context, budget
+        self, thread_id, user_text, *, current_messages, dynamic_context, budget, user_metadata=None
     ):
         """Prepare an answer without awaiting archival extraction or readiness."""
         meta = await self.sessions.metadata(thread_id)
         capsule = self._capsule(meta)
-        user_message = HumanMessage(content=user_text)
+        user_message = HumanMessage(content=user_text, additional_kwargs=user_metadata or {})
         proposed = [*current_messages, user_message]
         rolled = False
         pressure = not prompt_fits(proposed, [dynamic_context, capsule], budget=budget, settings=self.settings)
@@ -921,6 +922,6 @@ class ConversationSegmentManager:
         return [
             AIMessage(content=row.content, id=row.id)
             if row.role == "assistant"
-            else HumanMessage(content=row.content, id=row.id)
+            else HumanMessage(content=row.content, id=row.id, additional_kwargs=image_metadata(row.images))
             for row in records
         ]

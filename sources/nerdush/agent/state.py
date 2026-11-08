@@ -34,6 +34,7 @@ class RequestLocalState(TypedDict):
     """The E0 execution envelope; payloads are never checkpointed."""
     request_id: Annotated[str, UntrackedValue(str)]
     thread_id: Annotated[str, UntrackedValue(str)]
+    images: Annotated[list, UntrackedValue(list)]
     user_text: Annotated[str, UntrackedValue(str)]
     routing_text: Annotated[str, UntrackedValue(str)]
     request_fingerprint: Annotated[str, UntrackedValue(str)]

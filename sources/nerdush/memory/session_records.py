@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from nerdush.images import ImageReference
+
 MessageRole = Literal["user", "assistant"]
 
 
@@ -33,6 +35,7 @@ class SessionMessageRecord(BaseModel):
     created_at: float | None = None
     turn_id: str | None = None
     request_id: str | None = None
+    images: list[ImageReference] = Field(default_factory=list)
     entity_references: dict[str, str] = Field(default_factory=dict)
     entity_locators: dict[str, dict[str, str]] = Field(default_factory=dict)
 
