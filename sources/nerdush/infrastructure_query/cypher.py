@@ -215,7 +215,7 @@ class CypherRequest:
             from .metrics import read_metrics
             if not 1 <= len(args) <= 2:
                 raise QueryError("invalid_procedure_arity")
-            options = options_map(args[1] if len(args) == 2 else {}, {"hosts", "freshness", "result_refs"})
+            options = options_map(args[1] if len(args) == 2 else {}, PROCEDURES[name]["options"])
             freshness = options.get("freshness", self.freshness)
             if freshness not in {"auto", "snapshot", "live"}:
                 raise QueryError("invalid_freshness")
@@ -231,7 +231,7 @@ class CypherRequest:
         if name == "topology.result":
             if not 1 <= len(args) <= 2 or not isinstance(args[0], str):
                 raise QueryError("topology.result_requires_reference")
-            options = options_map(args[1] if len(args) == 2 else {}, {"record_view", "details", "metadata"})
+            options = options_map(args[1] if len(args) == 2 else {}, PROCEDURES[name]["options"])
             if any(type(value) is not bool for value in options.values()):
                 raise QueryError("invalid_result_view_options")
             result = service.result(args[0], scope=self.scope)
@@ -268,7 +268,7 @@ class CypherRequest:
         if name == "infrastructure.problems":
             if len(args) > 1:
                 raise QueryError("invalid_procedure_arity")
-            options = options_map(args[0] if args else {}, {"severity", "actionable", "host"})
+            options = options_map(args[0] if args else {}, PROCEDURES[name]["options"])
             severity = options.get("severity", service.standard.defaults["problems"]["severity"])
             actionable = options.get("actionable", service.standard.defaults["problems"]["actionable"])
             if severity not in {"all", "warning", "critical"} or type(actionable) is not bool:
@@ -282,7 +282,7 @@ class CypherRequest:
         if not 1 <= len(args) <= 2 or not isinstance(args[0], str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*", args[0]):
             raise QueryError("infrastructure.collection_requires_collection")
         collection = args[0]
-        options = options_map(args[1] if len(args) == 2 else {}, {"freshness", "host", "hosts", "time_range", "columns", 'selector', 'table'})
+        options = options_map(args[1] if len(args) == 2 else {}, PROCEDURES[name]["options"])
         freshness = options.get("freshness", self.freshness)
         if freshness not in {"auto", "snapshot", "live"}:
             raise QueryError("invalid_freshness")
@@ -433,10 +433,13 @@ class CypherRequest:
         else:
             root_columns = columns
         label = f"ProcedureRow{len(self.prepared)}"
-        record_metadata = result.get("column_semantics", {})
+        # Query-local inferred fields receive defaults below. Keep those
+        # additions separate from the immutable retained source metadata.
+        source_semantics = deepcopy(result.get("column_semantics", {}))
+        record_metadata = source_semantics
         if clause.data[0] == "infrastructure.collection":
             record_metadata = {}
-            for column, metadata in result.get("column_semantics", {}).items():
+            for column, metadata in source_semantics.items():
                 target, parts = record_metadata, column.split('.')
                 for part in parts[:-1]:
                     target = target.setdefault(part, {}).setdefault("record_fields", {})
@@ -451,7 +454,7 @@ class CypherRequest:
                 metadata = field_spec.setdefault('column_semantics', {})
                 metadata.setdefault('source_backed', trusted)
                 metadata.setdefault('field', field_name)
-        for column, metadata in result.get("column_semantics", {}).items():
+        for column, metadata in source_semantics.items():
             kind_spec = inferred.kinds[label]
             path = column.split('.') if clause.data[0]=='infrastructure.collection' else [column]
             spec = None
@@ -496,7 +499,7 @@ class CypherRequest:
                 key = None
             if key is not None and key in cache:
                 return cache[key]
-            options = options_map(args[1] if len(args) == 2 else {}, {"kind", "namespace", "scope"})
+            options = options_map(args[1] if len(args) == 2 else {}, PROCEDURES[name]["options"])
             if self.resident is None:
                 resolution = {"status": "unavailable", "error": "topology2_unavailable"}
             else:

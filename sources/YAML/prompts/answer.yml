@@ -51,6 +51,7 @@ prompt:
       belong in Details.'
   - heading: Rows, owner groups and computed views
     bullets:
+    - For a general host-status overview choose the host_status profile. Keep one row per requested host, with host availability first, then a few compact live values such as CPU percent (or distinctly labeled Load 1m), RAM percent and WARN/CRIT counts. Keep optional gaps as unknown cells; they do not erase known UP/DOWN. Preserve original observation times and explain material staleness. Keep long findings in declared Details, and avoid repeating table values in prose. A request only for online/offline needs no optional metric collection.
     - Independent populations belong in separate retained results and tables, each with its own row entity and count.
       Do not pack unrelated complete collections into adjacent cells of one row. This preserves whole columns within each table.
     - Availability describes whether a measurement exists and is usable, including freshness. A count of samples is a

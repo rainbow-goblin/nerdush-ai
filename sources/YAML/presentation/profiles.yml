@@ -2,7 +2,7 @@ version: nerdush-presentation/v2
 source:
   workbook: nerdush-observed-tables-predicted.ods
   approved_on: '2026-10-26'
-  field_count: 712
+  field_count: 720
   original_placements: 248
   approved_predictions: 428
   importance_and_priority: Approved trial suggestions, not independently supplied user ratings.
@@ -44,6 +44,7 @@ guidance: 'Every displayed result declares a YAML profile. Choose and discover t
   occurring in query rows, schema, tools or a previous default answer is not itself a user request. For ordinary
   monitoring problems use monitoring_problems or q041_g03, keep the finding primary, and leave Check on_request.
   An explicit user request for Check is supported and must be honored.
+  For general host status use host_status, showing availability first and a few compact live measurements.
   Bind field IDs (or their explicit binding_keys) to exact source keys. requested_fields uses those IDs/keys or an exactly bound query column; it never names an unbound field. Custom is an explicit YAML layout for a genuinely different shape, not a shortcut around field
   preferences: it declares columns, details, owner and row_keys in the same binding. Never use Presentation.columns/result_columns
   while profiles are enabled. The model owns meaning, scope and requested exceptions; code checks structure and executes
@@ -53,6 +54,105 @@ guidance: 'Every displayed result declares a YAML profile. Choose and discover t
   Disk.type as Bus). Hidden canonical fields stay outside every user table, including details. No unselected fields
   become automatic disclosures. Avoid prose that repeats table values.'
 profiles:
+  host_status:
+    labels: {ru: Общий статус хостов, en: General host status}
+    section: Мониторинг
+    example_context: One row per requested host; availability first, compact live readings and problem counts.
+    source_table: FEEDBACK-20261108-HOST-STATUS
+    preserve_columns: true
+    owner_heading: false
+    query_guides: [host_status]
+    row_keys: [F0713]
+    fields:
+      F0713:
+        binding_keys: [host, host_name, name]
+        labels: {ru: Хост, en: Host}
+        observed_label: Host
+        importance: high
+        priority: 1
+        placement: table
+        assessment: user_feedback
+        note: Keep every requested host as a row, including hosts without optional measurements.
+        role: owner
+        scalar_only: true
+        column: {compact: true}
+      F0714:
+        binding_keys: [host_state, state]
+        labels: {ru: Статус, en: State}
+        observed_label: Host state
+        importance: high
+        priority: 1
+        placement: table
+        assessment: user_feedback
+        note: Native checked host state, not service severity or result availability. Unknown remains unknown.
+        scalar_only: true
+        column: {compact: true, format: host_state}
+      F0715:
+        binding_keys: [cpu_percent, cpu_util]
+        labels: {ru: CPU, en: CPU}
+        observed_label: CPU usage
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_feedback
+        note: Current CPU utilization in percent; load average is a separate field.
+        scalar_only: true
+        column: {compact: true, unit: percent, decimal_places: 0}
+      F0716:
+        binding_keys: [memory_percent, memory_mem_used_percent]
+        labels: {ru: RAM, en: RAM}
+        observed_label: RAM usage
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_feedback
+        note: Current used RAM in percent; installed capacity belongs to inventory.
+        scalar_only: true
+        column: {compact: true, unit: percent, decimal_places: 0}
+      F0717:
+        binding_keys: [problems, problem_summary]
+        labels: {ru: WARN/CRIT, en: WARN/CRIT}
+        observed_label: Service problem counts
+        importance: high
+        priority: 2
+        placement: table
+        assessment: user_feedback
+        note: Short computed warning/critical counts, with UNKNOWN included and labeled when present. Explain the count scope once.
+        scalar_only: true
+        column: {compact: true}
+      F0718:
+        binding_keys: [load1, load_1m]
+        labels: {ru: Load 1m, en: Load 1m}
+        observed_label: One-minute load average
+        importance: medium
+        priority: 3
+        placement: table
+        assessment: user_feedback
+        note: Compact CPU alternative when percent utilization is unavailable; do not label it as percent.
+        scalar_only: true
+        column: {compact: true, unit: load_average, decimal_places: 2}
+      F0719:
+        binding_keys: [last_check, checked]
+        labels: {ru: Измерено, en: Checked}
+        observed_label: Original check time
+        importance: medium
+        priority: 4
+        placement: on_request
+        assessment: user_feedback
+        note: Preserve original measurement times; equal known times can be stated once outside the table.
+        scalar_only: true
+        column: {compact: true, format: timestamp}
+      F0720:
+        binding_keys: [finding, output, plugin_output]
+        labels: {ru: Подробности, en: Details}
+        observed_label: Problem details
+        importance: medium
+        priority: 4
+        placement: details
+        assessment: user_feedback
+        note: Retained nonrepeating problem detail; do not crowd the status table with raw multiline logs.
+        scalar_only: true
+        column: {compact: false}
   configured_dns_comparison:
     labels:
       ru: Настроенные DNS-имена и провайдеры

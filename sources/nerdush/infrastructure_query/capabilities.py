@@ -84,6 +84,7 @@ def compact_index(service, schema):
         (' via ' + '.'.join(path) if path else '') for owner, path, child in entries)
         for name, entries in sorted(schema.relationships.items()))
     procedures = '\n'.join(name + '(' + ','.join(spec['arguments']) + ') YIELD row' +
+        ('; options={' + ','.join(spec['options']) + '}' if spec.get('options') else '') +
         ('; row.catalog contains the catalogue' if spec.get('catalog') else '')
         for name, spec in procedure_document().items())
     functions = []

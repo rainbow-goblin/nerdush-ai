@@ -104,6 +104,7 @@ enums:
   - TB
   - compact_rate
   value_format:
+  - host_state
   - ipv4_cidr
   - integer
   - timestamp
@@ -343,7 +344,7 @@ schemas:
         type: string
         enum: value_format
         nullable: true
-        description: Explicit value formatter. ipv4_cidr displays IPv4 strings or lists of {ip,prefix} with each reported prefix, omitting IPv6 from display only. integer prints an exact whole number such as MTU, timestamp formats Unix seconds using YAML locale/timezone settings, and duration formats seconds as readable time. records explicitly displays a selected structured record or complete record list, using nested tables when needed; all members and retained values remain unchanged.
+        description: Explicit value formatter. host_state displays the checked numeric host enum (0 UP, 1 DOWN, 2 UNREACHABLE) with YAML indicators; null stays unknown. It does not interpret service severity or infer reachability. ipv4_cidr displays IPv4 strings or lists of {ip,prefix} with each reported prefix, omitting IPv6 from display only. integer prints an exact whole number such as MTU, timestamp formats Unix seconds using YAML locale/timezone settings, and duration formats seconds as readable time. records explicitly displays a selected structured record or complete record list, using nested tables when needed; all members and retained values remain unchanged.
       compact:
         type: boolean
         nullable: true

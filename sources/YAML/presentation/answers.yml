@@ -194,6 +194,10 @@ field_labels:
     es: CPU usada, %
     pt: CPU usada, %
 value_labels:
+  host_state:
+    '0': {en: 🟢 UP, ru: 🟢 UP, he: 🟢 UP, es: 🟢 UP, pt: 🟢 UP}
+    '1': {en: 🔴 DOWN, ru: 🔴 DOWN, he: 🔴 DOWN, es: 🔴 DOWN, pt: 🔴 DOWN}
+    '2': {en: 🟠 UNREACHABLE, ru: 🟠 UNREACHABLE, he: 🟠 UNREACHABLE, es: 🟠 UNREACHABLE, pt: 🟠 UNREACHABLE}
   machine_type:
     physical:
       en: Physical

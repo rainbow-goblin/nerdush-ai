@@ -6,6 +6,7 @@ ROW = "row"
 # rows contain a catalog field; catalog is not a separate YIELD binding.
 PROCEDURES = {
     "topology.resolveIdentity": {"arguments": ["selector", "options?"], "min_arguments": 1, "max_arguments": 2,
+        "options": ["kind", "namespace", "scope"],
         "row_arguments": True,
         "row_fields": {"status": "str", "generation": "str", "error": "str", "candidates": "list[unknown]",
             "reference": "str", "entity_kind": "str", "identity": "unknown", "record_path": "str",
@@ -18,8 +19,10 @@ PROCEDURES = {
     "infrastructure.schema": {"arguments": ["collection"], "min_arguments": 1, "max_arguments": 1, "catalog": True,
         "description": "Source-specific fields for a collection."},
     "infrastructure.collection": {"arguments": ["collection", "options?"], "min_arguments": 1, "max_arguments": 2,
+        "options": ["freshness", "host", "hosts", "time_range", "columns", "selector", "table"],
         "description": "Complete source selection with declared collection options."},
     "infrastructure.problems": {"arguments": ["options?"], "min_arguments": 0, "max_arguments": 1,
+        "options": ["severity", "actionable", "host"],
         "description": "Current monitoring problems."},
     "infrastructure.metricSchema": {"arguments": [], "min_arguments": 0, "max_arguments": 0, "catalog": True,
         "description": "Numeric metrics, source bindings and time windows."},
@@ -30,8 +33,10 @@ PROCEDURES = {
     "infrastructure.functions": {"arguments": [], "min_arguments": 0, "max_arguments": 0, "catalog": True,
         "description": "Every executable function and aggregate."},
     "infrastructure.metrics": {"arguments": ["metric_ids", "options?"], "min_arguments": 1, "max_arguments": 2,
+        "options": ["hosts", "freshness", "result_refs"],
         "description": "Numeric metrics per requested host/component."},
     "topology.result": {"arguments": ["result_ref", "options?"], "min_arguments": 1, "max_arguments": 2,
+        "options": ["record_view", "details", "metadata"],
         "description": "Complete retained selection in this scope; no acquisition. Options: record_view, details, or metadata for row.metadata projections."},
 }
 

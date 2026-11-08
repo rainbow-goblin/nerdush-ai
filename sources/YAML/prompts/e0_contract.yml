@@ -78,14 +78,19 @@ tools:
       are already known; fetch the relevant schemas and applicable options before constructing an unfamiliar selection.
       Registered Linux, NETCONF, SNMP, pfSense and Checkmk services retain their existing read-only validations.
       MATCH freshness is always resident; a fresh CALL does not change it. CALL infrastructure.problems() returns
-      current monitoring problems. CALL infrastructure.metrics(metric_ids,{hosts:$hosts}) retains every component/service/check
+      current monitoring problems; its options are severity, actionable and ONE host, not hosts. For a host set use the
+      hosts/services collections with hosts:$hosts and source filters; a problems feed does not establish UP/DOWN.
+      CALL infrastructure.metrics(metric_ids,{hosts:$hosts}) retains every component/service/check
       time and per-target gaps. columns is a nonempty list of declared path strings, never ''*'', a comma-separated
       string or SQL expressions. time_range is a string such as ''6h'', ''30m'', ''2d'' or ''today'', never a duration
       map. For monitoring events use the native log collection and monitoring_events guide; SSH syslog is a separate
       source with its own switch.
 
       RESULTS: CALL topology.result($ref) reads all retained rows in this session. YIELD row binds one saved record;
-      filter and project row.field directly. UNWIND only an actual list-valued field, not the row record. Views {record_view:true} and
+      access the original RETURN columns by their exact aliases. If the source query returned row.host AS host, use
+      row.host. If it returned row, the saved column is row and its fields are row.row.host; RETURN row AS check
+      instead gives row.check.host. RETURN row does not flatten records. Inspect columns and the returned shape;
+      UNWIND only an actual list-valued field, never a single record. Views {record_view:true} and
       {details:true,record_view:true} expose original records/component detail with provenance. Compute summaries/filters
       on complete saved inputs, not previews; no source refresh is needed. Return scalar columns and use source-backed
       result_ref in the terminal answer. A zero-row preview with retained rows means the projection is too large:
@@ -357,6 +362,34 @@ query_guides:
     current_service_* output as historical event text. Keep raw_event retained for explicit raw-log requests; it is
     not automatic Details. The model preserves any service context needed to understand the event. No transport code
     parses log prose, removes arbitrary substrings or infers a semantic summary.
+  host_status: |-
+    For general host status, answer host reachability first, separately from service health. Use the existing native
+    hosts collection for the complete requested set, with explicit columns to avoid unrelated inventory collectors.
+    Discover infrastructure.schema('hosts') and use available fields name, state, has_been_checked, last_check,
+    num_services_warn, num_services_crit and num_services_unknown. A numeric state from a host not yet checked is not UP.
+    Example after confirming those fields:
+    CALL infrastructure.collection('hosts',{hosts:$hosts,freshness:'live',
+    columns:['name','state','has_been_checked','last_check','num_services_warn','num_services_crit','num_services_unknown']})
+    YIELD row RETURN row.name AS host,CASE WHEN row.has_been_checked=1 THEN row.state ELSE null END AS host_state,
+    row.last_check AS last_check,row.num_services_warn AS warnings,row.num_services_crit AS critical,
+    row.num_services_unknown AS unknown ORDER BY host
+    State 0=UP, 1=DOWN, 2=UNREACHABLE; absent/unchecked state remains unknown. A successful empty problems feed means
+    no matching problems, not unknown host state. The host-status query supplies the missing reachability evidence.
+    For a general overview supplement with a few numeric live readings from infrastructure.metrics, after discovering
+    their exact IDs and output columns in metricSchema: cpu.util (cpu_util, percent), memory.mem_used_percent
+    (memory_mem_used_percent, percent), or load1 (load average, never percent). Use the original complete host list.
+    Keep service/component/check-time identity while deriving one host row. Join retained selections by resolved host,
+    preserving the host-status rows when an optional metric is absent or failed. Do not silently choose one of conflicting
+    measurements or sum repeated host samples. Reuse ready perf_data results via result_refs for local metric derivation.
+    Prefer compact status evidence over repeated problems calls. A request only for online/offline needs host state,
+    not a metric sweep. A general status request adds only useful small live values; obtain missing evidence within the
+    same answer instead of making the user ask again. For a requested host with no returned state retain an unknown
+    row and the specific coverage gap; do not manufacture UP or DOWN. Keep partial metric failures scoped to those cells.
+    Use presentation profile host_status with F0713 host, F0714 host_state, F0715 CPU percent OR F0718 Load 1m,
+    F0716 RAM percent, F0717 a short computed WARN/CRIT summary (include labeled UNKNOWN when present). Preserve null
+    counts instead of converting them to zero. Keep original check times in evidence; report shared timing once only
+    when equal, otherwise preserve per-reading times in Details or explicitly requested timing columns. Acquisition
+    time is not measurement time. Do not display raw plugin logs in the primary table; F0720 holds useful Details.
   monitoring_populations: |-
     Current monitoring hosts/services, registered topology Hosts and MonitoringTargets are different populations.
     Query current host state from the native hosts collection, not from a service-problem feed. Discover the native
@@ -616,7 +649,7 @@ query_guides:
     CALL infrastructure.metrics(['load1','load5','load15'],{hosts:$hosts,result_refs:$refs}) YIELD row RETURN row.host AS host,row.load1 AS load1,row.load5 AS load5,row.load15 AS load15,row.last_check AS last_check ORDER BY host
     result_refs explicitly projects full retained perf_data inputs without recollection. All requested hosts must exist in those inputs; missing acquisition scopes are not data absence. Use fresh acquisition when the question requires new observations. Empty/unknown metrics remain null with runtime evidence, never fabricated zero. Preserve units/time windows; values from different check times are separately timed observations of the same metric, not different metric definitions.
     CALL infrastructure.problems({severity:'all', actionable:false, host:$host}) YIELD row RETURN row
-    Options are severity=all|warning|critical, actionable=boolean and optional host. Default semantics follow configured problem defaults. all includes WARN/CRIT/UNKNOWN and host outages; actionable=true selects HARD, unacknowledged, outside downtime. Use false unless exclusion is requested. Problems require current monitoring, not snapshot.
+    Options are severity=all|warning|critical, actionable=boolean and optional ONE host; hosts is not supported here. For several hosts use the native hosts/services collections with hosts:$hosts, or filter an already complete retained problems selection. Default semantics follow configured problem defaults. all includes WARN/CRIT/UNKNOWN and host outages; actionable=true selects HARD, unacknowledged, outside downtime. Use false unless exclusion is requested. Problems require current monitoring, not snapshot. An empty successful selection establishes no matching problems in that scope, not host availability or measurement freshness.
     Stale problem observations, native collection measurements and metrics automatically run the declared acquisition methods before returning. Source dependencies
     retain refresh_summary, refresh_evidence_result_ref (complete attempts), and refresh_current_evidence_result_ref
     (fresh direct source context when available). Read the current evidence with topology.result before concluding
@@ -626,7 +659,7 @@ query_guides:
     later method supplies the needed fact. Report an unresolved refresh only after the applicable methods have completed
     and the requested fact remains unavailable; never substitute unrelated fresh data for it.
     CALL topology.result($ref) YIELD row RETURN row.host AS host ORDER BY host
-    Loads ALL retained rows in the current scope, not the preview. ref='previous' is supported only when the previous-selection catalogue identifies one result. Use two result CALLs and WHERE a.host=b.host for joins; UNWIND/list predicates, correlated subqueries and UNION cover further local combinations. Invalid/expired references are explicit errors. Reuse an already suitable result_ref directly; do not repeat its sorting solely for presentation.
+    Loads ALL retained rows in the current scope, not the preview. This example assumes an original scalar projection RETURN row.host AS host. If the source query returned row instead, use row.row.host; if it returned row AS check, use row.check.host. Exact original column aliases and nested fields survive; records are not lists. ref='previous' is supported only when the previous-selection catalogue identifies one result. Use two result CALLs and WHERE a.host=b.host for joins of those scalar projections; UNWIND/list predicates, correlated subqueries and UNION cover further local combinations. Invalid/expired references are explicit errors. Reuse an already suitable result_ref directly; do not repeat its sorting solely for presentation.
     Suitability includes the requested entity granularity and required fields. A saved Host/network record can be expanded locally to interface rows, but it cannot supply Port.mtu or Port.driver if those were never selected. In that case select the missing resident records and correlate by owner/key; do not repeat live acquisition for a format change or silently treat omitted fields as absent inventory. Derived results retain input generation, observation evidence, predicate coverage and limits; a projection cannot certify an incomplete input.
   source_patches_and_raw_data: |-
     pfSense configuration uses the existing source pfsense_config. Host.network.virtual_ips contains configured virtual/shared addresses, and network.high_availability describes configured synchronization without asserting CARP MASTER/BACKUP. network.gateways and network.configured_routes are routing intent, separate from observed network.routes. Host.services entries with kind dns, ntp, haproxy and firewall expose typed .dns, .ntp, .proxy and .firewall configuration. ConfiguredDnsRecord belongs to its DNS provider: its target address/name is not an alias or physical identity of that provider. DnsLookup and Host.dns_names remain separately observed DNS evidence. Read the existing Subnet.dns_servers to associate configured resolvers with networks; a resolver can be outside the served subnet, and a CARP address can be configured on multiple hosts. Do not infer NTP/proxy/firewall interface scope from DNS scope. Configuration is not proof of a healthy running service.

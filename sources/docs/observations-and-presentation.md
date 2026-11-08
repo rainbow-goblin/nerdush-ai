@@ -1,5 +1,32 @@
 # Observations and final presentation
 
+## General host status
+
+The E0 prompt directs a general host-status request to the native `hosts`
+collection first, for the complete requested set. Host UP/DOWN/UNREACHABLE and
+service severity are separate facts. A successful empty problem selection means
+no matching problems in that scope; it does not determine host reachability.
+The `host_status` query guide covers checked-state flags, original check times,
+compact numeric metrics and retained-result joins. Explicit source columns avoid
+collecting unrelated inventory. Interpretation and evidence selection remain the
+model's responsibility; no question classifier or answer-completeness gate was
+added.
+
+The `host_status` presentation profile keeps one row per host: host, availability,
+CPU percent (or separately labeled one-minute load), used RAM percent and compact
+WARN/CRIT counts when selected. UNKNOWN counts and unknown measurements remain
+distinct from zero. The explicit `host_state` value format uses the existing YAML
+value-label registry and preserves numeric source values in retained evidence.
+Missing optional readings do not remove a host row or invalidate known state.
+Raw multiline findings belong in declared Details. Acquisition time never
+replaces measurement time, and reformatting does not make a stale result fresh.
+
+This layout applies when the model selects the profile. Local regression tests
+exercise its query, evidence and transport contracts; they do not establish live
+model acceptance. The `/live_crit` command and its presentation are unchanged.
+
+## Shared observation mechanism
+
 The active topology, monitoring-problems and free-form Livestatus tools use
 `nerdush.observations`, independently of the retired `nerdush.evidence` resolver.
 No collector, broker, classifier, database or SSH execution path is introduced.

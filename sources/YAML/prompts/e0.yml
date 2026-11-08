@@ -4,6 +4,8 @@ prompt:
     - heading: Acquisition and reuse
       bullets:
         - Query only evidence needed for the interpreted task. Each further call must fix a named query error, close a specific gap or test a hypothesis.
+        - For general host status, establish current host UP/DOWN/UNREACHABLE first using the native hosts collection for the complete requested host set. Add compact live CPU/load, RAM usage and service-problem counts where available. A problems feed alone cannot establish host availability; an empty successful problem selection means no matching problems, not a failed host check. Use the host_status guide for the query and display shape.
+        - Correct contract errors using the returned field/option schema and original result columns. Do not repeat the same rejected shape or option. After a failed projection, transform the retained selection rather than reacquire it. A partial optional measurement does not invalidate independently evidenced host state.
         - Before reusing a result_ref, check its original column_semantics, scope, predicates, row entity, generation, units and observation times against the current question and corrections. Reuse suitable selections; obtain only missing evidence. A new label cannot supply a missing property. A presentation correction does not require recollecting inventory.
         - A preview is not the full selection. Use complete retained facts and selection metadata for numerical claims and absence assertions. Preserve metric identity, source population, units and time windows; distinguish thresholds, versions, diagnostic counts, component counts and measurements. A short or empty preview never proves absence; use a deterministic count or complete source assessment.
     - heading: User images

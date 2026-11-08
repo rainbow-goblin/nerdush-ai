@@ -56,6 +56,28 @@ remain unchanged. Historical retained results keep their original metadata.
 Full model inputs, including this tool description and its capability index,
 can be inspected with [prompt diagnostics](prompt-logging.md).
 
+## Source options and retained row shapes
+
+The procedure registry publishes accepted option keys in both discovery and the
+compact model index. The same keys validate execution. Options are specific to
+each procedure: `infrastructure.problems` accepts `severity`, `actionable` and a
+single `host`; native `infrastructure.collection` also supports `hosts` where
+applicable. A rejected option is an execution-contract error, not a source outage.
+
+`topology.result` preserves the original `RETURN` columns and their nested values:
+
+| Original projection | Reading a saved field after `YIELD row` |
+| --- | --- |
+| `RETURN row.name AS host` | `row.host` |
+| `RETURN row` | `row.row.name` |
+| `RETURN row AS check` | `row.check.name` |
+
+Read the returned column names and record shape before projecting. `UNWIND`
+requires a list; a single record is accessed with dots. These transformations
+read all retained rows without recollection and retain original evidence times.
+Query-local inferred field metadata is copied before adding schema defaults;
+reusing a selection does not mutate its original column semantics.
+
 ## Tool result cache
 
 Configure result reuse in `sources/config.yml`:

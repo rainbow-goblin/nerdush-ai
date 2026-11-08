@@ -319,7 +319,10 @@ class _Values:
                 self.diagnostics.append(self.formats.label('observations.invalid_display_unit', self.language).format(label=column.label))
         if not _complex(value) and value is not None:
             semantic = self.column_semantics.get(column.key, {})
-            domain = (self.settings.value_labels.get(column.key)
+            # An explicit YAML value format keeps enum meaning independent
+            # of query aliases, using the same localized value-label registry.
+            domain = (self.settings.value_labels.get(getattr(column, "format", None))
+                      or self.settings.value_labels.get(column.key)
                       or self.settings.value_labels.get(semantic.get("kind", "") + "." + semantic.get("field", ""))
                       or self.settings.value_labels.get(semantic.get("field", ""), {}))
             labels = domain.get(str(value), {})
