@@ -1042,34 +1042,34 @@ agent:
       - load_context
       - route_request
 logging:
-  level: DEBUG
+  level: INFO
   topology2:
     # Package level; module overrides do not enable DEBUG in other components.
-    level: DEBUG
+    level: INFO
     components:
-      inventory: DEBUG
-      collectors: DEBUG
+      inventory: INFO
+      collectors: INFO
     # Explain individual incomplete/rejected observations.
-    row_details: true
+    row_details: false
     # Also trace accepted/expected-skipped rows when investigating collection.
-    accepted_rows: true
+    accepted_rows: false
     # Only allow-listed inventory fields; never transport payloads or stderr.
-    row_values: true
+    row_values: false
     max_value_chars: 256
   llm:
-    enabled: true
+    enabled: false
     # Content-free measurements of the SDK's prepared HTTP request body.
     # This does not enable previous_response_id or change conversation state.
-    http_metrics_enabled: true
+    http_metrics_enabled: false
     # summary: metadata/hashes; content: bounded text; full: untruncated inputs.
     # Explicit verbosity overrides the legacy content switch below.
-    verbosity: full
-    content: true
+    verbosity: summary
+    content: summary
     # Applied only in content mode; full mode keeps complete redacted content.
     max_content_chars: 4000
   tools:
-    enabled: true
-    content: true
+    enabled: false
+    content: false
     max_content_chars: 20000
 
 
