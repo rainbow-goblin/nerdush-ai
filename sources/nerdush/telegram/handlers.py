@@ -947,6 +947,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 )
                 return
             text = _compose_input(update) or container.settings.telegram.images.default_prompt
+            if images:
+                text = container.settings.telegram.images.message_template.format(
+                    message_id=getattr(message, 'message_id', None), text=text)
             source_chat_id, source_message_id = _forward_source(update)
             count = runtime.add_pending_forward(
                 conversation_id,
@@ -975,7 +978,8 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         if album is None:
             return
         images = [ref for row in album for ref in row[2]]
-        album_text = "\n\n".join(row[1] for row in album if row[1])
+        album_text = "\n\n".join(container.settings.telegram.images.message_template.format(
+            message_id=row[0], text=row[1]) for row in album if row[1])
 
     if has_image_input or continuation_count(_message_text(update.effective_message), 10) is False:
         runtime.clear_reply(conversation_id)

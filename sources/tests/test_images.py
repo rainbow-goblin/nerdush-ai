@@ -232,7 +232,9 @@ async def test_telegram_image_intake_invokes_e0_with_caption_and_reference(capti
     assert call.kwargs['images'][0]['message_id'] == 7
 
 
-async def test_telegram_album_is_one_request_even_when_a_later_download_is_slow():
+@pytest.mark.parametrize('captions', [('Compare images', None), (None, 'Read the second'),
+                                    ('First caption', 'Second caption'), (None, None)])
+async def test_telegram_album_is_one_request_even_when_a_later_download_is_slow(captions):
     data = picture()
     async def slow_download():
         await asyncio.sleep(0.2)
@@ -247,13 +249,17 @@ async def test_telegram_album_is_one_request_even_when_a_later_download_is_slow(
     container = SimpleNamespace(sessions=sessions, agent=SimpleNamespace(respond=AsyncMock(return_value='answer')),
                                 settings=SimpleNamespace(telegram=settings))
     context = _context(container)
-    messages = [SimpleNamespace(text=None, caption='Compare images' if i == 0 else None, photo=[photos[i]],
+    messages = [SimpleNamespace(text=None, caption=captions[i], photo=[photos[i]],
                                  message_id=7+i, media_group_id='album', message_thread_id=None,
                                  reply_to_message=None, forward_origin=None, reply_text=AsyncMock()) for i in range(2)]
     await asyncio.gather(*(handle_message(_update(message), context) for message in messages))
     container.agent.respond.assert_awaited_once()
     call = container.agent.respond.await_args
-    assert call.args[1] == 'Compare images'
+    for index, caption in enumerate(captions):
+        if caption:
+            assert f'[Telegram message {7+index}]\n{caption}' in call.args[1]
+    if not any(captions):
+        assert call.args[1] == settings.images.default_prompt
     assert [ref['message_id'] for ref in call.kwargs['images']] == [7, 8]
 
 
@@ -290,6 +296,7 @@ async def test_forwarded_image_uses_existing_pending_forward_workflow():
     assert call.kwargs['images'][0]['relation'] == 'forward'
     assert call.kwargs['images'][0]['message_id'] == 7
     assert 'Explain the forwarded screenshot' in call.args[1]
+    assert '[Telegram message 7]' in call.args[1]
 
 
 def test_missing_decoder_is_a_controlled_image_error(monkeypatch):
