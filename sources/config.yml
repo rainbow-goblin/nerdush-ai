@@ -1064,7 +1064,7 @@ logging:
     # summary: metadata/hashes; content: bounded text; full: untruncated inputs.
     # Explicit verbosity overrides the legacy content switch below.
     verbosity: summary
-    content: summary
+    content: false
     # Applied only in content mode; full mode keeps complete redacted content.
     max_content_chars: 4000
   tools:
