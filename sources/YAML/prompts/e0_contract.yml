@@ -41,7 +41,8 @@ tools:
   query_infrastructure:
     description: 'Read-only Cypher over a pinned resident topology, explicit source procedures and complete saved
       selections. Supply query, optional parameters and freshness=auto|snapshot|live. MATCH reads registered resident
-      assets and never refreshes inventory. MonitoringTarget and collector hosts are distinct populations. Unknown
+      assets. freshness=live refreshes referenced enabled native API domains such as Kubernetes before execution;
+      Host inventory is not recollected. auto/snapshot reuse published records. MonitoringTarget and collector hosts are distinct populations. Unknown
       fields are contract errors; null is unknown, never absence.
 
       DISCOVERY: The generated capability index lists every declared field/type, directed relationship and executable
@@ -77,7 +78,8 @@ tools:
       YIELD row RETURN row uses only applicable options (host OR hosts, not both). Use fields whose declarations
       are already known; fetch the relevant schemas and applicable options before constructing an unfamiliar selection.
       Registered Linux, NETCONF, SNMP, pfSense and Checkmk services retain their existing read-only validations.
-      MATCH freshness is always resident; a fresh CALL does not change it. CALL infrastructure.problems() returns
+      A fresh CALL alone does not refresh MATCH. Top-level freshness=live refreshes referenced enabled native API
+      domains; retained result_ref rows preserve their own observations. CALL infrastructure.problems() returns
       current monitoring problems; its options are severity, actionable and ONE host, not hosts. For a host set use the
       hosts/services collections with hosts:$hosts and source filters; a problems feed does not establish UP/DOWN.
       CALL infrastructure.metrics(metric_ids,{hosts:$hosts}) retains every component/service/check
@@ -548,7 +550,9 @@ query_guides:
     for requested comparisons and preserve genuine conflicts.'
   overview: Read-only Cypher over a pinned resident topology generation, explicit registered source procedures and
     complete saved selections. Supply one query, an optional parameters map and freshness=auto|snapshot|live for
-    source CALL defaults. MATCH always reads resident inventory; live freshness does not refresh it. This is a documented
+    source CALL defaults. Explicit live freshness also refreshes referenced enabled native API domains through the
+    collector registry before MATCH; auto/snapshot and saved selections reuse published observations. Host inventory
+    is not recollected. This is a documented
     read-only Cypher subset executed in memory, with no Neo4j server, APOC or write clauses.
   schema_and_population: |-
     The compact generated index lists every type. Retrieve complete fields with topology.schema(type), topology.schema([types]), or topology.catalog(). No fields are excluded from the catalogue. Use these exact names and case. Host contains only registered canonical assets, independently of source freshness; MonitoringTarget contains unregistered/rejected monitoring identities. Collector collection 'hosts' can include monitoring-only rows: use it explicitly for monitoring scope. Host.machine_type is physical|virtual|unknown; Host.device_type is the equipment role; Host.checkmk_address is the Checkmk address. Host.type and Host.is_physical are invalid. An unknown-field error does not mean the graph is unavailable. A valid absent field is null; never fabricate it or convert unknown into false.

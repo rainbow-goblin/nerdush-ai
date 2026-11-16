@@ -48,6 +48,55 @@ def schedule_poll(application, callback, *, when: float, name: str) -> bool:
     return True
 
 
+def _kubernetes_refresh_interval(bundle):
+    """Schedule only explicitly configured, enabled organization sources."""
+    topology = getattr(bundle.settings, "topology", None)
+    collectors = getattr(topology, "collectors", None)
+    kubernetes = getattr(topology, "kubernetes", None)
+    if (not getattr(topology, "enabled", True) or collectors is None
+            or not collectors.enabled("kubernetes") or kubernetes is None
+            or not kubernetes.clusters):
+        return 0
+    return kubernetes.refresh_interval_seconds
+
+
+def _kubernetes_refresh_poll(owner, bundle, name):
+    """Retain one organization binding for each post-completion poll chain."""
+    async def poll(context):
+        interval = _kubernetes_refresh_interval(bundle)
+        if not context.application.running or interval <= 0:
+            return
+        started = time.perf_counter()
+        try:
+            with organization_scope(owner):
+                resident = await bundle.topology2.refresh_domains(sources=("kubernetes",))
+            logger.info("Kubernetes topology refresh completed organization=%s generation=%s",
+                        owner, resident.generation)
+        except Exception:
+            logger.exception("Kubernetes topology refresh failed organization=%s; previous generation retained", owner)
+        # Cancellation propagates before scheduling. A source disabled while a
+        # read was running also retires this chain without another API request.
+        interval = _kubernetes_refresh_interval(bundle)
+        if context.application.running and interval > 0:
+            minimum = min(interval, bundle.settings.agent.topology2_query.refresh_min_delay_seconds)
+            delay = max(minimum, interval - (time.perf_counter() - started))
+            schedule_poll(context.application, poll, when=delay, name=name)
+    return poll
+
+
+def schedule_kubernetes_refresh(application, container):
+    """Reuse the application JobQueue without coupling API reads to host TTLs."""
+    for owner, bundle in (getattr(container, "organizations", None) or {None: container}).items():
+        interval = _kubernetes_refresh_interval(bundle)
+        if interval <= 0:
+            continue
+        if application.job_queue is None:
+            raise RuntimeError("Telegram JobQueue is unavailable; install python-telegram-bot[job-queue]")
+        name = "topology2-kubernetes-refresh" + (":" + owner if owner is not None else "")
+        if schedule_poll(application, _kubernetes_refresh_poll(owner, bundle, name), when=interval, name=name):
+            logger.info("Kubernetes topology refresh scheduled organization=%s interval_seconds=%s", owner, interval)
+
+
 async def topology_operation(container, method):
     results, failures = [], []
     for owner, bundle in (getattr(container, "organizations", None) or {None: container}).items():
@@ -87,6 +136,7 @@ def build_telegram_application(container: Container) -> Application:
             # conversations cannot expire during the preservation rollout.
             await container.sessions.run_janitor()
         await set_commands(application)
+        schedule_kubernetes_refresh(application, container)
         refresh = getattr(container.settings.agent, "topology2_query", None)
         if refresh is not None and (
             refresh.static_ttl_seconds > 0

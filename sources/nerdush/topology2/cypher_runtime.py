@@ -103,6 +103,15 @@ class Validator:
         """Use the query's schema and prepared procedure output declarations."""
         self.graph, self.parameters, self.procedures = graph, parameters, procedures
         self.variables = {}
+        # Query planning reuses validated types instead of reinterpreting names
+        # or literals to decide which native source domains are referenced.
+        self.read_kinds, self.record_reads, self.resident_variables = set(), set(), set()
+        self.unscoped_resident = False
+
+    def resident_expression(self, expression):
+        """Track resident operands without borrowing the types of retained rows."""
+        return any(node.op == "variable" and node.value in self.resident_variables
+                   for node in walk(expression))
 
     def expression(self, expr, variables=None):
         """Infer a declared result type while rejecting unknown fields/functions."""
@@ -123,6 +132,8 @@ class Validator:
         if expr.op == "variable":
             if expr.value not in variables:
                 raise QueryError(f"unknown_variable: {expr.value}")
+            if expr.value in self.resident_variables:
+                self.read_kinds.add(variables[expr.value])
             return variables[expr.value]
         if expr.op == "star":
             return "unknown"
@@ -131,7 +142,10 @@ class Validator:
             if kind == "node":
                 raise QueryError("property_validation_requires_node_label; bind an explicit declared label in MATCH")
             if kind in self.graph.kinds:
-                return self.graph.field(kind, expr.value)
+                declared = self.graph.field(kind, expr.value)
+                if self.resident_expression(expr.args[0]):
+                    self.read_kinds.add(declared)
+                return declared
             if kind in {"map", "unknown", "relationship"} or kind.startswith("map["):
                 if str(expr.value).startswith("_"):
                     raise QueryError("private_fields_unavailable")
@@ -144,6 +158,8 @@ class Validator:
             if expr.op == "aggregate" and name not in AGGREGATES:
                 raise QueryError("DISTINCT_requires_aggregate")
             types = [self.expression(arg, variables) for arg in expr.args]
+            if name == "properties" and types and self.resident_expression(expr.args[0]):
+                self.record_reads.add(types[0])
             if name in AGGREGATES:
                 percentile = name in {'percentilecont', 'percentiledisc'}
                 if len(types) != (2 if percentile else 1) or (expr.args[0].op == "star" and name != "count"):
@@ -229,7 +245,11 @@ class Validator:
                 if value is not None:
                     self.expression(value, variables)
                 elif name != "*" and kind in self.graph.kinds:
-                    self.graph.field(kind, name)
+                    declared = self.graph.field(kind, name)
+                    if self.resident_expression(expr.args[0]):
+                        self.read_kinds.add(declared)
+                elif name == "*" and self.resident_expression(expr.args[0]):
+                    self.record_reads.add(kind)
             return "map"
         if expr.op in {"comprehension", "quantifier", "reduce"}:
             collection = expr.args[1] if expr.op == "reduce" else expr.args[0]
@@ -260,16 +280,21 @@ class Validator:
             return next((kind for kind in types if kind != "unknown"), "unknown")
         if expr.op == "exists":
             saved = self.variables
+            resident_saved = set(self.resident_variables)
             self.validate(expr.value, variables)
             self.variables = saved
+            self.resident_variables = resident_saved
             return "bool"
         raise QueryError(f"unsupported_expression: {expr.op}")
 
     def validate(self, query, inherited=None):
         """Validate scope transitions and UNION output compatibility on empty data."""
         outputs = []
+        inherited_resident = set(self.resident_variables) if inherited is not None else set()
+        output_resident = set()
         for branch in query.branches:
             self.variables = dict(inherited or {})
+            self.resident_variables = set(inherited_resident)
             for clause in branch:
                 if clause.kind in {"match", "optional"}:
                     patterns, predicate = clause.data
@@ -287,11 +312,15 @@ class Validator:
                                     if (start if rel.direction != "in" else end) == previous_kind}
                                 if len(candidates) == 1:
                                     inferred = candidates.pop()
+                            self.read_kinds.add(inferred)
+                            if inferred == "node" and (not node.name or node.name not in self.variables):
+                                self.unscoped_resident = True
                             if node.name:
                                 old = self.variables.get(node.name)
                                 if old is not None and old not in {inferred, "node"} and inferred != "node":
                                     raise QueryError(f"variable_label_conflict: {node.name}")
                                 self.variables[node.name] = inferred if old == "node" else old or inferred
+                                self.resident_variables.add(node.name)
                             for name, value in node.properties:
                                 if inferred in self.graph.kinds:
                                     self.graph.field(inferred, name)
@@ -335,16 +364,24 @@ class Validator:
                     if not collection and kind != "unknown":
                         raise QueryError("UNWIND_requires_list")
                     self.variables[name] = collection[1] if collection else "unknown"
+                    if self.resident_expression(expr):
+                        self.resident_variables.add(name)
+                    else:
+                        self.resident_variables.discard(name)
                 elif clause.kind in {"return", "with"}:
                     projections, distinct, order, skip, limit, predicate = clause.data
                     variables = {}
+                    resident_variables = set()
                     for expr, label in projections:
                         if expr.op == "star":
                             variables.update(self.variables)
+                            resident_variables.update(self.resident_variables)
                         else:
                             if label in variables:
                                 raise QueryError(f"duplicate_result_column: {label}")
                             variables[label] = self.expression(expr)
+                            if self.resident_expression(expr):
+                                resident_variables.add(label)
                     if any(aggregated(expr) for expr, _ in projections):
                         keys = [expr for expr, _ in projections if not aggregated(expr) and expr.op in {"variable", "property"}]
                         if any(expr.op == "star" for expr, _ in projections):
@@ -353,6 +390,8 @@ class Validator:
                             if aggregated(expr):
                                 self.grouping_operands(expr, keys)
                     scope = {**self.variables, **variables} if not distinct and not any(aggregated(expr) for expr, _ in projections) else variables
+                    self.resident_variables = (self.resident_variables | resident_variables
+                        if scope is not variables else resident_variables)
                     for expr, _ in order:
                         self.expression(expr, scope)
                     for expr in (skip, limit):
@@ -362,6 +401,7 @@ class Validator:
                             if self.expression(expr) not in {"int", "unknown"}:
                                 raise QueryError("SKIP_LIMIT_require_nonnegative_integer")
                     self.variables = variables
+                    self.resident_variables = resident_variables
                     if predicate and (aggregated(predicate) or self.expression(predicate) not in {"bool", "unknown"}):
                         raise QueryError("WITH_WHERE_requires_boolean")
                 elif clause.kind == "call":
@@ -374,19 +414,25 @@ class Validator:
                     for source, target in yields or tuple((key, key) for key in descriptor):
                         if source == "*":
                             self.variables.update(descriptor)
+                            self.resident_variables.difference_update(descriptor)
                         elif source not in descriptor:
                             raise QueryError(f"unknown_procedure_column: {name}.{source}; available={sorted(descriptor)}")
                         else:
                             self.variables[target] = descriptor[source]
+                            self.resident_variables.discard(target)
                     if predicate and (aggregated(predicate) or self.expression(predicate) not in {"bool", "unknown"}):
                         raise QueryError("CALL_WHERE_requires_nonaggregate_boolean")
                 elif clause.kind == "subquery":
                     saved = dict(self.variables)
+                    saved_resident = set(self.resident_variables)
                     outputs_nested = self.validate(clause.data, saved)
                     self.variables = {**saved, **outputs_nested}
+                    self.resident_variables.update(saved_resident)
             outputs.append(dict(self.variables))
+            output_resident.update(self.resident_variables)
         if any(tuple(output) != tuple(outputs[0]) for output in outputs[1:]):
             raise QueryError("UNION_requires_matching_column_names_and_order")
+        self.resident_variables = output_resident
         return outputs[0]
 
     def grouping_operands(self, expression, keys, bound=frozenset()):

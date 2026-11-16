@@ -684,6 +684,43 @@ class GraphEnricher:
             result.required_queries = tuple(dict.fromkeys((*result.required_queries, *acquired.required_queries)))
         return result
 
+    async def collect_domains(self, snapshot, previous=None, *, sources=None):
+        """Stage registered native domains before the generation's single reindex.
+
+        A domain has its own native records and does not require a fabricated
+        Host or connection-inventory target. Failed acquisition keeps the last
+        published values and their observation times on a private replacement.
+        """
+        from .class_factory import factory_for
+        from .records import from_mapping
+
+        factory = factory_for(self.declaration)
+        for source, spec, adapter in self.registry.phase("domain", self.settings, sources=sources):
+            snapshot.source_failures.pop(source, None)
+            root = spec["root"]
+            kind = self.declaration.kinds["Snapshot"]["fields"][root]["type"]
+            acquisition_field = self.declaration.kinds[kind]["acquisition_field"]
+            attempted_at = now()
+            try:
+                payload = await adapter.acquire(snapshot, self.settings, self.standard, previous=previous)
+                violations = self.declaration.check_record(kind, payload)
+                if violations:
+                    raise ValueError("domain collector returned an invalid canonical record")
+                domain = from_mapping(factory.classes[kind], payload)
+            except Exception as exc:
+                reason = getattr(exc, "safe_reason", type(exc).__name__)
+                old = getattr(previous, root, None) if previous is not None else None
+                payload = deepcopy(to_mapping(old, self.declaration)) if old is not None else {}
+                metadata = dict(payload.get(acquisition_field) or {})
+                metadata.update(state="failed", attempted_at=attempted_at, reason=reason, adapter=spec["adapter"])
+                payload[acquisition_field] = metadata
+                domain = from_mapping(factory.classes[kind], payload)
+                logger.warning("TOPOLOGY2 domain acquisition failed source=%s error_type=%s", source, type(exc).__name__)
+            setattr(snapshot, root, domain)
+            acquisition = getattr(domain, acquisition_field)
+            if acquisition.state in {"failed", "partial"}:
+                snapshot.source_failures[source] = acquisition.reason or acquisition.state
+
     async def acquire(self, raw, previous=None, *, generation=None):
         """Form targets first, then collect independent sources with bounded concurrency."""
         settings, policy = self.settings, self.policy

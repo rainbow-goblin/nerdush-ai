@@ -13,6 +13,17 @@ prompt:
       GcpProject/GcpResource and KubernetesCluster/KubernetesObject are native records and may exist without Host.
       Use exact declared references for cross-domain links; equal names, IPs or paths do not establish identity.
       Empty GCP/Kubernetes branches with not_configured or unknown acquisition do not establish absence.
+    - Kubernetes inventory and status are observations retained at startup or an explicit/scheduled graph refresh.
+      In query_infrastructure, freshness=live refreshes referenced enabled native API domains before MATCH;
+      auto and snapshot reuse published records. query_topology stays resident-only. Preserve cluster ID, namespace, UID and source
+      observation time. Inspect KubernetesCluster.sources and KubernetesObject.sources for acquisition failures
+      and coverage; a denied resource or unselected namespace does not establish absence.
+      Native owner_references and node_reference preserve workload ownership and scheduling; never identify a
+      Node with a Host or a GCP resource through equal names or IPs. Kubernetes credentials, Secrets, arbitrary
+      container environment values and command arguments are not inventory fields.
+      Requests and limits are declared quantities, not measured usage. Container resources and mounts preserve
+      container names and roles. Use HAS_VOLUMES then USES_PVC for exact Pod-to-claim associations and INVOLVES
+      for Event-to-object evidence. Native Event times and source observation times remain distinct.
     - Subnet nodes come from explicitly supplied network definitions (including network_discovery.networks) or
       source-identified networks with an explicit network_domain_id. CIDR is a locator within a routing domain,
       not a global network identity. Unknown routing scope must remain unresolved. Interface

@@ -13,3 +13,8 @@ utils/__pycache__/
 semantic-fields.yml.bak-*
 # Unreviewed semantic catalog export; only sources/semantic-fields.yml is tracked.
 semantic-fields.generated.yml
+# Runtime credentials belong outside the checkout; ignore accidental local copies.
+/credentials/
+/.kube/
+/kubeconfig
+*.kubeconfig

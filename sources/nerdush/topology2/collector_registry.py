@@ -41,8 +41,11 @@ class CollectorRegistry:
             for probe in spec.get("probes", []):
                 if probe.get("protocol") not in {"snmp", "agent", "tcp"} or not probe.get("enabled_setting"):
                     raise ValueError(f"{source}: unknown probe capability")
-            if spec.get("phase") not in {"static", "remote"}:
+            if spec.get("phase") not in {"static", "remote", "domain"}:
                 raise ValueError(f"{source}: invalid collection phase")
+            if spec["phase"] == "domain" and (not isinstance(spec.get("root"), str)
+                    or not spec["root"].isidentifier() or spec["root"].startswith("_")):
+                raise ValueError(f"{source}: domain collector requires a declared root")
             if any(not isinstance(spec.get(key, []), list) for key in ("methods", "platforms", "requires")):
                 raise ValueError(f"{source}: applicability and requirements must be lists")
 
@@ -68,6 +71,9 @@ class CollectorRegistry:
             raise ValueError("topology.collectors has no available enabled source")
         if sum(self.sources[name]["phase"] == "static" for name in enabled) > 1:
             raise ValueError("topology supports one enabled static inventory backbone")
+        roots = [self.sources[name]["root"] for name in enabled if self.sources[name]["phase"] == "domain"]
+        if len(roots) != len(set(roots)):
+            raise ValueError("domain collectors require independent canonical roots")
         if enabled - set(priority):
             raise ValueError("source_priority omits enabled collectors: " + ", ".join(sorted(enabled - set(priority))))
         policy = copy(settings.enrichment)
@@ -91,8 +97,16 @@ class CollectorRegistry:
         return applies and (not methods or target.method in methods or
                             bool(probe and target.probes.get(probe, {}).get("available")))
 
-    def phase(self, phase, settings):
+    def phase(self, phase, settings, *, sources=None):
         """Yield configured adapters in declaration order for one execution phase."""
+        selected = None
+        if sources is not None:
+            if isinstance(sources, str):
+                raise ValueError("collector source selection must be a sequence")
+            selected = {self.canonical(source) for source in sources}
+            if any(self.sources[source]["phase"] != phase for source in selected):
+                raise ValueError("collector source selection crosses collection phases")
         for source, spec in self.sources.items():
-            if spec["phase"] == phase and self.enabled(source, settings):
+            if (spec["phase"] == phase and (selected is None or source in selected)
+                    and self.enabled(source, settings)):
                 yield source, spec, adapter_type(spec["adapter"])(source, spec)

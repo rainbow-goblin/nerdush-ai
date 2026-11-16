@@ -28,6 +28,138 @@ classification:
   virtualization_field: ansible_virtualization_role
   virtual_values: [guest]
 sources:
+  kubernetes:
+    adapter: nerdush.topology2.collector_adapters:KubernetesAdapter
+    phase: domain
+    root: kubernetes
+    projections: {}
+    # The page size bounds individual requests; every continuation is consumed.
+    pagination_restarts: 1
+    # Fixed GET-only resources. The fields below are the complete public-data
+    # allowlist: no annotations, environment, commands or credential contents.
+    resources:
+      Node:
+        api_version: v1
+        resource: nodes
+        namespaced: false
+        fields:
+          conditions: {path: status.conditions, mode: conditions}
+          addresses: {path: status.addresses.address, mode: list}
+          capacity: {path: status.capacity, mode: map}
+          allocatable: {path: status.allocatable, mode: map}
+      Namespace:
+        api_version: v1
+        resource: namespaces
+        namespaced: false
+        fields:
+          phase: {path: status.phase, mode: scalar}
+          conditions: {path: status.conditions, mode: conditions}
+      Pod:
+        api_version: v1
+        resource: pods
+        namespaced: true
+        fields:
+          phase: {path: status.phase, mode: scalar}
+          reason: {path: status.reason, mode: scalar}
+          conditions: {path: status.conditions, mode: conditions}
+          node_name: {path: spec.nodeName, mode: scalar}
+          images: {path: spec.containers.image, mode: list}
+          addresses: {path: status.podIPs.ip, mode: list}
+          restart_count: {path: status.containerStatuses.restartCount, mode: sum}
+          waiting_reasons: {path: status.containerStatuses.state.waiting.reason, mode: list}
+          terminated_reasons: {path: status.containerStatuses.state.terminated.reason, mode: list}
+          container_resources: {path: spec, mode: containers}
+          volumes: {path: spec.volumes, mode: volumes}
+          volume_mounts: {path: spec, mode: mounts}
+      Event:
+        api_version: v1
+        resource: events
+        namespaced: true
+        # Event messages are intentionally excluded; reasons/types are native
+        # structured fields, and native event times are not acquisition times.
+        fields:
+          reason: {path: reason, mode: scalar}
+          event_type: {path: type, mode: scalar}
+          event_count: {path: count, mode: scalar}
+          event_object_uid: {path: involvedObject.uid, mode: scalar}
+          event_first_timestamp: {path: firstTimestamp, mode: scalar}
+          event_last_timestamp: {path: lastTimestamp, mode: scalar}
+          event_time: {path: eventTime, mode: scalar}
+          event_series_count: {path: series.count, mode: scalar}
+          event_series_last_timestamp: {path: series.lastObservedTime, mode: scalar}
+      Service:
+        api_version: v1
+        resource: services
+        namespaced: true
+        fields:
+          service_type: {path: spec.type, mode: scalar}
+          cluster_ips: {path: spec.clusterIPs, mode: list}
+          external_ips: {path: spec.externalIPs, mode: list}
+      PersistentVolume:
+        api_version: v1
+        resource: persistentvolumes
+        namespaced: false
+        fields:
+          phase: {path: status.phase, mode: scalar}
+          storage_class: {path: spec.storageClassName, mode: scalar}
+          capacity: {path: spec.capacity, mode: map}
+      PersistentVolumeClaim:
+        api_version: v1
+        resource: persistentvolumeclaims
+        namespaced: true
+        fields:
+          phase: {path: status.phase, mode: scalar}
+          conditions: {path: status.conditions, mode: conditions}
+          storage_class: {path: spec.storageClassName, mode: scalar}
+          requested_storage: {path: spec.resources.requests.storage, mode: scalar}
+          volume_name: {path: spec.volumeName, mode: scalar}
+      Deployment:
+        api_version: apps/v1
+        resource: deployments
+        namespaced: true
+        fields: &kubernetes_replica_fields
+          conditions: {path: status.conditions, mode: conditions}
+          desired_replicas: {path: spec.replicas, mode: scalar}
+          ready_replicas: {path: status.readyReplicas, mode: scalar}
+          available_replicas: {path: status.availableReplicas, mode: scalar}
+          updated_replicas: {path: status.updatedReplicas, mode: scalar}
+      ReplicaSet:
+        api_version: apps/v1
+        resource: replicasets
+        namespaced: true
+        fields: *kubernetes_replica_fields
+      StatefulSet:
+        api_version: apps/v1
+        resource: statefulsets
+        namespaced: true
+        fields: *kubernetes_replica_fields
+      DaemonSet:
+        api_version: apps/v1
+        resource: daemonsets
+        namespaced: true
+        fields:
+          conditions: {path: status.conditions, mode: conditions}
+          desired_replicas: {path: status.desiredNumberScheduled, mode: scalar}
+          ready_replicas: {path: status.numberReady, mode: scalar}
+          available_replicas: {path: status.numberAvailable, mode: scalar}
+          updated_replicas: {path: status.updatedNumberScheduled, mode: scalar}
+      Job:
+        api_version: batch/v1
+        resource: jobs
+        namespaced: true
+        fields:
+          conditions: {path: status.conditions, mode: conditions}
+      CronJob:
+        api_version: batch/v1
+        resource: cronjobs
+        namespaced: true
+        fields: {}
+      Ingress:
+        api_version: networking.k8s.io/v1
+        resource: ingresses
+        namespaced: true
+        fields:
+          addresses: {path: status.loadBalancer.ingress.ip, mode: list}
   check_mk:
     aliases: [checkmk]
     adapter: nerdush.topology2.collector_adapters:CheckmkAdapter

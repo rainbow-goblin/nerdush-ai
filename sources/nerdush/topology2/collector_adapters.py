@@ -36,6 +36,20 @@ class CheckmkAdapter(Adapter):
         return await collect(reader)
 
 
+class KubernetesAdapter(Adapter):
+    """Read native Kubernetes inventory into its existing canonical domain."""
+
+    @classmethod
+    def validate(cls, spec):
+        super().validate(spec)
+        from .kubernetes import validate
+        validate(spec)
+
+    async def acquire(self, snapshot, settings, standard, *, previous=None):
+        from .kubernetes import acquire
+        return await acquire(snapshot, settings, standard, previous=previous)
+
+
 class SetupAdapter(Adapter):
     """Batch read-only Ansible facts from the staged inventory."""
 

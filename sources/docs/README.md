@@ -15,6 +15,16 @@ datasets, action definitions, documentation, commits, or command history.
 
 ## Current runtime
 
+The [Kubernetes collector](kubernetes.md) adds native, organization-scoped cluster
+inventory to the existing topology2 pipeline. The operator configuration enables
+`evogene-k8s` at `/opt/nerdush/credentials/kubeconfig`, using the file's
+`current-context` unless an explicit override is supplied. Its status is a
+retained observation, with Kubernetes-only polling defaulting to 60 seconds
+through the existing JobQueue without recollecting host sources. See the guide
+for namespace coverage, explicit live-domain reads, Events/resource/mount fields
+and dependency preparation before restart. API success is recorded separately
+from configuration activation and credential-file visibility.
+
 [1.1.63](releases/1.1.63.md) adds explicit Telegram user memberships, optional
 requester profiles and private-chat organization selection. It preserves routing
 scope when exporting and restoring a graph. See the
@@ -71,6 +81,10 @@ Older collector/discovery guides below are historical operator references; those
 paths are not part of the active E0 bot.
 
 ## Guides
+
+- [Kubernetes inventory](kubernetes.md) — connect an existing kubeconfig context,
+  preserve organization/cluster/UID identity, configure namespace scope, and
+  inspect acquisition gaps with read-only API access.
 
 - [Prompt logging](prompt-logging.md) — verbosity, complete model input, schemas, component hashes and request correlation.
 

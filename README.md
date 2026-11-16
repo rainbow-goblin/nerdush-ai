@@ -1,10 +1,11 @@
 # Nerdush AI
 
-Version **1.1.67** keeps conversational interpretation in E0, exposes all retained
-final selections for follow-ups, corrects unknown/distinct counts and provides
-full-selection numeric facts. Monitoring delivery preserves the chosen YAML
-columns, including explicit user requests.
-See [release 1.1.67](sources/docs/releases/1.1.67.md),
+Version **1.1.70** adds read-only Kubernetes inventory and status snapshots through
+the existing topology2 collector registry and `query_infrastructure` interface.
+Organizations and clusters retain separate UID identities, source observation
+times and coverage. The operator configuration enables `evogene-k8s` with
+`/opt/nerdush/credentials/kubeconfig` and that file's `current-context`.
+See [release 1.1.70](sources/docs/releases/1.1.70.md),
 [the cleanup boundary](sources/docs/runtime-cleanup.md) and
 [memory ownership and recovery](sources/docs/conversation-segment-memory.md).
 
@@ -38,6 +39,28 @@ Configure `telegram.images` and model-profile `supports_images` in
 `sources/config.yml`. Install the updated requirements (including Pillow) in the
 existing runtime before restarting. See [1.1.68 release notes](sources/docs/releases/1.1.68.md)
 for retention, archive boundaries and validation details.
+
+## Kubernetes
+
+The registered Kubernetes domain collector reads native objects through an
+selected kubeconfig file/context into the existing organization-scoped topology2
+graph. Cluster IDs and native object UIDs preserve identity independently of
+Host/GCP placement. Complete paginated lists replace their scope; failed scopes
+retain prior observations with coverage diagnostics. Status comes from the
+published inventory generation. Kubernetes-only polling defaults to 60 seconds
+through the existing JobQueue and preserves host inventory and its timestamps.
+The full static refresh cadence remains independent.
+
+The supplied collector configuration enables `evogene-k8s` at
+`/opt/nerdush/credentials/kubeconfig`; an optional context overrides the file's
+`current-context`. Validated Kubernetes queries with `freshness="live"` acquire
+the native domain before execution; failed scopes retain prior observations with
+explicit failure evidence. Events, container requests/limits and Pod/PVC mount
+associations use the same typed graph. Install the Kubernetes client dependency
+in the existing runtime before restart. See the
+[Kubernetes connection and access guide](sources/docs/kubernetes.md) for the
+credential mount, organization ownership, namespace scope, read-only RBAC and
+current refresh cadence.
 
 ## Queries and results
 
@@ -109,8 +132,9 @@ are under `sources/YAML/`; Git, GitHub, `container-files` and
 `sources/routing/nlp/` stay in place. NLP compilation artifacts share
 `/opt/nerdush/nlp/compiled/`. Static
 `topology.collectors` currently enables `check_mk` and `ansible_facts`.
-`netconf`, `snmp`, `ssh` and `pfsense_config` can be enabled independently. All
-collectors are declared in `YAML/enrichment.yml` and run through shared adapters.
+`netconf`, `snmp`, `ssh`, `pfsense_config` and `kubernetes` can be enabled
+independently. All collectors are declared in `YAML/enrichment.yml` and run through
+shared adapters; Kubernetes uses the domain phase rather than host inventory.
 Each host retains source-owned `sources` contributions and `resolution`
 provenance alongside its canonical branches. Live remains a virtual graph view:
 every access reads Livestatus again, without storing values in inventory dumps.
@@ -134,5 +158,6 @@ sessions, semantic cache, checkpoints and persistence remain.
 - [Runtime architecture](sources/docs/architecture.md)
 - [Release 1.0.83](sources/docs/releases/1.0.83.md)
 - [Collector declarations and source graph](sources/docs/topology-sources.md)
+- [Kubernetes connection and access](sources/docs/kubernetes.md)
 - [Topology declaration](sources/YAML/README.md)
 - [Prompt layers](sources/prompts/README.md)

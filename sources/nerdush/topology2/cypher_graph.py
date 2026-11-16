@@ -290,6 +290,43 @@ class GraphView:
         from .source_views import owner_key
         return ((owner_key(self.snapshot, node.host), path),)
 
+    def selected_record_origins(self, node, field):
+        """Resolve native child fields through their exact canonical ancestors.
+
+        Native domains have no Host ancestor. Their selected-field Resolution
+        can belong to an enclosing resource rather than every nested record.
+        Addresses preserve collection keys exactly, including dots in map keys;
+        display paths and similarly named sibling records cannot supply origins.
+        """
+        from .source_views import record_origins
+
+        field = self.schema.kinds.get(node.kind, {}).get("fields", {}).get(field, {}).get("alias_of", field)
+        direct = tuple(record_origins(node.value, field))
+        if (direct or node.address is None
+                or field and (field not in self.schema.kinds.get(node.kind, {}).get("fields", {})
+                              or member(node.value, field) is None)):
+            return direct
+        record, ancestors = self.snapshot, [(self.snapshot, 0)]
+        for offset, key in enumerate(node.address, 1):
+            self.budget.check()
+            if isinstance(record, dict):
+                record = record.get(key)
+            elif isinstance(record, (list, tuple)) and type(key) is int and 0 <= key < len(record):
+                record = record[key]
+            else:
+                record = member(record, key) if isinstance(key, str) else None
+            if record is None:
+                return ()
+            ancestors.append((record, offset))
+        if record is not node.value:
+            return ()
+        for ancestor, offset in reversed(ancestors[:-1]):
+            path = ".".join(str(part) for part in (*node.address[offset:], field) if part != "")
+            selected = tuple(record_origins(ancestor, path))
+            if selected:
+                return selected
+        return ()
+
     def descendants(self, node, path):
         """Follow a declared shortcut while preserving individual child identities."""
         values = [node]

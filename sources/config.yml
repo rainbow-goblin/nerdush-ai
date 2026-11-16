@@ -254,11 +254,27 @@ topology:
     snmp: false
     ssh: false
     pfsense_config: true
+    kubernetes: true
+  kubernetes:
+    # The selected file supplies current-context unless an override is configured.
+    # Keep kubeconfig credentials outside this repository, under /opt/nerdush.
+    # The immutable map key identifies the cluster inside its organization.
+    clusters:
+      evogene-k8s:
+        name: Evogene Kubernetes
+        kubeconfig_file: /opt/nerdush/credentials/kubeconfig
+        # context: exact-context-name  # Optional override of the file's current-context.
+        namespaces: []  # All namespaces; list named namespaces for restricted RBAC.
+    # Refresh only Kubernetes through the existing JobQueue; 0 disables polling.
+    refresh_interval_seconds: 60
+    request_timeout_seconds: 30
+    page_size: 500  # API page size; every continuation page is collected.
+    concurrency: 4
   enrichment:
     standard_file: YAML/enrichment.yml
     # Calendar dates in inventory timestamps use the Check_MK site timezone.
     checkmk_inventory_timezone: Asia/Jerusalem
-    source_priority: [check_mk, ansible_facts, netconf, snmp, ssh, pfsense_config]
+    source_priority: [check_mk, ansible_facts, netconf, snmp, ssh, pfsense_config, kubernetes]
     include_inventory_hosts: true
     concurrency: 4
     host_timeout_seconds: 120
@@ -769,6 +785,7 @@ agent:
       ansible_facts: 86400
       netconf: 86400
       snmp: 86400
+      kubernetes: 120
   persona:
     enabled: true
     include_catalog_in_prompt: false

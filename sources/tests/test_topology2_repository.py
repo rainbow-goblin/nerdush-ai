@@ -324,6 +324,7 @@ def test_actual_telegram_startup_awaits_resident_topology_before_agent_initializ
     namespace = {
         "container": container,
         "topology_operation": __import__("nerdush.telegram.app", fromlist=["topology_operation"]).topology_operation,
+        "schedule_kubernetes_refresh": __import__("nerdush.telegram.app", fromlist=["schedule_kubernetes_refresh"]).schedule_kubernetes_refresh,
         "set_commands": async_step("commands", True),
         "topology2_static_refresh_job": object(),
         "topology2_live_refresh_job": object(),

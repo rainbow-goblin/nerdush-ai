@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable
-from copy import copy
+from copy import copy, deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -98,6 +98,48 @@ class Topology2Repository:
         """Explicitly replace static data; a failed attempt leaves the resident graph intact."""
         async with self._lock:
             return await self._publish()
+
+    async def refresh_domains(self, *, sources=None) -> ResidentGraph:
+        """Refresh selected native domains without recollecting the backbone.
+
+        Use the existing collector registry and publication lock. The previous
+        snapshot remains private to pinned callers; host capture metadata and
+        connection inventory remain unchanged by an API-domain acquisition.
+        """
+        async with self._lock:
+            previous = self.capture()
+            if self.enricher is None:
+                return previous
+            selected = tuple(source for source, _, _ in self.enricher.registry.phase(
+                "domain", self.enricher.settings, sources=sources))
+            if not selected:
+                return previous
+            started = perf_counter()
+            generation = f"topology2-{uuid4().hex}"
+            cancel = Event()
+            logger.info("TOPOLOGY2 domain refresh started sources=%s previous_generation=%s",
+                        ",".join(selected), previous.generation)
+            try:
+                # Keep typed tuple keys, source bindings and connection targets.
+                # Skip the derived bundle, which reindex builds once below.
+                indexes = previous.snapshot.indexes
+                memo = {id(indexes): None} if indexes is not None else {}
+                snapshot = await asyncio.to_thread(deepcopy, previous.snapshot, memo)
+                await self.enricher.collect_domains(snapshot, previous.snapshot, sources=selected)
+                await asyncio.to_thread(reindex, snapshot, self.reader.catalogue.declaration,
+                                        cancel=cancel, generation=generation)
+            except BaseException:
+                cancel.set()
+                logger.exception("TOPOLOGY2 domain refresh failed sources=%s retained_generation=%s elapsed_s=%.3f",
+                                 ",".join(selected), previous.generation, perf_counter() - started)
+                raise
+            # collected_at is the backbone capture time used by provenance
+            # fallbacks, not the publication time of newer native API fields.
+            resident = ResidentGraph(snapshot, generation, previous.collected_at, previous.inventory_path)
+            self._resident = resident
+            logger.info("TOPOLOGY2 domains refreshed sources=%s generation=%s previous_generation=%s elapsed_s=%.3f",
+                        ",".join(selected), generation, previous.generation, perf_counter() - started)
+            return resident
 
     async def rebuild_indexes(self) -> ResidentGraph:
         """Rebuild derived indexes without collecting sources or changing assets.
@@ -433,6 +475,8 @@ class Topology2Repository:
                     "network_domains": {key: {"id": key, **value.model_dump()} for key, value in settings.network_domains.items()},
                     "sources": {"configuration": {"metadata": {"state": "configured", "adapter": "sources/config.yml"}}},
                 })
+            if self.enricher is not None:
+                await self.enricher.collect_domains(snapshot, previous_snapshot)
             if self.network_discovery is not None:
                 from .records import Subnet
                 for network in getattr(getattr(self.network_discovery, "settings", None), "networks", ()):
@@ -533,7 +577,7 @@ def build_repository(settings: CheckmkSettings, query_limits: Topology2QuerySett
         from .enrichment import GraphEnricher
         enricher = GraphEnricher(topology_settings, catalogue.declaration)
         check_mk_enabled = any(True for _ in enricher.registry.phase("static", topology_settings))
-    elif topology_settings is not None and topology_settings.collectors.remote_enabled:
+    elif topology_settings is not None and topology_settings.remote_collectors_enabled:
         raise ValueError("remote topology collectors require topology.enrichment settings")
     repository = Topology2Repository(build_reader(
         settings.livestatus_socket, catalogue, timeout_seconds=settings.query_timeout_seconds,

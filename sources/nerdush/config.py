@@ -478,6 +478,60 @@ class GraphEnrichmentSettings(BaseModel):
         return self
 
 
+class KubernetesClusterSettings(BaseModel):
+    """One selected file/context, independent of its provider or host names."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, str_strip_whitespace=True)
+
+    kubeconfig_file: str = Field(min_length=1)
+    context: str | None = Field(default=None, min_length=1)
+    name: str | None = Field(default=None, min_length=1)
+    # Empty means the API's all-namespace collection; RBAC denial remains a gap.
+    namespaces: list[str] = Field(default_factory=list)
+
+    @field_validator("kubeconfig_file")
+    @classmethod
+    def absolute_kubeconfig(cls, value: str) -> str:
+        """Keep credential locations explicit; never import their contents into settings."""
+        if not Path(value).is_absolute():
+            raise ValueError("Kubernetes kubeconfig_file must be an absolute path")
+        return value
+
+    @field_validator("namespaces")
+    @classmethod
+    def namespace_scope(cls, values: list[str]) -> list[str]:
+        """Validate namespace locators without interpreting the user's questions."""
+        if len(values) != len(set(values)):
+            raise ValueError("Kubernetes namespaces must be unique")
+        if any(len(value) > 63 or not re.fullmatch(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?", value)
+               for value in values):
+            raise ValueError("Kubernetes namespaces must be DNS labels")
+        return values
+
+
+class KubernetesSettings(BaseModel):
+    """Read-only Kubernetes acquisition policy within one organization's topology."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    clusters: dict[str, KubernetesClusterSettings] = Field(default_factory=dict)
+    refresh_interval_seconds: float = Field(default=60, ge=0, allow_inf_nan=False)
+    request_timeout_seconds: float = Field(default=30, gt=0, le=600)
+    page_size: int = Field(default=500, ge=1, le=10000)
+    concurrency: int = Field(default=4, ge=1, le=64)
+
+    @field_validator("clusters")
+    @classmethod
+    def immutable_cluster_keys(cls, values: dict[str, KubernetesClusterSettings]):
+        """Reject duplicate configured contexts instead of creating duplicate entities."""
+        if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", key) for key in values):
+            raise ValueError("Kubernetes cluster ids must be nonempty immutable identifiers")
+        locators = [(str(Path(value.kubeconfig_file)), value.context) for value in values.values()]
+        if len(locators) != len(set(locators)):
+            raise ValueError("configure each Kubernetes kubeconfig/context only once per organization")
+        return values
+
+
 class TopologySettings(BaseModel):
     """Canonical topology and generated Ansible inventory settings."""
 
@@ -487,6 +541,7 @@ class TopologySettings(BaseModel):
     network_domain_id: str | None = None
     collectors: TopologyCollectorSettings = Field(default_factory=TopologyCollectorSettings)
     enrichment: GraphEnrichmentSettings | None = None
+    kubernetes: KubernetesSettings = Field(default_factory=KubernetesSettings)
     redis_prefix: str = "nerdush:topology:v1"
     # Shared TTL retained for source collectors, including pfSense snapshots.
     generation_ttl_seconds: int = Field(default=1_209_600, ge=3600)
@@ -614,14 +669,28 @@ class TopologySettings(BaseModel):
     ansible_gpu_on_virtual_machines: bool = False
 
     @property
+    def remote_collectors_enabled(self) -> bool:
+        """Use declared phases so a domain API never requires an Ansible inventory."""
+        if self.enrichment is None:
+            return self.collectors.remote_enabled
+        from nerdush.topology2.collector_registry import CollectorRegistry
+        document = yaml.safe_load(Path(self.enrichment.standard_file).read_text(encoding="utf-8"))
+        return any(CollectorRegistry(document).phase("remote", self))
+
+    @property
     def inventory_access_enabled(self) -> bool:
-        return self.collectors.remote_enabled or any((self.linux_proc_tools_enabled,
+        return self.remote_collectors_enabled or any((self.linux_proc_tools_enabled,
             self.pfsense_config_enabled, self.network_probe_tools_enabled, self.snmp_tools_enabled,
             self.juniper_netconf_enabled and self.juniper_netconf_tools_enabled))
 
     # Validate topology and discovery limits as one coherent settings group.
     @model_validator(mode="after")
     def topology_is_valid(self) -> TopologySettings:
+        if self.collectors.enabled("kubernetes"):
+            if not self.kubernetes.clusters:
+                raise ValueError("enabled Kubernetes collector requires configured clusters")
+            if self.enrichment is None:
+                raise ValueError("enabled Kubernetes collector requires topology.enrichment")
         if not self.redis_prefix.strip():
             raise ValueError("topology.redis_prefix cannot be empty")
         runtime_inventory = Path(self.runtime_inventory_path)
@@ -1788,6 +1857,10 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def organization_bindings_are_valid(self):
+        if self.topology.collectors.enabled("kubernetes") and not any(
+                organization.infrastructure.use_global_configuration
+                for organization in self.organizations.values()):
+            raise ValueError("top-level Kubernetes collector requires an explicit organization owner")
         if self.telegram.users and not self.organizations:
             raise ValueError("telegram.users requires configured organizations")
         if self.organizations and self.telegram.allowed_user_ids:

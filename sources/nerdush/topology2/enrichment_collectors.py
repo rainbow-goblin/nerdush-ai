@@ -53,6 +53,13 @@ def load_standard(path: str, declaration) -> dict:
     from .collector_registry import CollectorRegistry
     CollectorRegistry(document)
     for source, spec in document["sources"].items():
+        if spec["phase"] == "domain":
+            root = declaration.kinds["Snapshot"]["fields"].get(spec["root"], {})
+            kind = declaration.kinds.get(root.get("type"), {})
+            acquisition = kind.get("acquisition_field")
+            if (not acquisition or acquisition not in kind.get("fields", {})
+                    or spec["projections"] or root.get("runtime")):
+                raise ValueError(f"{source}: domain collector requires an acquisition-aware canonical root")
         for destination, projection in spec["projections"].items():
             owner = "network" if destination.startswith("network.") else (
                 "hardware.server" if destination.startswith("hardware.server.") else destination)

@@ -1,9 +1,9 @@
 purpose: documentation_only_not_runtime_policy
-schema_version: 30
+schema_version: 31
 captured_graph: nerdush-graph2-20261101T173530Z.zip
-types: 144
-fields: 1372
-contract_sha256: f4c03d858087f3a39f1bad74a3dbe4f885380b8342da121f671145c371efa42a
+types: 148
+fields: 1426
+contract_sha256: 797a53f489e8d08d129febe14514c30ec4518a9cb11222eb4ba93102f2195a5a
 reviewed_links:
 - owners: hosts
   source: hardware.ports
@@ -1857,16 +1857,82 @@ reviewed:
   KubernetesObject:
     group: organization_native
     fields:
+    - addresses
+    - allocatable
     - api_version
+    - available_replicas
+    - capacity
+    - cluster_ips
+    - conditions
+    - container_resources
+    - desired_replicas
+    - event_count
+    - event_first_timestamp
+    - event_last_timestamp
+    - event_object_uid
+    - event_reference
+    - event_series_count
+    - event_series_last_timestamp
+    - event_time
+    - event_type
+    - external_ips
     - host_reference
+    - images
     - key
     - kind
     - labels
     - name
     - namespace
+    - node_name
     - node_reference
     - owner_references
+    - owner_uids
+    - phase
+    - ready_replicas
+    - reason
+    - requested_storage
     - resolution
     - resource_version
+    - restart_count
+    - service_type
     - sources
+    - storage_class
+    - terminated_reasons
     - uid
+    - updated_replicas
+    - volume_mounts
+    - volume_name
+    - volumes
+    - waiting_reasons
+  KubernetesCondition:
+    group: organization_native
+    fields:
+    - key
+    - last_transition_time
+    - reason
+    - status
+    - type
+  KubernetesContainerResources:
+    group: organization_native
+    fields:
+    - container_name
+    - container_type
+    - key
+    - limits
+    - requests
+  KubernetesVolume:
+    group: organization_native
+    fields:
+    - key
+    - name
+    - pvc_name
+    - pvc_reference
+  KubernetesVolumeMount:
+    group: organization_native
+    fields:
+    - container_name
+    - container_type
+    - key
+    - mount_path
+    - read_only
+    - volume_name

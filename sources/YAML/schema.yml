@@ -1,4 +1,4 @@
-version: 30
+version: 31
 
 # Old Port field paths remain readable aliases of the same owner's exact
 # Interface entry. Different identities/contexts and unequal observations
@@ -1147,6 +1147,11 @@ identity:
         name: {fields: [name], normalize: exact}
         namespace: {fields: [namespace], normalize: exact}
         kind: {fields: [kind], normalize: exact}
+    kubernetes.clusters.objects.volumes:
+      key: [name]
+      scope: {cluster_id: kubernetescluster.id, object_uid: kubernetesobject.uid}
+      stability: native
+      locators: {name: {fields: [name], normalize: exact}}
     hosts:
       key: [asset]
       scope: {}
@@ -1189,6 +1194,8 @@ reference_links:
   - {path: kubernetes.clusters.objects, field: host_reference, relationship: REPRESENTS_HOST, target: Host}
   - {path: kubernetes.clusters.objects, field: owner_references, relationship: OWNED_BY, target: KubernetesObject, same_scope: [cluster_id]}
   - {path: kubernetes.clusters.objects, field: node_reference, relationship: SCHEDULED_ON, target: KubernetesObject, same_scope: [cluster_id]}
+  - {path: kubernetes.clusters.objects, field: event_reference, relationship: INVOLVES, target: KubernetesObject, same_scope: [cluster_id]}
+  - {path: kubernetes.clusters.objects.volumes, field: pvc_reference, relationship: USES_PVC, target: KubernetesObject, same_scope: [cluster_id]}
 
 indexing:
   version: 1
@@ -1218,6 +1225,10 @@ indexing:
   - kubernetes
   - kubernetes.clusters
   - kubernetes.clusters.objects
+  - kubernetes.clusters.objects.conditions
+  - kubernetes.clusters.objects.container_resources
+  - kubernetes.clusters.objects.volumes
+  - kubernetes.clusters.objects.volume_mounts
   - hosts
   - hosts.os
   - hosts.timezone
@@ -4057,6 +4068,38 @@ kinds:
       gcp_reference: {type: str, description: Optional exact GcpResource reference for the provider's cluster resource.}
       objects: {type: 'map[str -> KubernetesObject]', default: {}, description: Native objects retained independently of Host inventory.}
       sources: {type: 'map[str -> ResourceEvidence]', default: {}, description: Sanitized source contributions and provenance.}
+  KubernetesCondition:
+    source: kubernetes
+    description: Native condition status without unstructured diagnostic payloads.
+    fields:
+      type: {type: str, required: true, description: Native condition type.}
+      status: {type: str, required: true, description: Native True, False or Unknown status.}
+      reason: {type: str, description: Native machine-readable reason.}
+      last_transition_time: {type: iso8601, description: Time of the reported condition transition.}
+  KubernetesContainerResources:
+    source: kubernetes
+    description: Container-scoped resource requests and limits reported by the Pod specification.
+    fields:
+      container_name: {type: str, required: true, description: Native container name within its Pod.}
+      container_type: {type: str, required: true, description: Native regular or init container category.}
+      requests: {type: 'map[str -> str]', description: Reported requested quantities; these are not current usage.}
+      limits: {type: 'map[str -> str]', description: Reported resource limits; these are not current usage.}
+  KubernetesVolume:
+    source: kubernetes
+    description: Pod-local volume identity and an optional namespaced persistent-volume claim reference.
+    fields:
+      name: {type: str, required: true, description: Native volume name within the Pod.}
+      pvc_name: {type: str, description: Native namespaced claim locator.}
+      pvc_reference: {type: str, description: Exact claim UID reference resolved in the Pod namespace and cluster.}
+  KubernetesVolumeMount:
+    source: kubernetes
+    description: Reported container mount association without credential payloads.
+    fields:
+      container_name: {type: str, required: true, description: Native container name within its Pod.}
+      container_type: {type: str, required: true, description: Native regular or init container category.}
+      volume_name: {type: str, required: true, description: Pod-local source volume name.}
+      mount_path: {type: str, required: true, description: Declared mount path inside this container.}
+      read_only: {type: bool, description: Native readOnly flag when explicitly reported.}
   KubernetesObject:
     source: kubernetes
     description: Kubernetes API object identified by cluster and UID; names and namespaces are locators. Pods and Nodes remain distinct objects.
@@ -4068,9 +4111,43 @@ kinds:
       name: {type: str, description: Native metadata.name.}
       namespace: {type: str, description: Native namespace; absent for cluster-scoped objects.}
       resource_version: {type: str, description: Source resourceVersion; not a wall-clock observation time.}
+      phase: {type: str, description: Native object status phase when supplied.}
+      reason: {type: str, description: Native machine-readable status reason.}
+      conditions: {type: 'list[KubernetesCondition]', description: Native condition statuses with reported transition times.}
+      node_name: {type: str, description: Reported scheduling node locator; does not identify a Host.}
+      images: {type: 'list[str]', description: Container image references without environment values or commands.}
+      addresses: {type: 'list[str]', description: Native node or Pod addresses; never global identity anchors.}
+      restart_count: {type: int, description: Sum of reported container restart counters.}
+      waiting_reasons: {type: 'list[str]', description: Reported waiting reasons of regular containers, including CrashLoopBackOff.}
+      terminated_reasons: {type: 'list[str]', description: Reported termination reasons of regular containers.}
+      desired_replicas: {type: int, description: Native desired replica count when applicable.}
+      ready_replicas: {type: int, description: Native ready replica count when supplied.}
+      available_replicas: {type: int, description: Native available replica count when supplied.}
+      updated_replicas: {type: int, description: Native updated replica count when supplied.}
+      service_type: {type: str, description: Native Service type.}
+      cluster_ips: {type: 'list[str]', description: Native Service cluster addresses, including headless None.}
+      external_ips: {type: 'list[str]', description: Native Service external addresses.}
+      capacity: {type: 'map[str -> str]', description: Reported Kubernetes resource quantities without unit conversion.}
+      allocatable: {type: 'map[str -> str]', description: Reported allocatable Kubernetes resource quantities.}
+      storage_class: {type: str, description: Native storage class locator when supplied.}
+      requested_storage: {type: str, description: Native PVC requested storage quantity.}
+      volume_name: {type: str, description: Native PVC bound volume locator.}
+      container_resources: {type: 'list[KubernetesContainerResources]', description: Per-container requests and limits preserving container association.}
+      volumes: {type: 'list[KubernetesVolume]', description: Pod-local volume declarations and exact resolved PVC references.}
+      volume_mounts: {type: 'list[KubernetesVolumeMount]', description: Declared per-container mount paths and volume names.}
+      event_type: {type: str, description: Native Event classification such as Normal or Warning.}
+      event_count: {type: int, description: Native legacy Event occurrence count when supplied.}
+      event_object_uid: {type: str, description: Native involvedObject UID, including objects outside the collected scope.}
+      event_reference: {type: str, description: Exact involved KubernetesObject reference resolved from the Event UID locator.}
+      event_first_timestamp: {type: iso8601, description: Native firstTimestamp of the Event when supplied.}
+      event_last_timestamp: {type: iso8601, description: Native lastTimestamp of the Event when supplied.}
+      event_time: {type: iso8601, description: Native Event eventTime when supplied.}
+      event_series_count: {type: int, description: Native Event series occurrence count when supplied.}
+      event_series_last_timestamp: {type: iso8601, description: Native Event series lastObservedTime when supplied.}
       labels: {type: 'map[str -> str]', description: Reported labels; values do not prove placement.}
       host_reference: {type: str, description: Optional exact Host reference supported by identity evidence.}
       owner_references: {type: 'list[str]', description: Exact entity references resolved from native owner UIDs within this cluster.}
+      owner_uids: {type: 'list[str]', description: Native owner UIDs, including owners outside the collected scope; never inferred from names.}
       node_reference: {type: str, description: Exact KubernetesObject reference to the scheduling Node when independently resolved.}
       sources: {type: 'map[str -> ResourceEvidence]', default: {}, description: Sanitized source contributions and provenance; never retain Secrets or credential payloads.}
 

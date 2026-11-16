@@ -90,7 +90,8 @@ class CypherRequest:
             raise QueryError("invalid_freshness")
         self.service, self.parameters, self.freshness, self.scope = service, parameters, freshness, scope
         self.budget = WorkBudget(service.graph.limits)
-        self.query = parse(query, service.graph.limits)
+        self.parsed_query = parse(query, service.graph.limits)
+        self.query = self.parsed_query
         self.uses_resident = any(clause.kind in {"match", "optional"} for clause in clauses(self.query))
         self.schema = GraphSchema(service.graph.schema)
         # The source procedures can also operate before topology publication.
@@ -102,6 +103,7 @@ class CypherRequest:
         self.query = self.bind_identities(self.query, snapshot)
         self.view = GraphView(snapshot, self.schema, self.budget)
         self.inputs, self.prepared, self.descriptors = [], {}, {}
+        self.native_source_attempts = ()
         self.catalog_result = None
         self.stage = "plan"
 
@@ -525,6 +527,65 @@ class CypherRequest:
 
         self.prepared[id(clause)] = resolve
 
+    async def refresh_native_domains(self, validator, output):
+        """Use validated record dependencies for an explicit live native read.
+
+        This uses the existing domain registry and atomic publication boundary.
+        It never refreshes retained procedure rows or the host inventory merely
+        because the request asks for live observations from one native domain.
+        """
+        if (self.freshness != "live" or not self.uses_resident
+                or getattr(self.service, "resident_only", False)):
+            return
+        enricher = getattr(self.service.repository, "enricher", None)
+        refresh = getattr(self.service.repository, "refresh_domains", None)
+        if enricher is None or refresh is None:
+            return
+        from nerdush.topology2.query_schema import collection_type
+
+        def record_kind(declared):
+            declared = declared.removesuffix("?")
+            collection = collection_type(declared)
+            return collection[1] if collection else declared
+
+        kinds = {record_kind(kind) for kind in validator.read_kinds}
+        complete = [record_kind(kind) for kind in (*validator.record_reads,
+            *(kind for name, kind in output.items() if name in validator.resident_variables))]
+        expanded = set()
+        while complete:
+            kind = complete.pop()
+            if kind in expanded:
+                continue
+            expanded.add(kind)
+            definition = self.schema.kinds.get(kind, {})
+            if not definition:
+                continue
+            kinds.add(kind)
+            complete.extend(record_kind(spec["type"]) for spec in definition.get("fields", {}).values()
+                            if not spec.get("runtime"))
+        sources = {self.schema.kinds.get(kind, {}).get("source") for kind in kinds}
+        selected = tuple(source for source, spec, _ in enricher.registry.phase("domain", enricher.settings)
+                         if validator.unscoped_resident or source in sources
+                         or self.schema.kinds["Snapshot"]["fields"][spec["root"]]["type"] in kinds)
+        if not selected:
+            return
+        self.stage = "acquire"
+        previous = self.resident
+        self.resident = await refresh(sources=selected)
+        self.budget.check()
+        if previous is None or self.resident.generation != previous.generation:
+            self.native_source_attempts = selected
+        # Bind resident identities and all subsequent graph access to the same
+        # refreshed generation. Prepared external rows keep their own origins.
+        before = tuple(clauses(self.query))
+        self.query = self.bind_identities(self.parsed_query, self.resident.snapshot)
+        for old, new in zip(before, clauses(self.query)):
+            if id(old) in self.prepared:
+                self.prepared[id(new)] = self.prepared.pop(id(old))
+            if id(old) in self.descriptors:
+                self.descriptors[id(new)] = self.descriptors.pop(id(old))
+        self.view = GraphView(self.resident.snapshot, self.schema, self.budget)
+
     async def run(self):
         """Validate all resident expressions before source reads, then validate rows."""
         called = [clause for clause in clauses(self.query) if clause.kind == "call"]
@@ -577,6 +638,9 @@ class CypherRequest:
             raise QueryError("topology2_not_published")
         if self.uses_resident and not getattr(self.service, "enabled", lambda _: True)("cache"):
             raise QueryError("resident_source_disabled")
+        validator = Validator(self.schema, self.parameters, self.descriptors)
+        output = validator.validate(self.query)
+        await self.refresh_native_domains(validator, output)
         self.stage = "execute"
         result = await asyncio.to_thread(self.calculate)
         return self.service._retain(result, self.scope)
@@ -601,8 +665,8 @@ class CypherRequest:
         for column, kind in output.items():
             if kind in self.schema.schema.kinds and not any(row.get(column) is not None for row in result["rows"]):
                 result["column_semantics"].setdefault(column, {})["record_kind"] = kind
-        result["source_attempts"] = list(dict.fromkeys(source for item in self.inputs
-            for source in item.get("source_attempts", []))) or (["resident"] if self.uses_resident else [])
+        result["source_attempts"] = list(dict.fromkeys([*self.native_source_attempts,
+            *(source for item in self.inputs for source in item.get("source_attempts", []))])) or (["resident"] if self.uses_resident else [])
         result["source_backed"] = self.uses_resident or any(
             item.get("source_backed", bool(item.get("source_attempts"))) for item in self.inputs)
         def input_generations(item):
@@ -846,8 +910,7 @@ class CypherRequest:
                 if not isinstance(node, Node):
                     continue
                 if node.host is None and node.origin is None:
-                    from nerdush.topology2.source_views import record_origins
-                    for contribution in record_origins(node.value, field):
+                    for contribution in self.view.selected_record_origins(node, field):
                         retained[repr(contribution)] = contribution
                 if node.path.startswith(("dns_lookups.", "dns_resolutions.")):
                     from nerdush.topology2.dns_enrichment import node_origins

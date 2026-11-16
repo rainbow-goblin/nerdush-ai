@@ -38,14 +38,12 @@ cd /opt/nerdush
 docker compose restart nerdush-ai
 ```
 
-Changing `sources/requirements.txt` or the Dockerfile
-requires an image build. Restarting alone cannot install a Python package:
-
-```bash
-cd /opt/nerdush
-docker compose build nerdush-ai
-docker compose up -d nerdush-ai
-```
+Restarting alone cannot install a Python package. When requirements change,
+provision the declared dependency in the existing runtime before the authorized
+restart-only deployment. See [Kubernetes dependency preparation](kubernetes.md#dependencies-and-restart)
+for this collector. Container recreation must provide those dependencies again.
+Dockerfile changes require a separately authorized image build; ordinary source
+updates do not require one.
 
 There is one authoritative dependency file: `sources/requirements.txt`. Do not add a
 second requirements file under container configuration.
