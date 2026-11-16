@@ -254,7 +254,7 @@ topology:
     snmp: false
     ssh: false
     pfsense_config: true
-    kubernetes: true
+    kubernetes: false
   kubernetes:
     # The selected file supplies current-context unless an override is configured.
     # Keep kubeconfig credentials outside this repository, under /opt/nerdush.
