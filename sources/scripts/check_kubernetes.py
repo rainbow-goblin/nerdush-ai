@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Print a Kubernetes collection plan; make bounded GET probes only with --probe.
+"""Plan, probe, or explicitly export one sanitized Kubernetes snapshot.
 
-This standalone operator diagnostic does not import Nerdush, enable collectors,
-write kubeconfig, collect full inventory, or save API response bodies.
+Offline/probe modes do not import Nerdush. Explicit --collect-once reuses its
+registered safe collector without starting the bot or enabling source polling.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import math
@@ -15,7 +16,10 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import quote, urlsplit
 
 try:
@@ -51,11 +55,18 @@ def parser():
     result.add_argument("--context", help="Exact context; omitted selects current-context from this file")
     result.add_argument("--namespace", action="append", default=[], help="Repeat for exact namespaces; omitted probes all-namespace list access")
     result.add_argument("--catalog", help="Existing YAML/enrichment.yml; defaults to the copy beside this repository script")
-    result.add_argument("--probe", action="store_true", help="Run GET-only connectivity/discovery/metadata access probes")
+    operation = result.add_mutually_exclusive_group()
+    operation.add_argument("--probe", action="store_true", help="Run GET-only connectivity/discovery/metadata access probes")
+    operation.add_argument("--collect-once", action="store_true", help="Explicitly collect all pages of declared safe resources once")
+    result.add_argument("--output", help="New absolute JSON snapshot path outside the repository; required for --collect-once")
+    result.add_argument("--organization-id", help="Explicit existing organization identity; required for --collect-once")
+    result.add_argument("--organization-name", help="Explicit organization display name; required for --collect-once")
+    result.add_argument("--cluster-id", help="Explicit immutable cluster identity; required for --collect-once")
     result.add_argument("--allow-credential-plugin", action="store_true", help="Explicitly permit selected kubeconfig exec/auth-provider authentication")
     result.add_argument("--timeout", type=_positive_seconds, default=60.0, help="Whole probe-process deadline including credential helpers (default: 60s)")
     result.add_argument("--request-timeout", type=_positive_seconds, default=5.0, help="Per HTTP request timeout (default: 5s)")
     result.add_argument("--_worker", action="store_true", help=argparse.SUPPRESS)
+    result.add_argument("--_stage-directory", help=argparse.SUPPRESS)
     return result
 
 
@@ -104,8 +115,19 @@ def _selection(args):
     return context, plugin
 
 
+def _catalog_path(args):
+    return Path(args.catalog).expanduser().resolve() if args.catalog else Path(__file__).resolve().parents[1] / "YAML/enrichment.yml"
+
+
+def _source_root(args):
+    for root in (Path(__file__).resolve().parents[1], _catalog_path(args).parent.parent):
+        if (root / "nerdush/topology2/kubernetes.py").is_file():
+            return root
+    raise DiagnosticError("collection_runtime_unavailable")
+
+
 def _catalog(args):
-    path = Path(args.catalog) if args.catalog else Path(__file__).resolve().parents[1] / "YAML/enrichment.yml"
+    path = _catalog_path(args)
     document = _document(path, "resource_catalog_unreadable_or_invalid")
     try:
         resources = document["sources"]["kubernetes"]["resources"]
@@ -138,6 +160,22 @@ def _catalog(args):
     return result
 
 
+def _output_path(args):
+    if not args.output:
+        raise DiagnosticError("collection_output_required")
+    candidate = Path(args.output).expanduser()
+    if not candidate.is_absolute():
+        raise DiagnosticError("collection_output_must_be_absolute")
+    if any(path.is_symlink() for path in (candidate, *candidate.parents)):
+        raise DiagnosticError("collection_output_symlink_forbidden")
+    destination = candidate.resolve()
+    if destination.is_relative_to(_source_root(args).parent):
+        raise DiagnosticError("collection_output_inside_repository")
+    if destination == Path(args.kubeconfig).resolve() or os.path.lexists(destination):
+        raise DiagnosticError("collection_output_already_exists")
+    return destination
+
+
 def plan(args):
     """Inspect local declarations and selected context without invoking authentication."""
     args.kubeconfig = str(Path(args.kubeconfig).expanduser().resolve())
@@ -145,7 +183,19 @@ def plan(args):
             len(name) > 63 or not re.fullmatch(r"[a-z0-9](?:[-a-z0-9]*[a-z0-9])?", name) for name in args.namespace):
         raise DiagnosticError("invalid_namespace_scope")
     context, plugin = _selection(args)
-    return {"mode": "probe" if args.probe else "offline_plan", "kubeconfig": args.kubeconfig,
+    mode = "collect_once" if args.collect_once else "probe" if args.probe else "offline_plan"
+    if args.collect_once:
+        if not args.organization_id or not args.cluster_id:
+            raise DiagnosticError("collection_identity_required")
+        if not args.organization_name or not args.organization_name.strip():
+            raise DiagnosticError("collection_organization_name_required")
+        args.organization_name = args.organization_name.strip()
+        if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", identifier) for identifier in (args.organization_id, args.cluster_id)):
+            raise DiagnosticError("invalid_collection_identity")
+        args.output = str(_output_path(args))
+    elif args.output:
+        raise DiagnosticError("collection_output_requires_collect_once")
+    return {"mode": mode, "kubeconfig": args.kubeconfig,
         "context": context, "context_selection": "explicit" if args.context is not None else "current_context",
         "tls_verification": "required", "credential_plugin_configured": plugin,
         "credential_plugin_allowed": bool(args.allow_credential_plugin), "probe_requested": bool(args.probe),
@@ -253,6 +303,200 @@ def probe(args, report, emit):
         api.close()
 
 
+def _identity(args, report):
+    return {"organization_id": args.organization_id, "cluster_id": args.cluster_id,
+            "organization_name": args.organization_name, "context": report["context"], "namespaces": args.namespace}
+
+
+class _ObservedCollectionClient:
+    """Observe the existing collector's SDK boundary without changing its flow."""
+
+    def __init__(self, api, paths, emit):
+        self.api, self.paths, self.emit, self.pending = api, paths, emit, None
+
+    def param_serialize(self, method, path, **kwargs):
+        if method != "GET" or path not in self.paths:
+            raise DiagnosticError("undeclared_collection_request")
+        request = self.api.param_serialize(method, path, **kwargs)
+        self.pending = path
+        return request
+
+    def call_api(self, *args, **kwargs):
+        if not args or args[0] != "GET" or self.pending not in self.paths:
+            raise DiagnosticError("undeclared_collection_request")
+        self.emit({"event": "request_started", "path": self.pending})
+        return self.api.call_api(*args, **kwargs)
+
+    def response_deserialize(self, *args, **kwargs):
+        return self.api.response_deserialize(*args, **kwargs)
+
+    def close(self):
+        return self.api.close()
+
+
+def _collection_summary(cluster, report):
+    objects = cluster["objects"]
+    evidence = cluster["sources"]["kubernetes"]
+    coverage = evidence["coverage"]
+    kinds = dict.fromkeys(row["kind"] for row in report["resources"])
+    by_kind = {}
+    for kind in kinds:
+        scopes = {key: value for key, value in coverage.items() if key == kind or key.startswith(kind + "/")}
+        by_kind[kind] = {"objects_saved": sum(value["kind"] == kind for value in objects.values()),
+                         "coverage_complete": bool(scopes) and all(value["complete"] for value in scopes.values())}
+    complete = bool(coverage) and all(value["complete"] for value in coverage.values())
+    return {"state": evidence["metadata"]["state"], "objects_saved": len(objects), "counts_by_kind": by_kind,
+            "coverage": coverage, "full_inventory_collected": complete}
+
+
+def _private_json(path, document):
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            descriptor = None
+            json.dump(document, handle, indent=2, allow_nan=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def collect_once(args, report, emit):
+    """Reuse the native collector and canonical checker inside the bounded child."""
+    if report["credential_plugin_configured"] and not args.allow_credential_plugin:
+        raise DiagnosticError("credential_plugin_requires_explicit_flag")
+    if not args._stage_directory:
+        raise DiagnosticError("collection_stage_required")
+    source = _source_root(args)
+    sys.path.insert(0, str(source))
+    from nerdush import __version__
+    from nerdush.topology2 import kubernetes as collector
+    from nerdush.topology2.records import Snapshot, default_declaration, from_mapping
+
+    standard = _document(_catalog_path(args), "resource_catalog_unreadable_or_invalid")
+    spec = standard["sources"]["kubernetes"]
+    collector.validate(spec)
+    started_at = datetime.now(UTC).isoformat()
+    cluster_options = SimpleNamespace(kubeconfig_file=args.kubeconfig, context=report["context"],
+                                      name=None, namespaces=args.namespace)
+    options = SimpleNamespace(request_timeout_seconds=min(args.request_timeout, args.timeout), page_size=500)
+    paths = {row["list_path"] for row in report["resources"]}
+
+    def client_factory(_cluster):
+        emit({"event": "stage", "stage": "authentication"})
+        auth = SimpleNamespace(kubeconfig=args.kubeconfig, context=report["context"])
+        return _ObservedCollectionClient(_sdk_client(auth), paths, emit)
+
+    cluster = collector._collect_cluster(args.cluster_id, cluster_options, options, spec, None,
+                                         args.organization_id, client_factory=client_factory)
+    metadata = cluster["sources"]["kubernetes"]["metadata"]
+    canonical = {"organization": {"id": args.organization_id, "name": args.organization_name},
+                 "kubernetes": {"clusters": {args.cluster_id: cluster}, "acquisition": dict(metadata)}}
+    declaration = default_declaration()
+    violations = declaration.check_record("Snapshot", canonical)
+    if violations:
+        raise DiagnosticError("canonical_schema_validation_failed")
+    from_mapping(Snapshot, canonical)
+    summary = _collection_summary(cluster, report)
+    producer = {"nerdush_version": __version__,
+                # These fingerprint the declarations actually loaded into this
+                # worker, rather than rereading mutable repository files later.
+                "collector_declaration_sha256": hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest(),
+                "schema_kinds_sha256": hashlib.sha256(json.dumps(declaration.kinds, sort_keys=True).encode()).hexdigest()}
+    payload = {"format": "nerdush-kubernetes-snapshot/v1",
+               "collection": {**_identity(args, report), "started_at": started_at,
+                              "finished_at": datetime.now(UTC).isoformat(), "producer": producer, **summary},
+               "snapshot": canonical}
+    stage = Path(args._stage_directory)
+    snapshot_file = stage / "snapshot.json"
+    _private_json(snapshot_file, payload)
+    digest = hashlib.sha256(snapshot_file.read_bytes()).hexdigest()
+    _private_json(stage / "validation.json", {"format": "nerdush-kubernetes-validation/v1", "validated": True,
+        "identity": _identity(args, report), "sha256": digest})
+    emit({"event": "collection_ready"})
+
+
+def _output_parents(destination):
+    missing, current = [], destination.parent
+    while not current.exists():
+        missing.append(current)
+        current = current.parent
+    if not current.is_dir():
+        raise DiagnosticError("collection_output_parent_invalid")
+    for directory in reversed(missing):
+        try:
+            directory.mkdir(mode=0o700)
+        except FileExistsError:
+            if not directory.is_dir() or directory.is_symlink():
+                raise DiagnosticError("collection_output_parent_invalid") from None
+        else:
+            # Only newly created parents are changed; existing operator-owned
+            # directories retain their permissions.
+            directory.chmod(0o700)
+
+
+def _publish_collection(args, report, stage):
+    """Verify canonical-validation proof and publish exclusively without overwrite."""
+    snapshot_file, validation_file = Path(stage) / "snapshot.json", Path(stage) / "validation.json"
+    for path in (snapshot_file, validation_file):
+        if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o777 != 0o600:
+            raise DiagnosticError("collection_stage_invalid")
+    try:
+        content = snapshot_file.read_bytes()
+        payload = json.loads(content)
+        validation = json.loads(validation_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        raise DiagnosticError("collection_stage_invalid") from None
+    identity = _identity(args, report)
+    if (not isinstance(validation, dict) or set(validation) != {"format", "validated", "identity", "sha256"}
+            or validation["format"] != "nerdush-kubernetes-validation/v1" or validation["validated"] is not True
+            or validation["identity"] != identity or validation["sha256"] != hashlib.sha256(content).hexdigest()
+            or not isinstance(payload, dict) or set(payload) != {"format", "collection", "snapshot"}
+            or payload["format"] != "nerdush-kubernetes-snapshot/v1"
+            or not isinstance(payload["collection"], dict)
+            or any(payload["collection"].get(key) != value for key, value in identity.items())):
+        raise DiagnosticError("collection_stage_invalid")
+    try:
+        snapshot = payload["snapshot"]
+        if (snapshot["organization"]["id"] != args.organization_id or snapshot["organization"]["name"] != args.organization_name
+                or set(snapshot["kubernetes"]["clusters"]) != {args.cluster_id}):
+            raise DiagnosticError("collection_stage_invalid")
+        summary = _collection_summary(snapshot["kubernetes"]["clusters"][args.cluster_id], report)
+        if any(payload["collection"].get(key) != value for key, value in summary.items()):
+            raise DiagnosticError("collection_stage_invalid")
+    except (KeyError, TypeError):
+        raise DiagnosticError("collection_stage_invalid") from None
+    if summary["state"] not in {"ok", "partial", "failed"}:
+        raise DiagnosticError("collection_stage_invalid")
+    destination = _output_path(args)
+    directory = os.open(destination.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    directory_sync_failed = False
+    try:
+        try:
+            # Same-directory staging guarantees one filesystem. link() is an
+            # atomic exclusive publication: an existing output is never replaced.
+            os.link(snapshot_file, destination.name, dst_dir_fd=directory, follow_symlinks=False)
+        except FileExistsError:
+            raise DiagnosticError("collection_output_already_exists") from None
+        try:
+            os.fsync(directory)
+        except OSError:
+            # The complete validated file is already published. Retain it and
+            # report the durability uncertainty instead of claiming no file or
+            # deleting an operator-visible path after publication.
+            directory_sync_failed = True
+    finally:
+        os.close(directory)
+    report.update(output=str(destination), saved=True, collection_state=summary["state"], **{
+        key: value for key, value in summary.items() if key != "state"})
+    if directory_sync_failed:
+        report["publication_warning"] = "output_directory_fsync_failed"
+        return 2
+    return 0 if summary["state"] == "ok" and summary["full_inventory_collected"] else 2
+
+
 def _emit(value):
     print(json.dumps(value, separators=(",", ":")), flush=True)
 
@@ -263,7 +507,10 @@ def _worker(args):
     logging.disable(logging.CRITICAL)
     try:
         report = plan(args)
-        probe(args, report, _emit)
+        if args.collect_once:
+            collect_once(args, report, _emit)
+        else:
+            probe(args, report, _emit)
         _emit({"event": "complete"})
         return 0
     except Exception as exc:  # noqa: BLE001 - controlled worker protocol excludes payloads
@@ -289,7 +536,12 @@ def _events(stdout, report):
                 "invalid_kubeconfig", "kubeconfig_selection_not_unique", "kubeconfig_context_required",
                 "tls_verification_required", "https_api_endpoint_required", "resource_catalog_unreadable_or_invalid",
                 "invalid_resource_descriptor", "invalid_namespace_scope", "credential_plugin_requires_explicit_flag",
-                "kubeconfig_authentication_failed"}
+                "kubeconfig_authentication_failed", "collection_runtime_unavailable", "collection_output_required",
+                "collection_output_must_be_absolute", "collection_output_symlink_forbidden", "collection_output_inside_repository",
+                "collection_output_already_exists", "collection_identity_required", "invalid_collection_identity",
+                "collection_organization_name_required",
+                "collection_output_requires_collect_once", "collection_stage_required", "undeclared_collection_request",
+                "canonical_schema_validation_failed", "collection_output_parent_invalid", "collection_stage_invalid"}
     discovery_paths = {row["discovery_path"] for row in report["resources"]}
     request_paths = {"/version", *discovery_paths, *(row["list_path"] for row in report["resources"])}
     events = []
@@ -303,6 +555,8 @@ def _events(stdout, report):
         kind = event["event"]
         if kind == "complete":
             valid = set(event) == {"event"}
+        elif kind == "collection_ready":
+            valid = report["mode"] == "collect_once" and set(event) == {"event"}
         elif kind == "stage":
             valid = set(event) == {"event", "stage"} and event["stage"] == "authentication"
         elif kind == "request_started":
@@ -334,7 +588,7 @@ def _events(stdout, report):
 
 def supervise(args, report):
     """Bound SDK/helper execution in a separate process group, including interrupts."""
-    command = [sys.executable, str(Path(__file__).resolve()), "--_worker", "--probe", "--kubeconfig", args.kubeconfig,
+    command = [sys.executable, str(Path(__file__).resolve()), "--_worker", "--collect-once" if args.collect_once else "--probe", "--kubeconfig", args.kubeconfig,
                "--timeout", str(args.timeout), "--request-timeout", str(args.request_timeout)]
     # Pin the locally inspected selection even if current-context changes while
     # the child starts. Never let the SDK choose a different context implicitly.
@@ -345,6 +599,10 @@ def supervise(args, report):
         command.extend(["--namespace", namespace])
     if args.allow_credential_plugin:
         command.append("--allow-credential-plugin")
+    if args.collect_once:
+        command.extend(["--output", args.output, "--organization-id", args.organization_id,
+                        "--organization-name", args.organization_name, "--cluster-id", args.cluster_id,
+                        "--_stage-directory", args._stage_directory])
     previous_term = signal.getsignal(signal.SIGTERM)
 
     def interrupted(signum, _frame):
@@ -371,34 +629,51 @@ def supervise(args, report):
     finally:
         signal.signal(signal.SIGTERM, previous_term)
     events = _events(stdout, report)
-    report.update(api_requests_attempted=sum(row["event"] == "request_started" for row in events),
-                  probe_state=outcome, probe_events=events)
+    state_field = "collection_state" if args.collect_once else "probe_state"
+    report.update(api_requests_attempted=sum(row["event"] == "request_started" for row in events), probe_events=events)
+    report[state_field] = outcome
     if code == 0:
         completed = any(row["event"] == "complete" for row in events)
         resources = {row["ordinal"] for row in events if row["event"] == "resource"}
         if process.returncode != 0 or not completed or any(row["event"] == "failure" for row in events):
-            report["probe_state"], code = "failed", 1
+            report[state_field], code = "failed", 1
+        elif args.collect_once:
+            if not any(row["event"] == "collection_ready" for row in events):
+                report[state_field], code = "failed", 1
         elif resources != set(range(len(report["resources"]))) or any(
                 row.get("outcome") != "ok" for row in events if "outcome" in row):
-            report["probe_state"], code = "partial", 2
+            report[state_field], code = "partial", 2
     return code
 
 
 def main(argv=None):
     args = parser().parse_args(argv)
     if args._worker:
-        if not args.probe:
+        if not args.probe and not args.collect_once:
             return 2
         return _worker(args)
     try:
         report = plan(args)
-        if args.probe and report["credential_plugin_configured"] and not args.allow_credential_plugin:
+        if (args.probe or args.collect_once) and report["credential_plugin_configured"] and not args.allow_credential_plugin:
             raise DiagnosticError("credential_plugin_requires_explicit_flag")
-        code = supervise(args, report) if args.probe else 0
+        if args.collect_once:
+            destination = _output_path(args)
+            _output_parents(destination)
+            report["saved"] = False
+            with tempfile.TemporaryDirectory(prefix=".nerdush-kubernetes-export-", dir=destination.parent) as stage:
+                args._stage_directory = stage
+                code = supervise(args, report)
+                if code == 0:
+                    code = _publish_collection(args, report, stage)
+            report.pop("resources", None)
+            report["failures"] = [row["outcome"] for row in report.pop("probe_events", []) if row["event"] == "failure"]
+        else:
+            code = supervise(args, report) if args.probe else 0
         print(json.dumps(report, indent=2))
         return code
     except Exception as exc:  # noqa: BLE001 - no raw kubeconfig/SDK payloads in operator output
-        print(json.dumps({"mode": "probe" if args.probe else "offline_plan", "state": "failed", "reason": _outcome(exc)}))
+        print(json.dumps({"mode": "collect_once" if args.collect_once else "probe" if args.probe else "offline_plan",
+                          "state": "failed", "reason": _outcome(exc)}))
         return 1
 
 

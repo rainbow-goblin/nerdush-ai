@@ -124,17 +124,21 @@ def validate(spec):
         for destination, selector in resource["fields"].items():
             if (destination not in declared or destination in {"sources", "resolution", "host_reference", "owner_references", "node_reference"}
                     or not isinstance(selector, dict) or set(selector) != {"path", "mode"}
-                    or selector["mode"] not in {"scalar", "list", "sum", "map", "conditions", "containers", "volumes", "mounts"}
+                    or selector["mode"] not in {"scalar", "list", "sum", "map", "conditions", "containers", "volumes", "mounts",
+                                                "service_ports", "ingress_routes", "ingress_backend"}
                     or not isinstance(selector["path"], str)
                     or any(not part.isidentifier() for part in selector["path"].split("."))
                     or set(selector["path"].split(".")) & {"env", "envFrom", "command", "args", "data", "stringData", "annotations"}):
                 raise ValueError("invalid safe Kubernetes field projection")
-            expected = {"list": "list[str]", "sum": "int", "map": "map[str -> str]",
+            expected = {"list": "list[str]", "sum": "int", "map": {"map[str -> str]", "map[str -> text]"},
                         "conditions": "list[KubernetesCondition]",
                         "containers": "list[KubernetesContainerResources]",
-                        "volumes": "list[KubernetesVolume]", "mounts": "list[KubernetesVolumeMount]"}
+                        "volumes": "list[KubernetesVolume]", "mounts": "list[KubernetesVolumeMount]",
+                        "service_ports": "list[KubernetesServicePort]", "ingress_routes": "list[KubernetesIngressRoute]",
+                        "ingress_backend": "KubernetesIngressBackend"}
             field_type = declared[destination]["type"]
-            if (selector["mode"] in expected and field_type != expected[selector["mode"]]
+            allowed = expected.get(selector["mode"])
+            if (allowed is not None and field_type not in (allowed if isinstance(allowed, set) else {allowed})
                     or selector["mode"] == "scalar" and field_type not in {"str", "text", "int", "bool", "iso8601"}):
                 raise ValueError("Kubernetes projection mode does not match its declared field type")
 
@@ -228,6 +232,90 @@ def _volume_mounts(specification):
     return result
 
 
+def _typed_fields(record, fields, *, required=(), empty=()):
+    """Read the fixed public fields of one nested native API structure."""
+    if not isinstance(record, dict):
+        raise AcquisitionError("invalid_selected_field")
+    result = {}
+    for destination, (native, expected) in fields.items():
+        value = record.get(native)
+        if value is None:
+            if destination in required:
+                raise AcquisitionError("invalid_selected_field")
+            continue
+        if type(value) is not expected or expected is str and not value and destination not in empty:
+            raise AcquisitionError("invalid_selected_field")
+        result[destination] = value
+    return result
+
+
+def _service_ports(rows):
+    """Preserve named/numeric target ports and each native Service port."""
+    if not isinstance(rows, list):
+        raise AcquisitionError("invalid_service_ports")
+    result = []
+    for row in rows:
+        value = _typed_fields(row, {
+            "name": ("name", str), "port": ("port", int), "protocol": ("protocol", str),
+            "node_port": ("nodePort", int), "app_protocol": ("appProtocol", str),
+        }, required=("port",), empty=("name",))
+        target = row.get("targetPort")
+        if target is not None:
+            if type(target) not in {str, int} or target == "":
+                raise AcquisitionError("invalid_service_target_port")
+            value["target_port_name" if type(target) is str else "target_port_number"] = target
+        result.append(value)
+    return result
+
+
+def _ingress_backend(record):
+    """Retain only native backend identities; never dereference their payloads."""
+    if not isinstance(record, dict):
+        raise AcquisitionError("invalid_ingress_backend")
+    service, resource = record.get("service"), record.get("resource")
+    if (service is None) == (resource is None):
+        raise AcquisitionError("invalid_ingress_backend")
+    if service is not None:
+        value = _typed_fields(service, {"service_name": ("name", str)}, required=("service_name",))
+        port = _typed_fields(service.get("port"), {
+            "service_port_name": ("name", str), "service_port_number": ("number", int),
+        })
+        if len(port) != 1:
+            raise AcquisitionError("invalid_ingress_backend_port")
+        return {**value, **port}
+    return _typed_fields(resource, {
+        "resource_api_group": ("apiGroup", str), "resource_kind": ("kind", str), "resource_name": ("name", str),
+    }, required=("resource_kind", "resource_name"), empty=("resource_api_group",))
+
+
+def _ingress_routes(rows):
+    """Keep each host/path associated with its own exact native backend."""
+    if not isinstance(rows, list):
+        raise AcquisitionError("invalid_ingress_routes")
+    result = []
+    for rule in rows:
+        host = _typed_fields(rule, {"host": ("host", str)}, empty=("host",))
+        http = rule.get("http")
+        if http is None:
+            continue
+        if not isinstance(http, dict) or not isinstance(http.get("paths"), list):
+            raise AcquisitionError("invalid_ingress_routes")
+        for route in http["paths"]:
+            value = _typed_fields(route, {"path": ("path", str), "path_type": ("pathType", str)}, empty=("path",))
+            value["backend"] = _ingress_backend(route.get("backend"))
+            result.append({**host, **value})
+    return result
+
+
+def _without_null_fields(value):
+    """Serialize absent optional source fields without losing empty/zero/false."""
+    if isinstance(value, dict):
+        return {key: _without_null_fields(item) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [_without_null_fields(item) for item in value]
+    return value
+
+
 def _project(item, kind, resource, observed_at):
     """Project selected source fields before any retention or serialization."""
     metadata = item.get("metadata") if isinstance(item, dict) else None
@@ -284,10 +372,12 @@ def _project(item, kind, resource, observed_at):
                                       ("last_transition_time", "lastTransitionTime"))
                 if isinstance(condition.get(native), str) and condition[native]}
                 for condition in conditions if isinstance(condition, dict)]
-        elif mode in {"containers", "volumes", "mounts"}:
+        elif mode in {"containers", "volumes", "mounts", "service_ports", "ingress_routes", "ingress_backend"}:
             if len(selected) != 1:
                 raise AcquisitionError("invalid_selected_field")
-            project = {"containers": _container_resources, "volumes": _volumes, "mounts": _volume_mounts}[mode]
+            project = {"containers": _container_resources, "volumes": _volumes, "mounts": _volume_mounts,
+                       "service_ports": _service_ports, "ingress_routes": _ingress_routes,
+                       "ingress_backend": _ingress_backend}[mode]
             value[destination] = project(selected[0])
     value["sources"] = {"kubernetes": {"metadata": {
         "state": "ok", "observed_at": observed_at, "attempted_at": observed_at,
@@ -440,7 +530,7 @@ def _retained(value, attempted_at, reason):
     return retained
 
 
-def _collect_cluster(cluster_id, cluster, settings, spec, previous, organization_id):
+def _collect_cluster(cluster_id, cluster, settings, spec, previous, organization_id, *, client_factory=None):
     attempted_at = _now()
     objects, coverage, issues, succeeded = {}, {}, [], 0
     previous = previous or {}
@@ -449,7 +539,7 @@ def _collect_cluster(cluster_id, cluster, settings, spec, previous, organization
     authentication_error = None
     connection_error = None
     try:
-        api = _client(cluster)
+        api = (_client if client_factory is None else client_factory)(cluster)
     except Exception as exc:  # noqa: BLE001 - isolate a cluster's auth failure
         authentication_error = _reason(exc)
     try:
@@ -502,10 +592,10 @@ def _collect_cluster(cluster_id, cluster, settings, spec, previous, organization
               "sources": {"kubernetes": {"metadata": metadata, "coverage": coverage}}}
     logger.info("TOPOLOGY2 Kubernetes acquired cluster=%s state=%s objects=%s failed_scopes=%s",
                 cluster_id, state, len(objects), len(issues))
-    return result
+    return _without_null_fields(result)
 
 
-async def acquire(snapshot, settings, standard, *, previous=None):
+async def acquire(snapshot, settings, standard, *, previous=None, client_factory=None):
     """Populate the existing Kubernetes domain without collecting host copies."""
     spec = standard["sources"]["kubernetes"]
     validate(spec)
@@ -520,15 +610,15 @@ async def acquire(snapshot, settings, standard, *, previous=None):
     async def collect(cluster_id, cluster):
         async with semaphore:
             return cluster_id, await asyncio.to_thread(_collect_cluster, cluster_id, cluster,
-                options, spec, old.get("clusters", {}).get(cluster_id), organization_id)
+                options, spec, old.get("clusters", {}).get(cluster_id), organization_id, client_factory=client_factory)
 
     pairs = await asyncio.gather(*(collect(cluster_id, cluster) for cluster_id, cluster in options.clusters.items()))
     clusters = dict(pairs)
     metadata = [value["sources"]["kubernetes"]["metadata"] for value in clusters.values()]
     states = {value["state"] for value in metadata}
     state = "not_configured" if not metadata else "ok" if states == {"ok"} else "failed" if states == {"failed"} else "partial"
-    return {"clusters": clusters, "acquisition": {
+    return _without_null_fields({"clusters": clusters, "acquisition": {
         "state": state, "attempted_at": _now(), "adapter": "kubernetes",
         "observed_at": min((value["observed_at"] for value in metadata if value.get("observed_at")), default=None),
         "reason": "; ".join(cluster_id + ":" + value["sources"]["kubernetes"]["metadata"]["reason"]
-                            for cluster_id, value in clusters.items() if value["sources"]["kubernetes"]["metadata"]["reason"])}}
+                            for cluster_id, value in clusters.items() if value["sources"]["kubernetes"]["metadata"]["reason"])}})

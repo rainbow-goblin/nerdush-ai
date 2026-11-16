@@ -1229,6 +1229,10 @@ indexing:
   - kubernetes.clusters.objects.container_resources
   - kubernetes.clusters.objects.volumes
   - kubernetes.clusters.objects.volume_mounts
+  - kubernetes.clusters.objects.service_ports
+  - kubernetes.clusters.objects.ingress_routes
+  - kubernetes.clusters.objects.ingress_routes.backend
+  - kubernetes.clusters.objects.ingress_default_backend
   - hosts
   - hosts.os
   - hosts.timezone
@@ -4100,6 +4104,36 @@ kinds:
       volume_name: {type: str, required: true, description: Pod-local source volume name.}
       mount_path: {type: str, required: true, description: Declared mount path inside this container.}
       read_only: {type: bool, description: Native readOnly flag when explicitly reported.}
+  KubernetesServicePort:
+    source: kubernetes
+    description: One declared Service port with its native named or numeric target preserved.
+    fields:
+      name: {type: text, description: Native Service port name when supplied; an explicitly empty unnamed port is retained.}
+      port: {type: int, required: true, description: Declared Service port number.}
+      protocol: {type: str, description: Native transport protocol.}
+      target_port_name: {type: str, description: Named target port; distinct from a numeric target port.}
+      target_port_number: {type: int, description: Numeric target port when reported.}
+      node_port: {type: int, description: Native externally exposed Node port when supplied.}
+      app_protocol: {type: str, description: Native application protocol hint when supplied.}
+  KubernetesIngressBackend:
+    source: kubernetes
+    description: Native Ingress service or resource backend without fetching resource or credential contents.
+    require_one_of: [[service_name, resource_name]]
+    fields:
+      service_name: {type: str, description: Native namespaced Service backend locator.}
+      service_port_name: {type: str, description: Named Service backend port.}
+      service_port_number: {type: int, description: Numeric Service backend port.}
+      resource_api_group: {type: text, description: Native resource backend API group when supplied.}
+      resource_kind: {type: str, description: Native resource backend kind.}
+      resource_name: {type: str, description: Native resource backend name.}
+  KubernetesIngressRoute:
+    source: kubernetes
+    description: One native Ingress host and path association with its exact declared backend.
+    fields:
+      host: {type: text, description: Native route host; an explicitly empty host remains distinct from an omitted field.}
+      path: {type: text, description: Native route path when supplied.}
+      path_type: {type: str, description: Native Ingress path matching type.}
+      backend: {type: KubernetesIngressBackend, required: true, description: Declared backend for this path.}
   KubernetesObject:
     source: kubernetes
     description: Kubernetes API object identified by cluster and UID; names and namespaces are locators. Pods and Nodes remain distinct objects.
@@ -4127,6 +4161,24 @@ kinds:
       service_type: {type: str, description: Native Service type.}
       cluster_ips: {type: 'list[str]', description: Native Service cluster addresses, including headless None.}
       external_ips: {type: 'list[str]', description: Native Service external addresses.}
+      service_ports: {type: 'list[KubernetesServicePort]', description: Declared Service ports preserving protocol and named or numeric targets.}
+      service_selector: {type: 'map[str -> text]', description: Native Service selector; empty label values are valid and retained.}
+      ingress_routes: {type: 'list[KubernetesIngressRoute]', description: Declared Ingress host and path routes with their backend association.}
+      ingress_default_backend: {type: KubernetesIngressBackend, description: Native default Ingress backend when supplied.}
+      ingress_tls_hosts: {type: 'list[str]', description: Declared public TLS hosts; credential names and contents are excluded.}
+      ingress_class: {type: str, description: Native Ingress class name when supplied.}
+      cron_schedule: {type: str, description: Declared CronJob schedule expression.}
+      cron_time_zone: {type: str, description: Native CronJob time zone when explicitly supplied; no inferred default.}
+      cron_suspended: {type: bool, description: Native CronJob suspend flag when supplied; missing is not false.}
+      cron_last_schedule_time: {type: iso8601, description: Native time of the last CronJob scheduling event when supplied.}
+      cron_last_successful_time: {type: iso8601, description: Native time of the last successful CronJob execution when supplied.}
+      job_active: {type: int, description: Reported active Job Pod count; missing is not zero.}
+      job_succeeded: {type: int, description: Reported successful Job Pod count when supplied.}
+      job_failed: {type: int, description: Reported failed Job Pod count when supplied.}
+      job_completions: {type: int, description: Declared desired Job completions when supplied.}
+      job_parallelism: {type: int, description: Declared Job parallelism when supplied.}
+      job_start_time: {type: iso8601, description: Native Job start time when supplied.}
+      job_completion_time: {type: iso8601, description: Native Job completion time when supplied.}
       capacity: {type: 'map[str -> str]', description: Reported Kubernetes resource quantities without unit conversion.}
       allocatable: {type: 'map[str -> str]', description: Reported allocatable Kubernetes resource quantities.}
       storage_class: {type: str, description: Native storage class locator when supplied.}
@@ -4144,7 +4196,7 @@ kinds:
       event_time: {type: iso8601, description: Native Event eventTime when supplied.}
       event_series_count: {type: int, description: Native Event series occurrence count when supplied.}
       event_series_last_timestamp: {type: iso8601, description: Native Event series lastObservedTime when supplied.}
-      labels: {type: 'map[str -> str]', description: Reported labels; values do not prove placement.}
+      labels: {type: 'map[str -> text]', description: Reported Kubernetes labels including valid empty values; values do not prove placement.}
       host_reference: {type: str, description: Optional exact Host reference supported by identity evidence.}
       owner_references: {type: 'list[str]', description: Exact entity references resolved from native owner UIDs within this cluster.}
       owner_uids: {type: 'list[str]', description: Native owner UIDs, including owners outside the collected scope; never inferred from names.}

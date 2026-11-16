@@ -95,6 +95,8 @@ sources:
           service_type: {path: spec.type, mode: scalar}
           cluster_ips: {path: spec.clusterIPs, mode: list}
           external_ips: {path: spec.externalIPs, mode: list}
+          service_ports: {path: spec.ports, mode: service_ports}
+          service_selector: {path: spec.selector, mode: map}
       PersistentVolume:
         api_version: v1
         resource: persistentvolumes
@@ -149,17 +151,33 @@ sources:
         namespaced: true
         fields:
           conditions: {path: status.conditions, mode: conditions}
+          job_active: {path: status.active, mode: scalar}
+          job_succeeded: {path: status.succeeded, mode: scalar}
+          job_failed: {path: status.failed, mode: scalar}
+          job_completions: {path: spec.completions, mode: scalar}
+          job_parallelism: {path: spec.parallelism, mode: scalar}
+          job_start_time: {path: status.startTime, mode: scalar}
+          job_completion_time: {path: status.completionTime, mode: scalar}
       CronJob:
         api_version: batch/v1
         resource: cronjobs
         namespaced: true
-        fields: {}
+        fields:
+          cron_schedule: {path: spec.schedule, mode: scalar}
+          cron_time_zone: {path: spec.timeZone, mode: scalar}
+          cron_suspended: {path: spec.suspend, mode: scalar}
+          cron_last_schedule_time: {path: status.lastScheduleTime, mode: scalar}
+          cron_last_successful_time: {path: status.lastSuccessfulTime, mode: scalar}
       Ingress:
         api_version: networking.k8s.io/v1
         resource: ingresses
         namespaced: true
         fields:
           addresses: {path: status.loadBalancer.ingress.ip, mode: list}
+          ingress_routes: {path: spec.rules, mode: ingress_routes}
+          ingress_default_backend: {path: spec.defaultBackend, mode: ingress_backend}
+          ingress_tls_hosts: {path: spec.tls.hosts, mode: list}
+          ingress_class: {path: spec.ingressClassName, mode: scalar}
   check_mk:
     aliases: [checkmk]
     adapter: nerdush.topology2.collector_adapters:CheckmkAdapter

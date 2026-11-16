@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -281,3 +282,264 @@ def test_real_credential_helper_deadline_kills_helper_without_api_requests(diagn
     assert "credential-sentinel" not in json.dumps(report)
     status = Path("/proc") / marker.read_text() / "stat"
     assert not status.exists() or status.read_text().split()[2] == "Z"
+
+
+def collection_inputs(inputs, output):
+    standard = yaml.safe_load((Path(__file__).parents[1] / "YAML/enrichment.yml").read_text())
+    spec = standard["sources"]["kubernetes"]
+    spec["resources"] = {kind: spec["resources"][kind] for kind in ("Node", "Pod")}
+    Path(inputs[3]).write_text(yaml.safe_dump({"sources": {"kubernetes": spec}}, sort_keys=False))
+    return [*inputs, "--collect-once", "--organization-id", "evogene", "--organization-name", "Evogene",
+            "--cluster-id", "evogene-k8s", "--output", str(output)]
+
+
+def collection_page(*items, continuation=""):
+    return {"metadata": {"resourceVersion": "123", "continue": continuation}, "items": list(items)}
+
+
+def native_object(uid, kind="Pod"):
+    value = {"kind": kind, "apiVersion": "v1", "metadata": {"uid": uid, "name": uid,
+        "resourceVersion": "123", "labels": {"safe-empty-label": ""},
+        "annotations": {"password": "credential-sentinel"}}}
+    if kind == "Pod":
+        value["metadata"]["namespace"] = "production"
+        value["spec"] = {"nodeName": "node-a", "containers": [{"name": "app", "image": "public/image:v1",
+            "env": [{"name": "PASSWORD", "value": "credential-sentinel"}],
+            "args": ["credential-sentinel"], "command": ["credential-sentinel"]}]}
+    return value
+
+
+def in_process_collection(diagnostic, monkeypatch, *, after=None):
+    """Use the real child collection/validation writer under a controlled test boundary."""
+    def supervise(args, report):
+        events = []
+        try:
+            diagnostic.collect_once(args, report, events.append)
+            if after:
+                after(args, report)
+            events.append({"event": "complete"})
+            code = 0
+        except diagnostic.DiagnosticError as exc:
+            events.append({"event": "failure", "outcome": str(exc)})
+            code = 1
+        report.update(collection_state="completed" if code == 0 else "failed", probe_events=events,
+                      api_requests_attempted=sum(row["event"] == "request_started" for row in events))
+        return code
+
+    monkeypatch.setattr(diagnostic, "supervise", supervise)
+
+
+def test_collection_explicit_flags_and_output_guard_before_network(diagnostic, inputs, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(diagnostic, "supervise", lambda *args: pytest.fail("invalid export must not start API acquisition"))
+    assert diagnostic.main([*inputs, "--collect-once", "--output", str(tmp_path / "snapshot.json")]) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "collection_identity_required"
+    assert diagnostic.main([*inputs, "--output", str(tmp_path / "snapshot.json")]) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "collection_output_requires_collect_once"
+    existing = tmp_path / "existing.json"
+    existing.write_text("operator-data")
+    assert diagnostic.main(collection_inputs(inputs, existing)) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "collection_output_already_exists"
+    assert existing.read_text() == "operator-data"
+    with pytest.raises(SystemExit):
+        diagnostic.parser().parse_args([*inputs, "--collect-once", "--probe"])
+
+
+def test_collection_rejects_repository_and_symlink_destinations(diagnostic, inputs, tmp_path, capsys):
+    repository = Path(__file__).parents[2]
+    assert diagnostic.main(collection_inputs(inputs, repository / "forbidden-export.json")) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "collection_output_inside_repository"
+    linked = tmp_path / "linked"
+    linked.symlink_to(tmp_path, target_is_directory=True)
+    assert diagnostic.main(collection_inputs(inputs, linked / "snapshot.json")) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "collection_output_symlink_forbidden"
+    assert not (tmp_path / "snapshot.json").exists()
+
+
+def test_collection_all_pages_canonical_links_private_atomic_output_and_redaction(diagnostic, inputs, tmp_path, monkeypatch, capsys):
+    existing = tmp_path / "existing"
+    existing.mkdir(mode=0o755)
+    existing.chmod(0o755)
+    output = existing / "private" / "nested" / "snapshot.json"
+    cli = collection_inputs(inputs, output)
+    api, calls = sdk_transport(monkeypatch, [
+        collection_page(native_object("node-a", "Node"), continuation="node-next"),
+        collection_page(native_object("node-b", "Node")),
+        collection_page(native_object("pod-a"), continuation="pod-next"), collection_page(native_object("pod-b"))])
+    monkeypatch.setattr(diagnostic, "_sdk_client", lambda args: api)
+    in_process_collection(diagnostic, monkeypatch)
+    original_link = diagnostic.os.link
+    published = []
+
+    def atomic_link(source, target, **kwargs):
+        assert not output.exists()
+        staged = Path(source)
+        assert staged.stat().st_mode & 0o777 == 0o600
+        assert staged.parent.stat().st_mode & 0o777 == 0o700
+        assert json.loads(staged.read_text())["format"] == "nerdush-kubernetes-snapshot/v1"
+        published.append(True)
+        return original_link(source, target, **kwargs)
+
+    monkeypatch.setattr(diagnostic.os, "link", atomic_link)
+    assert diagnostic.main(cli) == 0
+    report = json.loads(capsys.readouterr().out)
+    snapshot = json.loads(output.read_text())
+    assert published == [True] and output.stat().st_mode & 0o777 == 0o600
+    assert existing.stat().st_mode & 0o777 == 0o755
+    assert output.parent.stat().st_mode & 0o777 == 0o700 and output.parent.parent.stat().st_mode & 0o777 == 0o700
+    assert not list(output.parent.glob(".nerdush-kubernetes-export-*"))
+    assert report["saved"] is True and report["full_inventory_collected"] is True
+    assert report["api_requests_attempted"] == 4 and report["objects_saved"] == 4
+    assert report["counts_by_kind"] == {"Node": {"objects_saved": 2, "coverage_complete": True},
+                                         "Pod": {"objects_saved": 2, "coverage_complete": True}}
+    assert "pod-a" not in json.dumps(report) and "node-a" not in json.dumps(report)
+    assert "credential-sentinel" not in output.read_text() and "credential-sentinel" not in json.dumps(report)
+    assert snapshot["collection"]["context"] == "chosen"
+    from nerdush import __version__
+
+    producer = snapshot["collection"]["producer"]
+    assert producer["nerdush_version"] == __version__
+    assert len(producer["collector_declaration_sha256"]) == len(producer["schema_kinds_sha256"]) == 64
+    assert snapshot["snapshot"]["organization"]["id"] == "evogene"
+    assert snapshot["snapshot"]["organization"]["name"] == "Evogene"
+    objects = snapshot["snapshot"]["kubernetes"]["clusters"]["evogene-k8s"]["objects"]
+    assert snapshot["snapshot"]["kubernetes"]["clusters"]["evogene-k8s"]["name"] == "evogene-k8s"
+    from nerdush.topology2.identity import EntityReference
+
+    reference = EntityReference.parse(objects["pod-a"]["node_reference"])
+    assert dict(reference.scope) == {"organization_id": "evogene", "cluster_id": "evogene-k8s"}
+    assert dict(reference.key) == {"uid": "node-a"}
+    assert objects["pod-a"]["labels"]["safe-empty-label"] == ""
+    assert all(method == "GET" for method, _, _ in calls)
+    assert [parse_qs(urlsplit(url).query) for _, url, _ in calls] == [
+        {"limit": ["500"]}, {"limit": ["500"], "continue": ["node-next"]},
+        {"limit": ["500"]}, {"limit": ["500"], "continue": ["pod-next"]}]
+
+
+@pytest.mark.parametrize("all_failed", [False, True])
+def test_collection_partial_or_failed_coverage_is_exported_honestly(diagnostic, inputs, tmp_path, monkeypatch, capsys, all_failed):
+    output = tmp_path / "snapshot.json"
+    cli = collection_inputs(inputs, output)
+    first = (403, {"message": "credential-sentinel"}) if all_failed else collection_page(native_object("node-a", "Node"))
+    api, _ = sdk_transport(monkeypatch, [first, (403, {"message": "credential-sentinel"})])
+    monkeypatch.setattr(diagnostic, "_sdk_client", lambda args: api)
+    in_process_collection(diagnostic, monkeypatch)
+    assert diagnostic.main(cli) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["saved"] is True and report["full_inventory_collected"] is False
+    assert report["collection_state"] == ("failed" if all_failed else "partial")
+    assert report["counts_by_kind"]["Pod"] == {"objects_saved": 0, "coverage_complete": False}
+    assert report["coverage"]["Pod"]["state"] == "forbidden"
+    assert report["coverage"]["Pod"]["complete"] is False
+    assert "credential-sentinel" not in output.read_text()
+    assert json.loads(output.read_text())["collection"]["full_inventory_collected"] is False
+
+
+def test_collection_publication_never_overwrites_file_created_during_acquisition(diagnostic, inputs, tmp_path, monkeypatch, capsys):
+    output = tmp_path / "snapshot.json"
+    cli = collection_inputs(inputs, output)
+    api, _ = sdk_transport(monkeypatch, [collection_page(), collection_page()])
+    monkeypatch.setattr(diagnostic, "_sdk_client", lambda args: api)
+    in_process_collection(diagnostic, monkeypatch, after=lambda args, report: output.write_text("operator-data"))
+    assert diagnostic.main(cli) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "collection_output_already_exists"
+    assert output.read_text() == "operator-data"
+    assert not list(output.parent.glob(".nerdush-kubernetes-export-*"))
+
+
+def test_collection_rejects_tampered_stage_before_publication(diagnostic, inputs, tmp_path, monkeypatch, capsys):
+    output = tmp_path / "snapshot.json"
+    cli = collection_inputs(inputs, output)
+    api, _ = sdk_transport(monkeypatch, [collection_page(), collection_page()])
+    monkeypatch.setattr(diagnostic, "_sdk_client", lambda args: api)
+
+    def tamper(args, report):
+        path = Path(args._stage_directory) / "snapshot.json"
+        path.write_text(path.read_text() + " ")
+
+    in_process_collection(diagnostic, monkeypatch, after=tamper)
+    assert diagnostic.main(cli) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "collection_stage_invalid"
+    assert not output.exists() and not list(output.parent.glob(".nerdush-kubernetes-export-*"))
+
+
+def test_collection_canonical_failure_leaves_no_export_and_no_raw_payload(diagnostic, inputs, tmp_path, monkeypatch, capsys):
+    from nerdush.topology2 import kubernetes as collector
+
+    output = tmp_path / "snapshot.json"
+    cli = collection_inputs(inputs, output)
+    monkeypatch.setattr(collector, "_collect_cluster", lambda *args, **kwargs: {
+        "id": "evogene-k8s", "objects": {"invalid": {"kind": "Pod", "phase": ["credential-sentinel"]}},
+        "sources": {"kubernetes": {"metadata": {"state": "ok"}, "coverage": {}}}})
+    in_process_collection(diagnostic, monkeypatch)
+    assert diagnostic.main(cli) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["saved"] is False and report["failures"] == ["canonical_schema_validation_failed"]
+    assert not output.exists() and not list(output.parent.glob(".nerdush-kubernetes-export-*"))
+    assert "credential-sentinel" not in json.dumps(report)
+
+
+def test_collection_timeout_removes_private_stage_and_never_publishes(diagnostic, inputs, tmp_path, monkeypatch, capsys):
+    output = tmp_path / "snapshot.json"
+    cli = collection_inputs(inputs, output)
+    child = SimpleNamespace(pid=1234567, returncode=None, poll=lambda: child.returncode)
+    attempts, directories = [], []
+
+    def popen(command, **kwargs):
+        stage = Path(command[command.index("--_stage-directory") + 1])
+        diagnostic._private_json(stage / "snapshot.json", {"unfinished": True})
+        directories.append(stage)
+        return child
+
+    def communicate(**kwargs):
+        attempts.append(kwargs)
+        if len(attempts) == 1:
+            raise subprocess.TimeoutExpired("collection", 60)
+        child.returncode = -9
+        return json.dumps({"event": "stage", "stage": "authentication"}), None
+
+    child.communicate = communicate
+    monkeypatch.setattr(diagnostic.subprocess, "Popen", popen)
+    killed = []
+    monkeypatch.setattr(diagnostic, "_kill_group", lambda process: killed.append(process.pid))
+    assert diagnostic.main(cli) == 124
+    report = json.loads(capsys.readouterr().out)
+    assert report["collection_state"] == "deadline_exceeded" and report["saved"] is False
+    assert killed == [child.pid] and directories and not directories[0].exists()
+    assert not output.exists() and not list(output.parent.glob(".nerdush-kubernetes-export-*"))
+
+
+@pytest.mark.parametrize("name", [None, "", "   "])
+def test_collection_requires_explicit_nonblank_organization_name(diagnostic, inputs, tmp_path, monkeypatch, capsys, name):
+    cli = collection_inputs(inputs, tmp_path / "snapshot.json")
+    ordinal = cli.index("--organization-name")
+    if name is None:
+        del cli[ordinal:ordinal + 2]
+    else:
+        cli[ordinal + 1] = name
+    monkeypatch.setattr(diagnostic, "supervise", lambda *args: pytest.fail("missing display metadata must not acquire data"))
+    assert diagnostic.main(cli) == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "collection_organization_name_required"
+
+
+def test_collection_directory_fsync_failure_reports_saved_valid_file(diagnostic, inputs, tmp_path, monkeypatch, capsys):
+    output = tmp_path / "snapshot.json"
+    cli = collection_inputs(inputs, output)
+    api, _ = sdk_transport(monkeypatch, [collection_page(), collection_page()])
+    monkeypatch.setattr(diagnostic, "_sdk_client", lambda args: api)
+    in_process_collection(diagnostic, monkeypatch)
+    original_fsync = diagnostic.os.fsync
+
+    def fsync(descriptor):
+        if stat.S_ISDIR(os.fstat(descriptor).st_mode):
+            raise OSError("credential-sentinel")
+        return original_fsync(descriptor)
+
+    monkeypatch.setattr(diagnostic.os, "fsync", fsync)
+    assert diagnostic.main(cli) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["saved"] is True and report["output"] == str(output)
+    assert report["publication_warning"] == "output_directory_fsync_failed"
+    assert report["collection_state"] == "ok" and report["full_inventory_collected"] is True
+    assert json.loads(output.read_text())["format"] == "nerdush-kubernetes-snapshot/v1"
+    assert "credential-sentinel" not in json.dumps(report)
+    assert not list(output.parent.glob(".nerdush-kubernetes-export-*"))

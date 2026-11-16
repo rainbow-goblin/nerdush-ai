@@ -1,10 +1,11 @@
 # Nerdush AI
 
-Version **1.1.71** keeps Kubernetes collection disabled until operator opt-in and
-adds a standalone, manually invoked connection/access diagnostic. Its default
-mode only explains the planned requests; `--probe` explicitly performs limited
-read requests without publishing cluster objects into Nerdush.
-See [release 1.1.71](sources/docs/releases/1.1.71.md),
+Version **1.1.72** adds a manual Kubernetes snapshot export while automatic
+collection remains disabled. The standalone script explains its plan offline by
+default, `--probe` checks limited access and `--collect-once` exports all pages of
+the declared safe resource set to a private JSON file. It also expands workload,
+Service and Ingress fields and accepts valid empty Kubernetes label values.
+See [release 1.1.72](sources/docs/releases/1.1.72.md),
 [the cleanup boundary](sources/docs/runtime-cleanup.md) and
 [memory ownership and recovery](sources/docs/conversation-segment-memory.md).
 
@@ -60,7 +61,10 @@ explicit failure evidence. Events, container requests/limits and Pod/PVC mount
 associations use the same typed graph. Install the Kubernetes client dependency
 in the runtime before enabling collection. Preview the standalone diagnostic with
 `python3 sources/scripts/check_kubernetes.py --kubeconfig /opt/nerdush/credentials/kubeconfig`;
-add `--probe` only when ready for limited API reads. See the
+add `--probe` only when ready for limited API reads. For a full manual snapshot,
+use `--collect-once` with explicit organization/cluster IDs and an output path
+outside the checkout. This neither enables automatic collection nor imports
+the export into the running bot. See the
 [Kubernetes connection and access guide](sources/docs/kubernetes.md) for the
 credential mount, organization ownership, namespace scope, read-only RBAC and
 current refresh cadence.

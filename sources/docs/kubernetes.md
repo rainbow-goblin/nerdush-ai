@@ -28,8 +28,8 @@ topology:
 
 Keep `false` to block every registered Kubernetes acquisition path: application
 startup, full static refresh, dedicated polls and `freshness="live"` queries.
-Set it to `true` to enable those paths after reviewing credentials and scope and
-resolving the canonical validation limitation described below.
+Set it to `true` to enable those paths after reviewing credentials, scope and
+the resulting data. Manual diagnostics and exports do not change this switch.
 Settings are loaded once: apply either change through the established deployment
 script with `restart`, or restart the existing application container after
 updating its effective configuration. No image rebuild is required to change
@@ -153,9 +153,9 @@ data or complete kubeconfig content in Telegram or commit them to Git.
 
 ## Manual diagnostic before opt-in
 
-`sources/scripts/check_kubernetes.py` runs independently of Nerdush. It does not
-load bot settings, start workers, refresh topology, write kubeconfig or persist
-cluster records. No `kubectl` executable is required. The resource catalogue
+`sources/scripts/check_kubernetes.py` runs independently of the bot. Its offline
+plan and `--probe` modes do not load bot settings, start workers, refresh topology,
+write kubeconfig or persist cluster records. No `kubectl` executable is required. The resource catalogue
 comes from the existing `YAML/enrichment.yml` declaration, not a second registry.
 
 From the host, use the container so network access, credentials and dependencies
@@ -231,12 +231,86 @@ API support and access do not establish which fields are populated or useful in
 this particular cluster. Decide the final collection scope after reviewing the
 diagnostic; actual data quality requires a separately authorized collection.
 
-The current canonical checker also has a confirmed offline incompatibility with
-empty Kubernetes label values: the `map[str -> str]` declaration rejects an empty
-value, although [Kubernetes permits it](https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/#syntax-and-character-set).
-One such label can reject a collected domain. This diagnostic does not repair or
-validate canonical publication. Keep automatic collection disabled until that
-processing issue is resolved; API probe success alone is not an enablement gate.
+Version 1.1.72 accepts empty Kubernetes label values without removing them.
+This fixes the offline reproduction of a canonical validation failure; API
+connection success alone still does not establish successful graph publication.
+Manual export validates its own canonical records before publishing a file.
+
+## One-off snapshot export
+
+Keep `topology.collectors.kubernetes: false`. `--collect-once` is a separate
+explicit manual action, mutually exclusive with `--probe`. It uses the existing
+registered collector's projection, pagination and source-evidence mechanisms,
+without starting the bot, polling, Redis persistence or an infrastructure refresh.
+
+After deploying this version, run from the host:
+
+```bash
+docker exec nerdush-ai python3 /opt/nerdush/bot/code/sources/scripts/check_kubernetes.py \
+  --kubeconfig /opt/nerdush/credentials/kubeconfig \
+  --collect-once \
+  --organization-id evogene --organization-name Evogene --cluster-id evogene-k8s \
+  --output /opt/nerdush/diagnostics/kubernetes/snapshot.json \
+  --timeout 300 --request-timeout 30
+```
+
+The IDs and organization display name are explicit operator-supplied metadata,
+matching the prepared Evogene configuration;
+they are not inferred from a context name, IP or endpoint. Keep the cluster ID
+when changing its display name or connection selector. The output path is inside
+the container; retain it on the existing host-backed `/opt/nerdush` deployment
+mount. No kubeconfig contents are included in the snapshot.
+
+The default namespace scope is all namespaces, as in the configured source.
+Repeat `--namespace NAME` to restrict it. The same explicit context, trusted
+credential-plugin option, required TLS verification and supervised timeout
+controls apply. `--output` is required; use a path outside the source checkout.
+The script creates a private staged file and new private parent directories,
+validates the captured canonical data, then publishes the completed JSON
+atomically with mode `0600`. It refuses an existing destination rather than
+overwriting it. Timeout or interruption during collection does not publish a
+new final file. Existing parent-directory permissions are preserved.
+
+The exported data includes all pages of the 14 declared resource kinds, native
+UIDs and resolved source links, selected object fields, per-source observation
+times and per-kind/namespace coverage. Counts are calculated from all saved
+objects. There is no sample limit or silent selection cap. The script does not
+load a previous snapshot, so failed scopes have explicit gaps rather than stale
+objects or a false complete/empty result. An export with API failures can be
+saved as a partial/failed diagnostic snapshot with a nonzero exit code; inspect
+coverage before interpreting an empty kind as absent in the cluster.
+Exit `2` means a diagnostic snapshot was saved but acquisition is incomplete
+(`partial` or `failed`), or a publication warning needs review. For example,
+`publication_warning: output_directory_fsync_failed` means a validated file was
+published but directory durability could not be confirmed; the report retains
+`saved: true` and its path. Exit `1` means export/validation failed before
+publication and no new final file was published.
+
+Each complete resource list is consistent with its own API resource version.
+Different kinds can have different acquisition times; the file is not an atomic
+transaction across every resource in the cluster. The JSON preserves these
+times. The summary on stdout reports the file, exact saved counts and outcome;
+object bodies remain in the private file. Export does not import records into
+the running bot or enable its collector.
+Producer metadata records the loaded Nerdush version and fingerprints of the
+applied collector declaration and compiled schema. These identify the export
+contract; they do not claim a Git revision or a globally simultaneous snapshot.
+
+The useful-field additions include:
+
+- CronJob schedule, explicitly reported time zone, suspend flag and last
+  schedule/success times. An absent time zone remains unknown.
+- Job active/succeeded/failed counts, requested completions/parallelism and
+  start/completion times.
+- Service ports, protocols, target ports, node ports and selectors.
+- Ingress host/path routes, default backends, service/resource references and
+  TLS hostnames. TLS secret names and credential payloads are excluded.
+
+This is a complete export of the declared safe set, not every API kind or every
+field available in Kubernetes. It retains the existing exclusions for Secret and
+ConfigMap contents, annotations, environment, commands, arguments and Pod logs.
+It does not call exec, metrics or Prometheus. Review the snapshot before changing
+automatic collection settings.
 
 ## Collection and freshness
 

@@ -1,9 +1,9 @@
 purpose: documentation_only_not_runtime_policy
 schema_version: 31
 captured_graph: nerdush-graph2-20261101T173530Z.zip
-types: 148
-fields: 1426
-contract_sha256: 797a53f489e8d08d129febe14514c30ec4518a9cb11222eb4ba93102f2195a5a
+types: 151
+fields: 1464
+contract_sha256: c106764673e9b85d6399e6e2cf715ba0303964cf111c0d19ea6663e652b6c21a
 reviewed_links:
 - owners: hosts
   source: hardware.ports
@@ -1865,6 +1865,11 @@ reviewed:
     - cluster_ips
     - conditions
     - container_resources
+    - cron_last_schedule_time
+    - cron_last_successful_time
+    - cron_schedule
+    - cron_suspended
+    - cron_time_zone
     - desired_replicas
     - event_count
     - event_first_timestamp
@@ -1878,6 +1883,17 @@ reviewed:
     - external_ips
     - host_reference
     - images
+    - ingress_class
+    - ingress_default_backend
+    - ingress_routes
+    - ingress_tls_hosts
+    - job_active
+    - job_completion_time
+    - job_completions
+    - job_failed
+    - job_parallelism
+    - job_start_time
+    - job_succeeded
     - key
     - kind
     - labels
@@ -1894,6 +1910,8 @@ reviewed:
     - resolution
     - resource_version
     - restart_count
+    - service_ports
+    - service_selector
     - service_type
     - sources
     - storage_class
@@ -1936,3 +1954,32 @@ reviewed:
     - mount_path
     - read_only
     - volume_name
+  KubernetesServicePort:
+    group: organization_native
+    fields:
+    - app_protocol
+    - key
+    - name
+    - node_port
+    - port
+    - protocol
+    - target_port_name
+    - target_port_number
+  KubernetesIngressBackend:
+    group: organization_native
+    fields:
+    - key
+    - resource_api_group
+    - resource_kind
+    - resource_name
+    - service_name
+    - service_port_name
+    - service_port_number
+  KubernetesIngressRoute:
+    group: organization_native
+    fields:
+    - backend
+    - host
+    - key
+    - path
+    - path_type

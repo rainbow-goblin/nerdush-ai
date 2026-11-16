@@ -56,3 +56,28 @@ async def test_nested_claim_reference_retains_locator_and_target_capture_times(s
         "MATCH (p:KubernetesObject)-[:HAS_VOLUMES]->(v:KubernetesVolume) "
         "RETURN v.pvc_reference AS claim")
     assert {value.source_observed_at for value in origins(result, 0, "claim")} == {CAPTURED, REFRESHED}
+
+
+async def test_collected_service_port_keeps_owner_association_and_original_capture(settings):
+    resource = standard()["sources"]["kubernetes"]["resources"]["Service"]
+    objects = {uid: collector._project(item(uid, kind="Service", spec={"selector": {"app": ""},
+        "ports": [{"name": "", "port": 80, "targetPort": "http"}]}), "Service", resource, captured)
+        for uid, captured in (("service-a", CAPTURED), ("service-b", REFRESHED))}
+    result = await result_for(settings, graph(objects),
+        "MATCH (s:KubernetesObject)-[:HAS_SERVICE_PORTS]->(p:KubernetesServicePort) "
+        "WHERE s.uid='service-a' RETURN s.name AS service,p.name AS name,p.port AS port,p.target_port_name AS target")
+    assert result["rows"] == [{"service": "service-a", "name": "", "port": 80, "target": "http"}]
+    assert {value.source_observed_at for value in origins(result, 0, "port")} == {CAPTURED}
+
+
+async def test_collected_ingress_nested_backend_keeps_route_and_source_time(settings):
+    resource = standard()["sources"]["kubernetes"]["resources"]["Ingress"]
+    value = collector._project(item("ingress-a", kind="Ingress", spec={"rules": [{"host": "app.example",
+        "http": {"paths": [{"path": "/", "pathType": "Prefix", "backend": {
+            "service": {"name": "front", "port": {"number": 8080}}}}]}}]}), "Ingress", resource, CAPTURED)
+    result = await result_for(settings, graph({"ingress-a": value}),
+        "MATCH (i:KubernetesObject)-[:HAS_INGRESS_ROUTES]->(r:KubernetesIngressRoute)"
+        "-[:HAS_BACKEND]->(b:KubernetesIngressBackend) "
+        "RETURN r.host AS host,r.path AS path,b.service_name AS service,b.service_port_number AS port")
+    assert result["rows"] == [{"host": "app.example", "path": "/", "service": "front", "port": 8080}]
+    assert {value.source_observed_at for value in origins(result, 0, "port")} == {CAPTURED}

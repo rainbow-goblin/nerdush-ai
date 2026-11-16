@@ -27,7 +27,10 @@ and dependency preparation before restart. API success is recorded separately
 from configuration activation and credential-file visibility. The standalone
 `sources/scripts/check_kubernetes.py` explains its requests offline by default;
 `--probe` permits limited manual connection/access reads independently of the
-disabled collector. See [1.1.71](releases/1.1.71.md).
+disabled collector. `--collect-once` exports complete lists from the declared
+safe resource set to a private JSON file, with explicit source identity and
+coverage. It does not publish into the running bot. See
+[1.1.72](releases/1.1.72.md).
 
 [1.1.63](releases/1.1.63.md) adds explicit Telegram user memberships, optional
 requester profiles and private-chat organization selection. It preserves routing
