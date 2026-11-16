@@ -1857,10 +1857,6 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def organization_bindings_are_valid(self):
-        if self.topology.collectors.enabled("kubernetes") and not any(
-                organization.infrastructure.use_global_configuration
-                for organization in self.organizations.values()):
-            raise ValueError("top-level Kubernetes collector requires an explicit organization owner")
         if self.telegram.users and not self.organizations:
             raise ValueError("telegram.users requires configured organizations")
         if self.organizations and self.telegram.allowed_user_ids:
@@ -1902,6 +1898,8 @@ class Settings(BaseModel):
             raise ValueError("top-level infrastructure settings may belong to only one organization")
         if self.organizations and self.telegram.allowed_chat_ids:
             raise ValueError("move telegram.allowed_chat_ids into organization bindings")
+        if self.topology.collectors.enabled("kubernetes") and not global_owners:
+            raise ValueError("top-level Kubernetes collector requires an explicit organization owner")
         return self
 
     def organization_for_chat(self, chat_id: int) -> str | None:

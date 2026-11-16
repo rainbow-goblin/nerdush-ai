@@ -65,6 +65,10 @@ def test_membership_validation_and_legacy_migration(settings):
     with pytest.raises(ValueError, match='requires configured organizations'):
         Settings.model_validate(data)
     data['telegram'].update(users={}, allowed_user_ids=[7])
+    # This branch exercises legacy authorization without organization-owned sources.
+    data['topology'] = configured.topology.model_copy(update={
+        'collectors': configured.topology.collectors.model_copy(update={'kubernetes': False}),
+    })
     assert Settings.model_validate(data).telegram.enabled_user_ids == {7}
     with pytest.raises(ValueError, match='cannot both'):
         TelegramSettings(users={7: {}}, allowed_user_ids={7})

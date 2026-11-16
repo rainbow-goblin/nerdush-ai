@@ -131,6 +131,9 @@ class Enricher:
     def __init__(self, settings):
         self.settings, self.value = settings, facts()
 
+    async def collect_domains(self, snapshot, previous=None, *, sources=None):
+        """This hardware-classification fixture has no native domain sources."""
+
     async def acquire(self, raw, previous, *, generation):
         result = make_pass(self.settings, previous, self.value)
         result.plan = SimpleNamespace(inventory_path=None)

@@ -155,13 +155,15 @@ def test_kubernetes_only_organization_does_not_require_ansible_paths():
     assert organization.topology.kubernetes.clusters["production"].context == "production"
 
 
-def test_top_level_kubernetes_must_have_an_organization_owner(monkeypatch):
+@pytest.mark.parametrize("legacy_users", [[], [7]])
+def test_top_level_kubernetes_must_have_an_organization_owner(monkeypatch, legacy_users):
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "kubernetes-owner-test")
     settings = load_settings(Path(__file__).parents[1] / "config.yml")
     data = settings.model_dump()
     data["agent"] = settings.agent  # Preserve loader-compiled, excluded YAML declarations.
     data["organizations"] = {}
     data["telegram"]["users"] = {}
+    data["telegram"]["allowed_user_ids"] = legacy_users
     data["topology"] = domain_topology().model_dump()
     with pytest.raises(ValidationError, match="explicit organization owner"):
         type(settings).model_validate(data)

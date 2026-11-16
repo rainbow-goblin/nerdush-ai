@@ -66,6 +66,9 @@ class StagedEnricher:
         self.settings, self.address = settings, "192.0.2.1"
         self.entered, self.proceed = None, None
 
+    async def collect_domains(self, snapshot, previous=None, *, sources=None):
+        """This connection-inventory fixture has no native domain sources."""
+
     async def acquire(self, raw, previous=None, *, generation=None):
         """Prepare a private file and pause before publication when requested."""
         plan = connections.ConnectionInventory([], generation)
