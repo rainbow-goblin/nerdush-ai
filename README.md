@@ -1,11 +1,10 @@
 # Nerdush AI
 
-Version **1.1.70** adds read-only Kubernetes inventory and status snapshots through
-the existing topology2 collector registry and `query_infrastructure` interface.
-Organizations and clusters retain separate UID identities, source observation
-times and coverage. The operator configuration enables `evogene-k8s` with
-`/opt/nerdush/credentials/kubeconfig` and that file's `current-context`.
-See [release 1.1.70](sources/docs/releases/1.1.70.md),
+Version **1.1.71** keeps Kubernetes collection disabled until operator opt-in and
+adds a standalone, manually invoked connection/access diagnostic. Its default
+mode only explains the planned requests; `--probe` explicitly performs limited
+read requests without publishing cluster objects into Nerdush.
+See [release 1.1.71](sources/docs/releases/1.1.71.md),
 [the cleanup boundary](sources/docs/runtime-cleanup.md) and
 [memory ownership and recovery](sources/docs/conversation-segment-memory.md).
 
@@ -42,7 +41,7 @@ for retention, archive boundaries and validation details.
 
 ## Kubernetes
 
-The registered Kubernetes domain collector reads native objects through an
+The registered Kubernetes domain collector reads native objects through a
 selected kubeconfig file/context into the existing organization-scoped topology2
 graph. Cluster IDs and native object UIDs preserve identity independently of
 Host/GCP placement. Complete paginated lists replace their scope; failed scopes
@@ -51,13 +50,17 @@ published inventory generation. Kubernetes-only polling defaults to 60 seconds
 through the existing JobQueue and preserves host inventory and its timestamps.
 The full static refresh cadence remains independent.
 
-The supplied collector configuration enables `evogene-k8s` at
-`/opt/nerdush/credentials/kubeconfig`; an optional context overrides the file's
-`current-context`. Validated Kubernetes queries with `freshness="live"` acquire
+The supplied collector configuration keeps `topology.collectors.kubernetes: false`.
+The prepared `evogene-k8s` selector uses `/opt/nerdush/credentials/kubeconfig`;
+an optional context overrides the file's `current-context`. Enable the source
+explicitly and restart only after reviewing connection and scope. While enabled,
+validated Kubernetes queries with `freshness="live"` acquire
 the native domain before execution; failed scopes retain prior observations with
 explicit failure evidence. Events, container requests/limits and Pod/PVC mount
 associations use the same typed graph. Install the Kubernetes client dependency
-in the existing runtime before restart. See the
+in the runtime before enabling collection. Preview the standalone diagnostic with
+`python3 sources/scripts/check_kubernetes.py --kubeconfig /opt/nerdush/credentials/kubeconfig`;
+add `--probe` only when ready for limited API reads. See the
 [Kubernetes connection and access guide](sources/docs/kubernetes.md) for the
 credential mount, organization ownership, namespace scope, read-only RBAC and
 current refresh cadence.

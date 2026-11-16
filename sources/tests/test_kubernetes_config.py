@@ -38,10 +38,10 @@ def domain_topology(**updates):
     return TopologySettings(**values)
 
 
-def test_shipped_kubernetes_policy_connects_the_external_file_without_credential_payload(monkeypatch):
+def test_shipped_kubernetes_policy_is_opt_in_and_preserves_the_external_file_selector(monkeypatch):
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "kubernetes-config-test")
     settings = load_settings(Path(__file__).parents[1] / "config.yml")
-    assert settings.topology.collectors.enabled("kubernetes")
+    assert not settings.topology.collectors.enabled("kubernetes")
     configured = settings.topology.kubernetes.clusters["evogene-k8s"]
     credential_path = Path(configured.kubeconfig_file)
     assert credential_path == Path("/opt/nerdush/credentials/kubeconfig")
@@ -165,6 +165,7 @@ def test_top_level_kubernetes_must_have_an_organization_owner(monkeypatch, legac
     data["telegram"]["users"] = {}
     data["telegram"]["allowed_user_ids"] = legacy_users
     data["topology"] = domain_topology().model_dump()
+    data["topology"]["collectors"]["kubernetes"] = True
     with pytest.raises(ValidationError, match="explicit organization owner"):
         type(settings).model_validate(data)
 

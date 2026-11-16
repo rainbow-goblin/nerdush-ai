@@ -254,6 +254,7 @@ topology:
     snmp: false
     ssh: false
     pfsense_config: true
+    # Explicit operator opt-in; false blocks every Kubernetes acquisition path.
     kubernetes: false
   kubernetes:
     # The selected file supplies current-context unless an override is configured.

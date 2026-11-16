@@ -8,11 +8,45 @@ conversation handle Kubernetes objects alongside infrastructure records.
 
 ## First connection
 
-The supplied operator configuration enables `topology.collectors.kubernetes` for
-Evogene's `evogene-k8s` cluster at `/opt/nerdush/credentials/kubeconfig`, with all
-namespaces selected. It uses that file's `current-context`. This configures API
-acquisition attempts when the code and configuration run; successful acquisition
-is established separately by the source's reported coverage and observations.
+The supplied operator configuration keeps `topology.collectors.kubernetes: false`.
+The prepared selector for Evogene's `evogene-k8s` cluster points to
+`/opt/nerdush/credentials/kubeconfig`, with all namespaces selected and that file's
+`current-context`. A configured path, installed dependency or visible credential
+file does not enable the collector. Review the manual diagnostic below before
+opting in.
+
+### Enable and disable
+
+For the shipped Evogene configuration, the acquisition switch is in
+`sources/config.yml`:
+
+```yaml
+topology:
+  collectors:
+    kubernetes: false
+```
+
+Keep `false` to block every registered Kubernetes acquisition path: application
+startup, full static refresh, dedicated polls and `freshness="live"` queries.
+Set it to `true` to enable those paths after reviewing credentials and scope and
+resolving the canonical validation limitation described below.
+Settings are loaded once: apply either change through the established deployment
+script with `restart`, or restart the existing application container after
+updating its effective configuration. No image rebuild is required to change
+this switch. Editing GitHub or the on-disk YAML alone does not change an already
+running process. Do not remove the kubeconfig file as a substitute for disabling
+the source; that leaves repeated failed attempts enabled.
+
+`refresh_interval_seconds: 0` disables only dedicated Kubernetes polls. While the
+source remains enabled, startup, full refresh and explicit live acquisition can
+still read the API. `topology.enabled` is not the Kubernetes master switch.
+For an organization using its own topology configuration, change
+`organizations.<id>.infrastructure.topology.collectors.kubernetes` instead;
+the global switch does not override independent organization settings.
+Disabling collection does not delete chat history, saved results or exported
+files. Do not wipe Redis to disable a source.
+
+### Prepare the connection
 
 1. Keep your trusted kubeconfig at `/opt/nerdush/credentials/kubeconfig`, outside
    the checkout at `/opt/nerdush/bot/code`. Keep referenced certificate and token
@@ -36,7 +70,7 @@ is established separately by the source's reported coverage and observations.
 ```yaml
 topology:
   collectors:
-    kubernetes: true
+    kubernetes: false  # Enable explicitly only after reviewing the connection.
   kubernetes:
     clusters:
       evogene-k8s:
@@ -80,18 +114,30 @@ inventory requirements.
 ## Dependencies and restart
 
 The authoritative dependency file is `sources/requirements.txt`, which now
-includes `kubernetes>=37.0.2,<38`. Install that dependency into the existing runtime
-before the existing restart-only deployment. For the standard running container:
+includes `kubernetes>=37.0.2,<38`. The existing Dockerfile installs it during
+image build; a separate pip-install command in Compose is unnecessary. For a
+permanent dependency update, use the existing Compose build configuration and
+recreate only the application service after updating the checkout:
+
+```bash
+cd /opt/nerdush
+docker compose up -d --build --no-deps nerdush-ai
+```
+
+This build is a separate operator deployment action. Keeping the collector
+disabled does not require it. Ordinary bind-mounted code/configuration updates
+continue to use the established restart-only deployment script.
+
+If the operator deliberately uses the existing running container without an
+image rebuild, the temporary dependency preparation is:
 
 ```bash
 docker exec nerdush-ai python3 -m pip install 'kubernetes>=37.0.2,<38'
 ```
 
-Use the established deployment script and restart workflow after preparing
-the dependency and configuration. This feature does not change the Dockerfile,
-entrypoint or deployment assets, and does not require an image build for that
-running container. A later container recreation must still provide the declared
-dependencies. A restart cannot add a new Docker bind mount: if there is no
+That installation survives a restart but is lost when recreating from an old
+image. This feature does not change the Dockerfile, entrypoint or deployment
+assets. A restart cannot add a new Docker bind mount: if there is no
 existing suitable credential mount, provision its read-only mount separately
 through the operator's existing deployment process.
 
@@ -105,9 +151,97 @@ execution time. Use your own trusted kubeconfig: a configured credential
 plugin can execute a local helper. Do not send tokens, private keys, certificate
 data or complete kubeconfig content in Telegram or commit them to Git.
 
+## Manual diagnostic before opt-in
+
+`sources/scripts/check_kubernetes.py` runs independently of Nerdush. It does not
+load bot settings, start workers, refresh topology, write kubeconfig or persist
+cluster records. No `kubectl` executable is required. The resource catalogue
+comes from the existing `YAML/enrichment.yml` declaration, not a second registry.
+
+From the host, use the container so network access, credentials and dependencies
+match the application runtime. Preview the request plan first:
+
+```bash
+docker exec nerdush-ai python3 /opt/nerdush/bot/code/sources/scripts/check_kubernetes.py \
+  --kubeconfig /opt/nerdush/credentials/kubeconfig
+```
+
+The default mode makes no network requests and does not run credential helpers.
+Only when ready, explicitly run the probe:
+
+```bash
+docker exec nerdush-ai python3 /opt/nerdush/bot/code/sources/scripts/check_kubernetes.py \
+  --kubeconfig /opt/nerdush/credentials/kubeconfig --probe
+```
+
+Use `--context exact-context-name` to override the file's `current-context`.
+Use repeatable `--namespace research --namespace pipelines` for restricted
+namespace access; omission tests all-namespace reads, exactly as `namespaces: []`
+does. It does not enumerate namespaces and guess an accessible subset.
+Credential plugins are blocked unless explicitly allowed with
+`--allow-credential-plugin`; review the trusted helper and its prerequisites
+before doing so. TLS verification remains required.
+
+The probe makes GET requests for `/version`, the declared API resource discovery
+documents, and one metadata-only list page (`limit=1`) per declared kind and
+selected scope. It does not follow continuation tokens or fetch full inventory.
+It never requests Secrets, ConfigMaps, logs, exec, metrics or Prometheus. It does
+not fall back to full objects if the API cannot provide metadata-only responses.
+Metadata itself can include labels and annotations; returned object metadata is
+discarded rather than printed or saved. See Kubernetes
+[metadata-only fetches](https://kubernetes.io/docs/reference/using-api/api-concepts/#metadata-only-fetches).
+
+The report shows connection outcomes, API support, actual list access per scope,
+and the safe fields the collector is configured to retain. It excludes object
+names, bodies and credential payloads. Discovery support is not permission;
+`/version` success alone also does not prove authentication. Only a successful
+list probe establishes that read for the tested credential and scope at that
+time. An empty first page still permits a list; it does not establish object
+totals or validate Nerdush's projection/publication path. A 403 across all
+namespaces does not prove that a named namespace is forbidden.
+
+`--timeout` sets the supervised overall deadline, including credential loading
+(default: 60 seconds). `--request-timeout` sets each HTTP request timeout
+(default: 5 seconds). Timeout, Ctrl+C or SIGTERM terminates the child process group. It does not retry
+indefinitely. Cluster/API failures produce sanitized outcomes rather than raw
+exception strings or helper stderr. Running this script never enables the bot's
+collector.
+
+The JSON report includes `probe_requested`, `api_requests_attempted` and per-scope
+outcomes. Exit codes are `0` for an offline plan or entirely successful probes,
+`2` for partial/denied/unsupported reads, `1` for a local or credential failure,
+`124` for the overall deadline, `130` for Ctrl+C and `143` for SIGTERM. A nonzero
+access result does not change the bot configuration.
+
+### Recommended collection scope
+
+| Data | Practical value | Initial scope |
+|---|---|---|
+| Nodes | Readiness, conditions, capacity and allocatable resources | Include |
+| Pods | Placement, phase, restarts and container failure reasons | Include |
+| Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs, CronJobs | Ownership, desired/available replicas and execution state | Include |
+| Namespaces, Services, Ingresses | Isolation and application entry points | Include |
+| PVCs, PVs and Pod volume/mount associations | Storage binding, requests and workload dependencies | Include |
+| Structured Events | Reason, type, count and occurrence times | Include; retain source times |
+| Container requests and limits | Declared resource reservations and ceilings | Include; these are not current usage |
+| Measured CPU/RAM and history | Load, trends and capacity planning | Separate later monitoring/Prometheus stage |
+| Secret/ConfigMap bodies, environment, commands, logs and exec | Potentially sensitive application payloads | Excluded from this collector and diagnostic |
+
+API support and access do not establish which fields are populated or useful in
+this particular cluster. Decide the final collection scope after reviewing the
+diagnostic; actual data quality requires a separately authorized collection.
+
+The current canonical checker also has a confirmed offline incompatibility with
+empty Kubernetes label values: the `map[str -> str]` declaration rejects an empty
+value, although [Kubernetes permits it](https://kubernetes.io/docs/concepts/overview/working-with-objects/labels/#syntax-and-character-set).
+One such label can reject a collected domain. This diagnostic does not repair or
+validate canonical publication. Keep automatic collection disabled until that
+processing issue is resolved; API probe success alone is not an enablement gate.
+
 ## Collection and freshness
 
-The repository collects Kubernetes at application startup and during the
+When `topology.collectors.kubernetes` is enabled, the repository collects
+Kubernetes at application startup and during the
 existing full static topology refresh. It also schedules Kubernetes-only refreshes
 through the existing Telegram JobQueue, with a separate job for each enabled
 organization. `topology.kubernetes.refresh_interval_seconds` defaults to `60`.

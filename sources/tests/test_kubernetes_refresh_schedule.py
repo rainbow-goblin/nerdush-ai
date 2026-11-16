@@ -52,15 +52,19 @@ def test_enabled_source_requires_job_queue():
         schedule_kubernetes_refresh(SimpleNamespace(job_queue=None), SimpleNamespace(organizations={"one": bundle()}))
 
 
-def test_user_configuration_schedules_the_organization_source_without_reading_credentials(monkeypatch):
+@pytest.mark.parametrize("enabled", [False, True])
+def test_user_configuration_schedules_only_after_explicit_opt_in_without_reading_credentials(monkeypatch, enabled):
     monkeypatch.setenv("NERDUSH_TELEGRAM_BOT_TOKEN", "kubernetes-schedule-test")
     settings = load_settings(Path(__file__).parents[1] / "config.yml")
+    assert not settings.topology.collectors.enabled("kubernetes")
+    settings.topology.collectors = settings.topology.collectors.model_copy(update={"kubernetes": enabled})
     source = SimpleNamespace(settings=settings.for_organization("evogene"),
                              topology2=SimpleNamespace(refresh_domains=AsyncMock()))
     app = application()
     schedule_kubernetes_refresh(app, SimpleNamespace(organizations={"evogene": source}))
-    assert set(app.job_queue.jobs) == {"topology2-kubernetes-refresh:evogene"}
-    assert app.job_queue.jobs["topology2-kubernetes-refresh:evogene"].when == 60
+    assert set(app.job_queue.jobs) == ({"topology2-kubernetes-refresh:evogene"} if enabled else set())
+    if enabled:
+        assert app.job_queue.jobs["topology2-kubernetes-refresh:evogene"].when == 60
     source.topology2.refresh_domains.assert_not_called()
 
 

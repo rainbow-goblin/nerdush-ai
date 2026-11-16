@@ -39,9 +39,13 @@ docker compose restart nerdush-ai
 ```
 
 Restarting alone cannot install a Python package. When requirements change,
-provision the declared dependency in the existing runtime before the authorized
-restart-only deployment. See [Kubernetes dependency preparation](kubernetes.md#dependencies-and-restart)
-for this collector. Container recreation must provide those dependencies again.
+the existing Dockerfile installs them during an operator-authorized image build;
+Compose's existing `build` configuration can then recreate the application
+service with the updated image. Installing a dependency into the running
+container is only a temporary restart-only alternative; recreation from an old
+image loses it. See [Kubernetes dependency preparation](kubernetes.md#dependencies-and-restart)
+for both routes. Disabling `topology.collectors.kubernetes` needs only an updated
+configuration and a restart; it does not require rebuilding an image.
 Dockerfile changes require a separately authorized image build; ordinary source
 updates do not require one.
 
