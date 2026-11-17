@@ -441,8 +441,6 @@ def _ssh_command(target: LinuxTarget, *, settings: TopologySettings) -> list[str
         # Older switches and appliances in this estate still offer legacy
         # algorithms; refusing them turns a reachable device into a timeout.
         "-o",
-        "HostKeyAlgorithms=+ssh-dss",
-        "-o",
         "PubkeyAcceptedKeyTypes=+ssh-rsa",
         "-o",
         f"KexAlgorithms={_KEX_ALGORITHMS}",
