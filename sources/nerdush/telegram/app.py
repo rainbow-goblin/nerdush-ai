@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import tempfile
 import time
+from contextlib import suppress
+from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx
 from telegram.ext import (
@@ -36,6 +42,50 @@ from .organizations import organization_callback, organization_command
 from .runtime import TelegramRuntime
 
 logger = logging.getLogger(__name__)
+_RUNTIME_READINESS_PATH = Path("/tmp/nerdush-runtime-ready.json")
+_PROCESS_STAT_PATH = Path("/proc/self/stat")
+
+
+def _publish_runtime_readiness(revision: str) -> None:
+    """Record the initialized process independently of the Docker log lifetime."""
+    try:
+        stat = _PROCESS_STAT_PATH.read_bytes()
+        # The parenthesized command can contain spaces or closing parentheses.
+        process_start_ticks = int(stat.rsplit(b")", 1)[1].split()[19])
+    except (OSError, IndexError, ValueError):
+        return
+
+    record = {
+        "revision": revision,
+        "pid": os.getpid(),
+        "process_start_ticks": process_start_ticks,
+        "ready_at": datetime.now(UTC).isoformat(),
+    }
+    pending = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=_RUNTIME_READINESS_PATH.parent,
+            prefix=f".{_RUNTIME_READINESS_PATH.name}.", delete=False,
+        ) as stream:
+            pending = Path(stream.name)
+            json.dump(record, stream)
+        pending.replace(_RUNTIME_READINESS_PATH)
+    except OSError:
+        # A missing or unwritable runtime directory must not stop the bot.
+        if pending is not None:
+            with suppress(OSError):
+                pending.unlink(missing_ok=True)
+
+
+class _DeploymentReadinessApplication(Application):
+    def __init__(self, *, runtime_revision: str, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._runtime_revision = runtime_revision
+
+    async def start(self) -> None:
+        await super().start()
+        if self.updater is not None and self.updater.running:
+            _publish_runtime_readiness(self._runtime_revision)
 
 
 def schedule_poll(application, callback, *, when: float, name: str) -> bool:
@@ -114,7 +164,9 @@ async def topology_operation(container, method):
 # Create the Telegram application and attach its commands and message handlers.
 # Concurrency, access checks, and update handling are configured here before polling
 # begins.
-def build_telegram_application(container: Container) -> Application:
+def build_telegram_application(
+    container: Container, *, runtime_revision: str | None = None
+) -> Application:
     authorized = AuthorizedMessageFilter(
         container.settings.telegram.enabled_user_ids,
         container.settings.telegram.allowed_chat_ids,
@@ -382,8 +434,13 @@ def build_telegram_application(container: Container) -> Application:
 
     # Produce weekly network discovery job for Telegram presentation and delivery.
 
+    builder = Application.builder()
+    if runtime_revision is not None:
+        builder.application_class(
+            _DeploymentReadinessApplication, {"runtime_revision": runtime_revision}
+        )
     application = (
-        Application.builder()
+        builder
         .token(container.settings.bot_token.get_secret_value())
         .concurrent_updates(container.settings.telegram.concurrent_updates)
         .post_init(post_init)

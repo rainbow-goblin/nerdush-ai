@@ -1,5 +1,8 @@
 # Nerdush AI
 
+Version **1.1.73** reports the running Git revision after Telegram startup for
+TestBridge restart verification. See [release 1.1.73](sources/docs/releases/1.1.73.md).
+
 Version **1.1.72** adds a manual Kubernetes snapshot export while automatic
 collection remains disabled. The standalone script explains its plan offline by
 default, `--probe` checks limited access and `--collect-once` exports all pages of
