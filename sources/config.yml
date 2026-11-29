@@ -346,6 +346,14 @@ topology:
   pfsense_config_concurrency: 2
   pfsense_config_min_interval_seconds: 30
   pfsense_config_lock_ttl_seconds: 45
+  external_network_diagnostics:
+    rdap_enabled: true
+    rdap_timeout_seconds: 8
+    rdap_cache_ttl_seconds: 86400
+    rdap_max_response_bytes: 262144
+    # Each entry binds an approved literal address or exact DNS name to one
+    # public address, up to eight expected TCP ports and a fixed HTTPS path.
+    targets: {}
   network_probe_tools_enabled: true
   network_probe_cache_ttl_seconds: 15
   network_probe_min_interval_seconds: 2
@@ -727,6 +735,8 @@ agent:
       Use the infrastructure
       reference for query rules, typed fields and CALL signatures; discover
       unfamiliar details with topology.schema and infrastructure.guide.
+      For public IP registration and configured endpoint checks, use infrastructure.ipRegistration
+      and infrastructure.networkProbe. Read the external_network guide for their arguments.
       MATCH reads a snapshot; explicit source procedures provide fresh observations.
       Null means unknown. Return source-backed result_ref for complete selections.
   e0_contract_file: YAML/prompts/e0_contract.yml
@@ -781,6 +791,8 @@ agent:
     freshness_max_age_seconds:
       topology: 86400
       livestatus: 300
+      rdap: 86400
+      network_probe: 15
       ssh: 300
       snmp_netconf: 300
       ansible_facts: 86400
@@ -860,6 +872,7 @@ agent:
       checkmk: true
       snmp_netconf: true
       ssh: true
+      network_probe: true
       web_search: true
     # The active data contract is YAML; this catalogue is retained for CLI.
     semantic_catalog:

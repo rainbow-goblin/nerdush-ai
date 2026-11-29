@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import (
@@ -19,6 +19,7 @@ from pydantic import (
     model_validator,
 )
 
+from nerdush.address_policy import public_ip_address
 from nerdush.infrastructure_query.declaration import (
     InfrastructureDeclaration,
     configure_declaration,
@@ -532,6 +533,65 @@ class KubernetesSettings(BaseModel):
         return values
 
 
+class ExternalNetworkDiagnosticTarget(BaseModel):
+    """Bind a known service name or literal IP to an operator-approved address."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    address: str
+    ports: list[Annotated[int, Field(strict=True, ge=1, le=65535)]] = Field(default_factory=list, max_length=8)
+    path: str = "/"
+
+    @field_validator("address")
+    @classmethod
+    def canonical_address(cls, value: str) -> str:
+        return str(public_ip_address(value))
+
+    @field_validator("ports")
+    @classmethod
+    def fixed_ports(cls, values: list[int]) -> list[int]:
+        if len(set(values)) != len(values):
+            raise ValueError("expected unique TCP ports")
+        return values
+
+    @field_validator("path")
+    @classmethod
+    def fixed_path(cls, value: str) -> str:
+        if not re.fullmatch(r"/[A-Za-z0-9/_~.-]{0,255}", value) or ".." in value or value.startswith("//"):
+            raise ValueError("expected an absolute health-check path without a query or redirect")
+        return value
+
+
+class ExternalNetworkDiagnosticsSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    rdap_enabled: bool = False
+    rdap_timeout_seconds: float = Field(default=8, gt=0, le=30)
+    rdap_cache_ttl_seconds: int = Field(default=86400, ge=60, le=604800)
+    rdap_max_response_bytes: int = Field(default=262144, ge=4096, le=1048576)
+    targets: dict[str, ExternalNetworkDiagnosticTarget] = Field(default_factory=dict)
+
+    @field_validator("targets")
+    @classmethod
+    def canonical_targets(cls, targets):
+        canonical = {}
+        dns_label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+        for name, target in targets.items():
+            selected = name.lower().removesuffix(".")
+            try:
+                address = public_ip_address(selected)
+            except ValueError:
+                final_label = r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?"
+                if len(selected) > 253 or not re.fullmatch(rf"(?:{dns_label}\.)+{final_label}", selected):
+                    raise ValueError("external target must be an exact public IP or fully qualified DNS name")
+            else:
+                selected = str(address)
+                if selected != target.address:
+                    raise ValueError("literal external target must equal its approved address")
+            if selected in canonical:
+                raise ValueError("duplicate external diagnostic target")
+            canonical[selected] = target
+        return canonical
+
+
 class TopologySettings(BaseModel):
     """Canonical topology and generated Ansible inventory settings."""
 
@@ -629,6 +689,9 @@ class TopologySettings(BaseModel):
     pfsense_config_concurrency: int = Field(default=2, ge=1, le=8)
     pfsense_config_min_interval_seconds: float = Field(default=30.0, ge=1.0, le=3600.0)
     pfsense_config_lock_ttl_seconds: int = Field(default=45, ge=5, le=300)
+    external_network_diagnostics: ExternalNetworkDiagnosticsSettings = Field(
+        default_factory=ExternalNetworkDiagnosticsSettings
+    )
     network_probe_tools_enabled: bool = True
     network_probe_cache_ttl_seconds: int = Field(default=15, ge=5, le=600)
     network_probe_min_interval_seconds: float = Field(default=2.0, ge=0.5, le=60.0)

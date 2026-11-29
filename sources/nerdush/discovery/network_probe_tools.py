@@ -10,10 +10,17 @@ import shlex
 import socket
 import time
 import uuid
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
+from xml.etree import ElementTree
 
-from nerdush.config import NetworkDiscoverySettings, TopologySettings
+from nerdush.address_policy import public_ip_address
+from nerdush.config import (
+    ExternalNetworkDiagnosticTarget,
+    NetworkDiscoverySettings,
+    TopologySettings,
+)
 from nerdush.discovery.linux_openssh import (
     SSHCommandResult,
     execute_local_command,
@@ -23,8 +30,15 @@ from nerdush.discovery.linux_openssh import (
 )
 
 NETWORK_PROBES = frozenset({"ping", "mtr", "tracepath", "tcp", "http", "tls", "dns"})
+EXTERNAL_PROBES = frozenset({"ping", "mtr", "tracepath", "http", "nmap"})
 _HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,253}$")
+_DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _PATH_RE = re.compile(r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/?-]{0,511}$")
+_HTTPS_METRICS = (
+    '{"http_status":"%{response_code}","connect_seconds":%{time_connect},'
+    '"tls_ready_seconds":%{time_appconnect},"total_seconds":%{time_total}}\n'
+)
+_NMAP_STATES = frozenset({"open", "closed", "filtered", "unfiltered", "open|filtered", "closed|filtered"})
 _RELEASE_LOCK = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
   return redis.call('del', KEYS[1])
@@ -99,6 +113,84 @@ class NetworkProbeService:
             "scheme": selected_scheme,
             "count": selected_count,
         }
+        command = build_network_probe_command(
+            selected_probe, safe_target, port=selected_port, path=path,
+            scheme=selected_scheme, count=selected_count, max_hops=self.settings.network_probe_max_hops,
+        )
+        return await self._execute(arguments, command, route_target=safe_target,
+                                   remote=remote, force_refresh=force_refresh)
+
+    async def query_external(
+        self,
+        target: str,
+        probe: str,
+        *,
+        targets: Mapping[str, ExternalNetworkDiagnosticTarget],
+        ipv6: bool = False,
+        port: int = 0,
+        count: int = 4,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Check an exact externally reachable endpoint from the monitoring container."""
+        if probe not in EXTERNAL_PROBES:
+            raise ValueError("external_probe_operation_unsupported")
+        name = target.strip().lower().removesuffix(".")
+        try:
+            literal = ipaddress.ip_address(name)
+        except ValueError:
+            labels = name.split(".")
+            # Reject legacy numeric IP spellings that curl could interpret as an address.
+            if (len(name) > 253 or len(labels) < 2 or not labels[-1][:1].isalpha()
+                    or any(not _DNS_LABEL_RE.fullmatch(label) for label in labels)):
+                raise ValueError("external_probe_target_name_invalid")
+            literal = None
+        else:
+            name = str(literal)
+        approved = targets.get(name)
+        if approved is None:
+            raise ValueError("external_probe_target_not_allowed")
+        address = public_ip_address(approved.address, ipv6=ipv6)
+        if literal is not None and literal != address:
+            raise ValueError("external_probe_target_address_mismatch")
+
+        arguments = {"source": "monitoring", "target": name, "address": str(address), "probe": probe}
+        if probe == "http":
+            approved_port = port or 443
+            if approved_port not in approved.ports:
+                raise ValueError("external_probe_port_not_allowed")
+            path = approved.path
+            if not _PATH_RE.fullmatch(path) or path.startswith("//") or ".." in path:
+                raise ValueError("external_probe_path_invalid")
+            arguments.update(port=approved_port, path=path, scheme="https")
+            command = _external_https_command(name, address, approved_port, path, literal is not None)
+        elif probe == "nmap":
+            ports = sorted(set(approved.ports))
+            if not ports or len(ports) > 8 or min(ports) < 1 or max(ports) > 65535:
+                raise ValueError("external_probe_ports_invalid")
+            if port and port not in ports:
+                raise ValueError("external_probe_port_not_allowed")
+            arguments["ports"] = [port] if port else ports
+            command = _external_port_check(str(address), arguments["ports"], address.version)
+        else:
+            if port:
+                raise ValueError("external_probe_port_not_applicable")
+            selected_count = max(1, min(count, self.settings.network_probe_max_count))
+            arguments["count"] = selected_count
+            command = build_network_probe_command(
+                probe, str(address), port=0, path="/", scheme="https", count=selected_count,
+                max_hops=self.settings.network_probe_max_hops,
+            )
+        return await self._execute(arguments, command, route_target=str(address), force_refresh=force_refresh)
+
+    async def _execute(
+        self,
+        arguments: dict[str, Any],
+        command: str,
+        *,
+        route_target: str,
+        remote=None,
+        force_refresh: bool,
+    ) -> dict[str, Any]:
         fingerprint = hashlib.sha256(
             json.dumps(arguments, sort_keys=True).encode()
         ).hexdigest()[:32]
@@ -116,7 +208,7 @@ class NetworkProbeService:
                 "error": "network_probe_in_progress",
                 "retry_after_seconds": self.settings.network_probe_singleflight_wait_seconds,
             }
-        route_key = hashlib.sha256(f"{safe_source}|{safe_target}".encode()).hexdigest()[
+        route_key = hashlib.sha256(f"{arguments['source']}|{route_target}".encode()).hexdigest()[
             :24
         ]
         route_lock = f"{self.prefix}:route-lock:{route_key}"
@@ -142,15 +234,6 @@ class NetworkProbeService:
                     "force_refresh_bypasses_rate_limit": False,
                     **arguments,
                 }
-            command = build_network_probe_command(
-                selected_probe,
-                safe_target,
-                port=selected_port,
-                path=path,
-                scheme=selected_scheme,
-                count=selected_count,
-                max_hops=self.settings.network_probe_max_hops,
-            )
             attempted = True
             async with self._semaphore:
                 if remote is None:
@@ -170,6 +253,12 @@ class NetworkProbeService:
                         max_output_bytes=self.settings.network_probe_max_result_chars,
                     )
             result = self._result(arguments, command, execution)
+            if "address" in arguments and execution.returncode in {126, 127}:
+                result["error"] = "external_probe_binary_unavailable"
+            if "address" in arguments and arguments["probe"] == "http":
+                result.update(_external_https_result(execution))
+            if arguments["probe"] == "nmap":
+                result.update(_external_port_result(arguments["ports"], execution))
             await self.redis.set(
                 cache_key,
                 json.dumps(result, ensure_ascii=False),
@@ -292,6 +381,81 @@ class NetworkProbeService:
                 return cached
             await asyncio.sleep(0.2)
         return None
+
+
+def _external_https_command(
+    name: str, address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    port: int, path: str, literal: bool,
+) -> str:
+    """Pin the destination while preserving HTTPS hostname and certificate checks."""
+    connection_ip = f"[{address}]" if address.version == 6 else str(address)
+    url_host = connection_ip if literal else name
+    argv = [
+        "curl", "--disable", "--noproxy", "*", "--proto", "=https", "--globoff",
+        "--silent", "--show-error", "--max-time", "10", "--output", "/dev/null",
+        "--write-out", _HTTPS_METRICS,
+    ]
+    if not literal:
+        argv.extend(("--resolve", f"{name}:{port}:{connection_ip}"))
+    return shlex.join([*argv, f"https://{url_host}:{port}{path}"])
+
+
+def _external_https_result(execution: SSHCommandResult) -> dict[str, Any]:
+    try:
+        metrics = json.loads(execution.stdout)
+        status = int(metrics["http_status"]) or None
+    except (ValueError, TypeError, KeyError):
+        metrics, status = {}, None
+    certificate_verified = None
+    if execution.returncode == 60:
+        certificate_verified = False
+    elif metrics.get("tls_ready_seconds"):
+        certificate_verified = True
+    return {
+        "http_status": status,
+        "connect_seconds": metrics.get("connect_seconds") or None,
+        "tls_ready_seconds": metrics.get("tls_ready_seconds") or None,
+        "total_seconds": metrics.get("total_seconds"),
+        "certificate_verified": certificate_verified,
+        "output": execution.stderr,
+        "success": execution.returncode == 0 and status is not None and 200 <= status < 400,
+    }
+
+
+def _external_port_check(address: str, ports: list[int], version: int) -> str:
+    argv = [
+        "nmap", "-sT", "-n", "-Pn", "--max-retries", "1", "--host-timeout", "10s",
+        "-p", ",".join(str(port) for port in ports), "-oX", "-",
+    ]
+    if version == 6:
+        argv.append("-6")
+    return shlex.join([*argv, address])
+
+
+def _external_port_result(ports: list[int], execution: SSHCommandResult) -> dict[str, Any]:
+    states = {str(port): "unknown" for port in ports}
+    try:
+        parsed = ElementTree.fromstring(execution.stdout)
+    except ElementTree.ParseError:
+        parsed = None
+    if parsed is not None:
+        for item in parsed.findall("./host/ports/port[@protocol='tcp']"):
+            port = item.get("portid")
+            observed = item.find("state")
+            if port in states and observed is not None and observed.get("state") in _NMAP_STATES:
+                states[port] = observed.attrib["state"]
+        # A single aggregate covering all unlisted requested ports is unambiguous.
+        unlisted = [port for port, state in states.items() if state == "unknown"]
+        aggregates = parsed.findall("./host/ports/extraports")
+        if len(aggregates) == 1 and aggregates[0].get("count") == str(len(unlisted)):
+            state = aggregates[0].get("state")
+            if state in _NMAP_STATES:
+                states.update(dict.fromkeys(unlisted, state))
+    return {
+        "port_states": [{"port": int(port), "state": state} for port, state in states.items()],
+        "output": execution.stderr,
+        "success": execution.returncode == 0 and all(state == "open" for state in states.values()),
+    }
 
 
 # Resolve inventory targets.

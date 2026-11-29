@@ -16,8 +16,13 @@ def function_catalog():
 
 def document(service, schema):
     """Describe installed/configured sources without acquiring infrastructure."""
+    diagnostics = getattr(service, "external_network", None)
     return {
         'procedures': procedure_document(),
+        'external_network': {
+            'rdap_enabled': bool(diagnostics and diagnostics.rdap is not None),
+            'probes_enabled': bool(diagnostics and diagnostics.probes_enabled),
+        },
         'inventory_scope': service.graph.schema.inventory_scope(),
         'types': {name: {'fields': len(spec['fields']), 'description': spec.get('description', '')}
                   for name, spec in schema.kinds.items()},

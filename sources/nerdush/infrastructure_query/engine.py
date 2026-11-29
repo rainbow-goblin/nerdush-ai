@@ -33,12 +33,13 @@ class InfrastructureQueryService:
     """Own acquisition, computation and completeness for every infrastructure call."""
 
     def __init__(self, graph, live, repository, *, priority, enabled: Callable[[str], bool],
-                 standard, settings, declaration=None, adapters=(), presentation=None):
+                 standard, settings, declaration=None, adapters=(), presentation=None, external_network=None):
         """Inject configured standards and installed adapters without hidden defaults."""
         self.graph, self.live, self.repository = graph, live, repository
         self.standard, self.settings, self.declaration = standard, settings, declaration
         self.protocol = settings.protocol
         self.presentation = presentation
+        self.external_network = external_network
         self.priority = tuple(dict.fromkeys("cache" if name == "redis" else name for name in priority))
         self.enabled = enabled
         self.adapters = {}

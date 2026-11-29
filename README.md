@@ -1,5 +1,9 @@
 # Nerdush AI
 
+Version **1.1.74** adds public IP registration and diagnostics for configured
+external endpoints through `query_infrastructure`.
+See [release 1.1.74](sources/docs/releases/1.1.74.md).
+
 Version **1.1.73** reports the running Git revision after Telegram startup for
 TestBridge restart verification. See [release 1.1.73](sources/docs/releases/1.1.73.md).
 

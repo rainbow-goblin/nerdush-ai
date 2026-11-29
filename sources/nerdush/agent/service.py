@@ -92,6 +92,17 @@ def _text_fingerprint(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()[:16]
 
 
+def _configured_infrastructure_sources(service) -> frozenset[str]:
+    """Expose configured acquisition sources to the shared request policy."""
+    if service is None:
+        return frozenset()
+    sources = {name for name in service.adapters if service.enabled(name)}
+    diagnostics = getattr(service, "external_network", None)
+    if getattr(diagnostics, "probes_configured", False) is True:
+        sources.add("network_probe")
+    return frozenset(sources)
+
+
 class AgentService(E0Nodes):
     def __init__(
         self,
@@ -167,12 +178,7 @@ class AgentService(E0Nodes):
         self.resilience = settings.resilience
         self.context_broker = settings.context_broker
         self.conversation_segments = settings.conversation_segments
-        registered_sources = (
-            infrastructure_service.adapters if infrastructure_service is not None else {}
-        )
-        self._enabled_collector_sources = frozenset(
-            name for name in registered_sources if infrastructure_service.enabled(name)
-        ) | (
+        self._enabled_collector_sources = _configured_infrastructure_sources(infrastructure_service) | (
             frozenset({"web_search"}) if "search_web" in tool_names
             and self.context_broker.collector_sources.web_search else frozenset()
         )
@@ -210,7 +216,7 @@ class AgentService(E0Nodes):
         from nerdush.organization import OrganizationService
         service = self.infrastructure_service
         if isinstance(service, OrganizationService):
-            return frozenset(name for name in service.adapters if service.enabled(name)) | (
+            return _configured_infrastructure_sources(service) | (
                 self._enabled_collector_sources & {"web_search"})
         return self._enabled_collector_sources
 

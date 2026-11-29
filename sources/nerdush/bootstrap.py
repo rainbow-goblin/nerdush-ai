@@ -18,6 +18,9 @@ from nerdush.network import NetworkDiscoveryService
 from nerdush.dns_resolution import DnsResolutionService
 from nerdush.infrastructure_query import InfrastructureQueryService
 from nerdush.infrastructure_query.collectors import build_collectors
+from nerdush.infrastructure_query.external_network import ExternalNetworkDiagnostics
+from nerdush.discovery.network_probe_tools import NetworkProbeService
+from nerdush.discovery.rdap import RdapService
 from nerdush.lql import LivestatusQueryService
 from nerdush.memory import (
     ConversationSegmentManager,
@@ -94,6 +97,22 @@ def _build_sources(settings: Settings, redis, owner=None, organization=None):
     live_service = None
     if settings.agent.livestatus_query.enabled and checkmk_configured:
         live_service = LivestatusQueryService(settings.checkmk.livestatus_socket, settings.agent.livestatus_query)
+    network_probe = (
+        NetworkProbeService(redis.runtime, settings.topology, settings.network_discovery)
+        if settings.topology.network_probe_tools_enabled else None
+    )
+    diagnostics = settings.topology.external_network_diagnostics
+    rdap = (
+        RdapService(
+            redis.runtime,
+            cache_prefix=settings.topology.redis_prefix,
+            timeout_seconds=diagnostics.rdap_timeout_seconds,
+            cache_ttl_seconds=diagnostics.rdap_cache_ttl_seconds,
+            max_response_bytes=diagnostics.rdap_max_response_bytes,
+            ipv6=settings.ipv6,
+        )
+        if diagnostics.rdap_enabled else None
+    )
     infrastructure_service = InfrastructureQueryService(
         query_service, live_service, topology2,
         priority=settings.agent.context_broker.evidence_source_priority,
@@ -111,7 +130,12 @@ def _build_sources(settings: Settings, redis, owner=None, organization=None):
         declaration=settings.agent.e0_declaration,
         presentation=settings.agent.e0.presentation,
         adapters=build_collectors(settings, topology2, redis.runtime,
-                                 settings.agent.infrastructure_query.collector_catalog),
+                                 settings.agent.infrastructure_query.collector_catalog, network_probe=network_probe),
+        external_network=ExternalNetworkDiagnostics(
+            diagnostics, settings.ipv6, rdap,
+            network_probe if settings.agent.context_broker.collector_sources.network_probe else None,
+            probe_cache_ttl_seconds=settings.topology.network_probe_cache_ttl_seconds,
+        ),
     )
     return OrganizationServices(settings, network_discovery, dns_resolution, topology2, query_service, infrastructure_service)
 
