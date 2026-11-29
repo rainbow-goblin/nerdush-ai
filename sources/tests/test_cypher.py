@@ -523,3 +523,62 @@ async def test_subnet_membership_retains_original_address_observation(service, e
     result = await service.query("MATCH (i:Interface)-[:IN_SUBNET]->(s:Subnet {cidr:'198.51.100.0/27'}) RETURN s.cidr AS cidr", scope="turn")
     assert result["rows"] == [{"cidr": "198.51.100.0/27"}]
     assert any(group.get("source_observed_at") == observed for group in result["observations"]["groups"].values())
+
+
+@pytest.mark.asyncio
+async def test_external_registration_uses_public_query_and_retains_source(service):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from nerdush.infrastructure_query.external_network import ExternalNetworkDiagnostics
+
+    stamp = "2026-11-29T14:00:00Z"
+    rdap = SimpleNamespace(lookup=AsyncMock(return_value={
+        "address": "8.8.8.8", "registrar": "registry.example", "observed_at": stamp,
+    }))
+    service.external_network = ExternalNetworkDiagnostics(
+        SimpleNamespace(rdap_cache_ttl_seconds=60), False, rdap, None, probe_cache_ttl_seconds=15,
+    )
+    query = "CALL infrastructure.ipRegistration($ip) YIELD row RETURN row.address AS ip, row.registrar AS registry"
+    params = {"ip": "8.8.8.8"}
+    first = await service.query(query, parameters=params, scope="turn")
+    assert first["rows"] == [{"ip": "8.8.8.8", "registry": "registry.example"}]
+    assert first["source_backed"] and first["query_complete"]
+    assert first["source_dependencies"][0]["source"] == "rdap"
+    assert first["source_dependencies"][0]["observed_at"] == stamp
+    saved = await service.query(
+        "CALL topology.result($ref) YIELD row RETURN row.registry AS registry",
+        parameters={"ref": first["result_ref"]}, scope="turn",
+    )
+    assert saved["rows"] == [{"registry": "registry.example"}]
+    assert (await service.query(query, parameters=params, scope="turn", freshness="snapshot"))[
+        "execution_status"] == "failed"
+    rdap.lookup.assert_awaited_once_with("8.8.8.8", force_refresh=False)
+
+
+@pytest.mark.asyncio
+async def test_external_probe_only_passes_registered_target_options(service):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from nerdush.infrastructure_query.external_network import ExternalNetworkDiagnostics
+
+    targets = {"endpoint.example": object()}
+    probe = SimpleNamespace(query_external=AsyncMock(return_value={
+        "target": "endpoint.example", "probe": "http", "http_status": 403,
+        "source": "monitoring", "success": False,
+    }))
+    service.external_network = ExternalNetworkDiagnostics(
+        SimpleNamespace(targets=targets), False, None, probe, probe_cache_ttl_seconds=15,
+    )
+    query = ("CALL infrastructure.networkProbe($target, 'http', $options) YIELD row "
+             "RETURN row.http_status AS status, row.success AS success")
+    parameters = {"target": "endpoint.example", "options": {"port": 443}}
+    result = await service.query(query, parameters=parameters, scope="turn", freshness="live")
+    assert result["query_complete"]
+    assert result["rows"] == [{"status": 403, "success": False}]
+    invalid = await service.query(query, parameters={**parameters, "options": {"port": True}}, scope="turn")
+    assert invalid["execution_status"] == "failed"
+    probe.query_external.assert_awaited_once_with(
+        "endpoint.example", "http", targets=targets, ipv6=False, port=443, force_refresh=True,
+    )

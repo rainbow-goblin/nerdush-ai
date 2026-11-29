@@ -213,6 +213,14 @@ class CypherRequest:
             from .metric_catalog import document
             self.catalog_result = document()
             return {"rows": [{"catalog": self.catalog_result}], "columns": ["catalog"], "query_complete": True}
+        if name in {"infrastructure.ipRegistration", "infrastructure.networkProbe"}:
+            diagnostics = getattr(service, "external_network", None)
+            if self.freshness == "snapshot" or diagnostics is None:
+                raise QueryError("external_network_source_unavailable")
+            if name == "infrastructure.ipRegistration":
+                return await diagnostics.registration(args[0], freshness=self.freshness)
+            options = options_map(args[2] if len(args) == 3 else {}, signature["options"])
+            return await diagnostics.probe(args[0], args[1], options, freshness=self.freshness)
         if name == "infrastructure.metrics":
             from .metrics import read_metrics
             if not 1 <= len(args) <= 2:
@@ -591,6 +599,10 @@ class CypherRequest:
         called = [clause for clause in clauses(self.query) if clause.kind == "call"]
         if getattr(self.service, "resident_only", False) and any(clause.data[0].startswith("infrastructure.") for clause in called):
             raise QueryError("source_procedures_require_query_infrastructure")
+        external_calls = sum(clause.data[0] in {"infrastructure.ipRegistration", "infrastructure.networkProbe"}
+                             for clause in called)
+        if external_calls and external_calls > self.service.settings.max_source_reads:
+            raise QueryError("external_network_source_read_limit")
         placeholder = {name: outputs() for name in PROCEDURES}
         Validator(self.schema, self.parameters, placeholder).validate(self.query)
         arguments = {}

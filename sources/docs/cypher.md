@@ -378,3 +378,34 @@ its absence from the preview does not mean missing source evidence.
 rows. For a continuation of the same view use the committed previous delivery
 count and keep the full selection and stable ordering. It does not change source
 cardinality or replace paging with a sliced result.
+
+
+### External network diagnostics
+
+Use public address registration and configured endpoint checks through the same
+query boundary and retained selections:
+
+    CALL infrastructure.ipRegistration($ip) YIELD row RETURN row
+    CALL infrastructure.networkProbe($target, $operation, $options) YIELD row RETURN row
+
+RDAP reports the registry, allocation range and available registration names.
+Use the existing DNS tool in reverse mode for PTR. Neither lookup determines
+reachability. Both Cypher procedures honor the top-level address-family policy.
+Read acquisition uses the source cache and observation timestamps. Freshness
+`live` bypasses a cached response and still honors probe throttling.
+Freshness `snapshot` disallows these external source procedures.
+
+Set `topology.external_network_diagnostics.targets` under the organization's
+topology configuration for active checks. The key is one exact public IP or
+fully qualified DNS name. Each value declares `address` (a single public IP),
+`ports` (up to eight expected TCP service ports) and an optional fixed HTTPS
+`path` (defaults to `/`). A literal key must equal the address. DNS names are
+pinned to their declared address for the check. The shipped configuration
+contains no active targets.
+
+| Operation | Scope and result |
+| --- | --- |
+| `ping`, `mtr` | Route and reachability observations from monitoring. Optional `count` is bounded by the existing probe policy. |
+| `tracepath` | One path check from monitoring. |
+| `http` | HTTPS status, time and certificate verification for the configured path. Defaults to port 443, which must be listed. Optional `port` must also be listed. |
+| `nmap` | TCP states for the configured expected ports on the single endpoint. Optional `port` selects one of them. |

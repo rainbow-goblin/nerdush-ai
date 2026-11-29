@@ -21,6 +21,12 @@ PROCEDURES = {
     "infrastructure.collection": {"arguments": ["collection", "options?"], "min_arguments": 1, "max_arguments": 2,
         "options": ["freshness", "host", "hosts", "time_range", "columns", "selector", "table"],
         "description": "Complete source selection with declared collection options."},
+    "infrastructure.ipRegistration": {"arguments": ["public_ip"], "min_arguments": 1, "max_arguments": 1,
+        "description": "RDAP registration of one public IP, queried from the authoritative registry."},
+    "infrastructure.networkProbe": {"arguments": ["target", "operation", "options?"], "min_arguments": 2, "max_arguments": 3,
+        "options": ["port", "count"],
+        "description": "From monitoring, check one explicitly configured public endpoint using ping, mtr, tracepath, "
+                       "http (HTTPS), or nmap (only its configured TCP ports)."},
     "infrastructure.problems": {"arguments": ["options?"], "min_arguments": 0, "max_arguments": 1,
         "options": ["severity", "actionable", "host"],
         "description": "Current monitoring problems."},

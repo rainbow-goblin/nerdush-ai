@@ -2,7 +2,7 @@ FROM python:3.13-bookworm
 LABEL maintainer="Andrey Luzgin"
 
 RUN apt-get update && \
-	apt-get install -y supervisor git-all net-tools socat iputils-ping dnsutils nmap fping graphviz curl snmp  && \
+	apt-get install -y supervisor git-all net-tools socat iputils-ping dnsutils nmap fping graphviz curl snmp iputils-tracepath mtr-tiny  && \
 	apt-get clean	&& \
 	rm -rf /var/lib/apt/lists/*
 

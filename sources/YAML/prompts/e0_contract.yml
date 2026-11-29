@@ -74,6 +74,14 @@ tools:
       or read infrastructure.guide(''entity_identity'') when the expression is unfamiliar. Retain the original reference
       cell for reuse; exact-ID display follows the shared answer contract.
 
+      EXTERNAL NETWORK: CALL infrastructure.ipRegistration($ip) YIELD row RETURN row reads the authoritative
+      registry for one public address. Use resolve_dns with mode reverse for PTR. Registration and reverse DNS
+      do not establish current reachability. For operator-configured external endpoints use
+      CALL infrastructure.networkProbe($target, $operation, $options) YIELD row RETURN row. Operations are ping,
+      mtr, tracepath, http (HTTPS with certificate verification), and nmap (configured TCP ports only). Use
+      port only for http/nmap and count only for ping/mtr. State the monitoring vantage point and distinguish
+      an unsuccessful probe from a disabled source or denied target. A public IP is not an inventory Host.
+
       SOURCES: CALL infrastructure.collection(collection,{host:$host,hosts:$hosts,columns:$columns,selector:$selector,table:$table,time_range:$window,freshness:''live''})
       YIELD row RETURN row uses only applicable options (host OR hosts, not both). Use fields whose declarations
       are already known; fetch the relevant schemas and applicable options before constructing an unfamiliar selection.
@@ -269,6 +277,9 @@ runtime_messages:
     Choose suitable evidence using the question and conversation. Unselected ready queries do not impose target, metric
     or presentation requirements. Call a data tool only when needed evidence is missing.'
 query_guides:
+  external_network: |-
+    CALL infrastructure.ipRegistration($ip) YIELD row RETURN row reads the registration record of one public IP from its regional registry. Its organization and allocation range describe registration. For PTR use resolve_dns in reverse mode.
+    CALL infrastructure.networkProbe($target, $operation, $options) YIELD row RETURN row checks one operator-configured endpoint from monitoring. Operations: ping, mtr, tracepath, http (HTTPS with TLS verification), and nmap (configured expected TCP ports). Options: count for ping/mtr and port for http/nmap. Omit options for defaults. The target must match a configured public IP or exact hostname. Use infrastructure.capabilities to check whether external probes are enabled. Report the monitoring vantage point and the observation time. Distinguish unsuccessful checks from unavailable or denied probes.
   entity_identity: |-
     Entity references are opaque source values. Preserve them exactly, including every byte of scoped IDs;
     never shorten, reconstruct or replace them with a similar name. Prefer composing the lookup in Cypher

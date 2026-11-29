@@ -428,7 +428,8 @@ class FixedCollectorAdapter:
         return time_window(time_range, self.query_settings.timezone, now=datetime.now(UTC))
 
 
-def build_collectors(settings: Any, repository: Any, redis_client: Any, catalogue: Mapping[str, Any]) -> list:
+def build_collectors(settings: Any, repository: Any, redis_client: Any, catalogue: Mapping[str, Any],
+                     *, network_probe=None) -> list:
     """Connect configured old collector implementations to new YAML declarations.
 
     The repository resolves identities in the engine before acquisition; it is
@@ -446,8 +447,11 @@ def build_collectors(settings: Any, repository: Any, redis_client: Any, catalogu
         from nerdush.discovery.pfsense_config import PfSenseConfigService
         services['pfsense'] = PfSenseConfigService(redis_client, topology)
     if topology.network_probe_tools_enabled:
-        from nerdush.discovery.network_probe_tools import NetworkProbeService
-        services['probe'] = NetworkProbeService(redis_client, topology, settings.network_discovery)
+        if network_probe is None:
+            from nerdush.discovery.network_probe_tools import NetworkProbeService
+
+            network_probe = NetworkProbeService(redis_client, topology, settings.network_discovery)
+        services['probe'] = network_probe
     if "ssh" in catalogue["sources"] and services:
         adapters.append(FixedCollectorAdapter(
             "ssh", catalogue["sources"]["ssh"], services, topology_settings=topology,
